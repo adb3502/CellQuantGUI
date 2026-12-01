@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
+from cellquant.api.launch_token import launch_gate_active
 from cellquant.auth.auth import (
     REMEMBER_TOKEN_EXPIRE_MINUTES,
     create_access_token,
@@ -27,6 +28,10 @@ from cellquant.auth.middleware import CurrentUser, get_current_user, require_adm
 from cellquant.auth import activity as act
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+_IMPORT_FORBIDDEN = (
+    'Import is only available from the CellQuant desktop app or the "cellquant import-db" command.'
+)
 
 
 # ── Schemas ────────────────────────────────────────────────────────
@@ -127,10 +132,14 @@ async def setup(body: SetupRequest, request: Request, response: Response):
 @router.post("/import-db")
 async def import_db(body: ImportDbRequest):
     """Import accounts, projects and activity from the old deployment's database."""
+    if not launch_gate_active():
+        # Takes a filesystem path and needs no login, so without the per-launch
+        # token gate any local process could point it at a file.
+        raise HTTPException(status_code=403, detail=_IMPORT_FORBIDDEN)
     try:
         return await import_users_db(body.path)
     except FirstRunError as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.message)
+        raise HTTPException(status_code=exc.status, detail=exc.public)
 
 
 @router.post("/logout")

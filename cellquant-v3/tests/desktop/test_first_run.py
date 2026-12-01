@@ -14,19 +14,42 @@ from cellquant.auth import auth, current, database
 from cellquant.auth.auth import hash_password
 
 BASE = "/api/v1/auth"
+TOKEN = "t0ken-with-enough-entropy-1234567890"
+HEADER = "X-CellQuant-Launch"
+CANNOT_OPEN = "That file could not be opened."
+NOT_CELLQUANT = "That file is not a CellQuant database."
+NO_USERS = "That database has no user accounts."
+FORBIDDEN = 'Import is only available from the CellQuant desktop app or the "cellquant import-db" command.'
+
 ADMIN = {"username": "admin", "email": "admin@example.com", "password": "correct-horse"}
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
+def _fresh_engine(tmp_path, monkeypatch, gated):
     monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
-    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS",
-                "CELLQUANT_LAUNCH_TOKEN"):
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS"):
         monkeypatch.delenv(var, raising=False)
+    if gated:
+        monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", TOKEN)
+    else:
+        monkeypatch.delenv("CELLQUANT_LAUNCH_TOKEN", raising=False)
     database._WAL_ENABLED.clear()
     current.set_current_login(None)
-    with TestClient(create_app()) as c:
+    return TestClient(create_app(), headers={HEADER: TOKEN} if gated else {})
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    """An engine started by the desktop app: launch-token gate on, token sent."""
+    with _fresh_engine(tmp_path, monkeypatch, gated=True) as c:
+        yield c
+    current.set_current_login(None)
+
+
+@pytest.fixture
+def ungated_client(tmp_path, monkeypatch):
+    """An engine started by hand: no launch-token gate."""
+    with _fresh_engine(tmp_path, monkeypatch, gated=False) as c:
         yield c
     current.set_current_login(None)
 
@@ -155,12 +178,13 @@ def test_import_db_rejects_non_sqlite(client, tmp_path):
     junk = tmp_path / "junk.db"
     junk.write_text("this is not a database " * 50)
     r = client.post(f"{BASE}/import-db", json={"path": str(junk)})
-    assert r.status_code == 400 and r.json()["detail"]
+    assert r.status_code == 400 and r.json()["detail"] == NOT_CELLQUANT
     assert client.get(f"{BASE}/setup-status").json() == {"needs_setup": True}
 
 
 def test_import_db_rejects_missing_file(client, tmp_path):
-    assert client.post(f"{BASE}/import-db", json={"path": str(tmp_path / "nope.db")}).status_code == 400
+    r = client.post(f"{BASE}/import-db", json={"path": str(tmp_path / "nope.db")})
+    assert r.status_code == 400 and r.json()["detail"] == CANNOT_OPEN
 
 
 def test_import_db_rejects_no_users_table(client, tmp_path):
@@ -170,7 +194,7 @@ def test_import_db_rejects_no_users_table(client, tmp_path):
     con.commit()
     con.close()
     r = client.post(f"{BASE}/import-db", json={"path": str(p)})
-    assert r.status_code == 400 and "users" in r.json()["detail"]
+    assert r.status_code == 400 and r.json()["detail"] == NOT_CELLQUANT
 
 
 def test_import_db_rejects_zero_users(client, tmp_path):
@@ -178,7 +202,8 @@ def test_import_db_rejects_zero_users(client, tmp_path):
     con = sqlite3.connect(p)
     con.executescript(database.SCHEMA_SQL)
     con.close()
-    assert client.post(f"{BASE}/import-db", json={"path": str(p)}).status_code == 400
+    r = client.post(f"{BASE}/import-db", json={"path": str(p)})
+    assert r.status_code == 400 and r.json()["detail"] == NO_USERS
 
 
 def test_failed_import_changes_nothing(client, tmp_path):
@@ -193,6 +218,40 @@ def test_failed_import_changes_nothing(client, tmp_path):
     con.close()
     assert client.post(f"{BASE}/import-db", json={"path": str(p)}).status_code == 400
     assert client.get(f"{BASE}/setup-status").json() == {"needs_setup": True}
+
+
+def test_import_db_forbidden_without_launch_gate(ungated_client, old_db):
+    r = ungated_client.post(f"{BASE}/import-db", json={"path": str(old_db)})
+    assert r.status_code == 403 and r.json()["detail"] == FORBIDDEN
+    assert ungated_client.get(f"{BASE}/setup-status").json() == {"needs_setup": True}
+
+
+def test_import_db_needs_the_token_when_gated(client, old_db):
+    r = client.post(f"{BASE}/import-db", json={"path": str(old_db)}, headers={HEADER: "wrong"})
+    assert r.status_code == 401
+
+
+def test_import_db_errors_never_echo_the_path(client, tmp_path):
+    secret_dir = tmp_path / "very secret dir"
+    secret_dir.mkdir()
+    junk = secret_dir / "junk.db"
+    junk.write_text("not sqlite " * 50)
+    nolog = secret_dir / "other.db"
+    con = sqlite3.connect(nolog)
+    con.execute("CREATE TABLE t (x)")
+    con.commit()
+    con.close()
+    for path in (junk, nolog, secret_dir / "missing.db", secret_dir):
+        r = client.post(f"{BASE}/import-db", json={"path": str(path)})
+        assert r.status_code == 400
+        body = r.text
+        assert "very secret dir" not in body and path.name not in body
+        assert "sqlite" not in body.lower() and "[Errno" not in body
+
+
+def test_import_db_directory_path_is_cannot_open(client, tmp_path):
+    r = client.post(f"{BASE}/import-db", json={"path": str(tmp_path)})
+    assert r.status_code == 400 and r.json()["detail"] == CANNOT_OPEN
 
 
 # ── CLI ────────────────────────────────────────────────────────────
@@ -280,7 +339,7 @@ from fastapi.testclient import TestClient
 from cellquant.api.app import create_app
 
 mode, arg, start_at = sys.argv[1], sys.argv[2], float(sys.argv[3])
-with TestClient(create_app()) as c:
+with TestClient(create_app(), headers={"X-CellQuant-Launch": os.environ["CELLQUANT_LAUNCH_TOKEN"]}) as c:
     while time.time() < start_at:
         time.sleep(0.001)
     if mode == "setup":
@@ -294,9 +353,9 @@ with TestClient(create_app()) as c:
 
 def _race(mode, args, data_dir):
     env = {**os.environ, "PYTHONPATH": SRC, "CELLQUANT_DATA_DIR": str(data_dir)}
-    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS",
-                "CELLQUANT_LAUNCH_TOKEN"):
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS"):
         env.pop(var, None)
+    env["CELLQUANT_LAUNCH_TOKEN"] = TOKEN
     start_at = time.time() + 12  # generous: lets both engines finish starting up first
     procs = [
         subprocess.Popen([sys.executable, "-c", _RACER, mode, a, str(start_at)], env=env,

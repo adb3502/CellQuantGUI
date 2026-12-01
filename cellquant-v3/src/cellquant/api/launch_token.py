@@ -79,6 +79,11 @@ class _RedactTokenFilter(logging.Filter):
         return True
 
 
+def launch_gate_active() -> bool:
+    """True when this engine was started with a launch token (by the desktop app)."""
+    return bool(os.environ.get(TOKEN_ENV))
+
+
 class LaunchTokenMiddleware:
     """Pure ASGI so that WebSocket handshakes are gated as well as HTTP."""
 

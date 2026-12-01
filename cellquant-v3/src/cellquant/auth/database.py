@@ -324,13 +324,20 @@ def _row_to_activity(row: aiosqlite.Row) -> ActivityLog:
 # ── First-run setup and import ─────────────────────────────────────
 
 
+# Fixed texts returned over HTTP: never the path, filesystem or driver messages.
+_CANNOT_OPEN = "That file could not be opened."
+_NOT_CELLQUANT = "That file is not a CellQuant database."
+_NO_USERS = "That database has no user accounts."
+
+
 class FirstRunError(Exception):
     """A first-run operation was refused; ``status`` is the HTTP status to use."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, public: str | None = None):
         super().__init__(message)
         self.status = status
-        self.message = message
+        self.message = message  # may include paths / driver text: CLI only
+        self.public = public or message  # fixed text, safe to return over HTTP
 
 
 async def count_users() -> int:
@@ -369,30 +376,30 @@ def _read_import_source(source: str) -> dict[str, list[dict]]:
 
     src = Path(source)
     if not src.is_file():
-        raise FirstRunError(400, f"No database file at {source}")
+        raise FirstRunError(400, f"No database file at {source}", _CANNOT_OPEN)
     try:
         con = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error as exc:
-        raise FirstRunError(400, f"Cannot open {source} as a SQLite database: {exc}")
+        raise FirstRunError(400, f"Cannot open {source} as a SQLite database: {exc}", _CANNOT_OPEN)
     con.row_factory = sqlite3.Row
     try:
         try:
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         except sqlite3.DatabaseError:
-            raise FirstRunError(400, f"{source} is not a SQLite database")
+            raise FirstRunError(400, f"{source} is not a SQLite database", _NOT_CELLQUANT)
         if "users" not in tables:
-            raise FirstRunError(400, "The database has no users table")
+            raise FirstRunError(400, "The database has no users table", _NOT_CELLQUANT)
         data: dict[str, list[dict]] = {}
         for table in ("users", "projects", "activity_log"):
             data[table] = (
                 [dict(r) for r in con.execute(f'SELECT * FROM "{table}"')] if table in tables else []
             )
     except sqlite3.DatabaseError as exc:
-        raise FirstRunError(400, f"Cannot read {source}: {exc}")
+        raise FirstRunError(400, f"Cannot read {source}: {exc}", _NOT_CELLQUANT)
     finally:
         con.close()
     if not data["users"]:
-        raise FirstRunError(400, "The database contains no users")
+        raise FirstRunError(400, "The database contains no users", _NO_USERS)
     return data
 
 
@@ -420,7 +427,7 @@ async def import_users_db(source: str) -> dict[str, int]:
     now = _now()
     for row in data["users"]:
         if not row.get("username") or not row.get("hashed_password"):
-            raise FirstRunError(400, "A user row has no username or password hash")
+            raise FirstRunError(400, "A user row has no username or password hash", _NOT_CELLQUANT)
         row["email"] = row.get("email") or f"{row['username']}@localhost"
         row["created_at"] = row.get("created_at") or now
     for row in data["projects"]:
@@ -447,7 +454,7 @@ async def import_users_db(source: str) -> dict[str, int]:
             await db.commit()
         except sqlite3.IntegrityError as exc:
             await db.rollback()
-            raise FirstRunError(400, f"The database could not be imported: {exc}")
+            raise FirstRunError(400, f"The database could not be imported: {exc}", _NOT_CELLQUANT)
         except BaseException:
             await db.rollback()
             raise
