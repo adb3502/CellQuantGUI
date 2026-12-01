@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from cellquant import __version__
 from cellquant.api.dependencies import init_dependencies
 from cellquant.api.launch_token import install_launch_token
+from cellquant.api.read_only import install_read_only_guard
 from cellquant.api.middleware import setup_middleware
 from cellquant.api.routers import (
     experiments,
@@ -47,9 +48,11 @@ def create_app() -> FastAPI:
     # Initialize singletons
     init_dependencies()
 
-    # Middleware. Starlette puts the last-added outermost: the gate goes in
-    # first so CORS wraps it and a 401 from the gate still carries CORS headers
-    # (the webview could not read it otherwise). Preflights never reach the gate.
+    # Middleware. Starlette puts the last-added outermost: the read-only guard
+    # goes in first so only token-holders reach it, then the gate, so CORS
+    # wraps both and a 401/423 still carries CORS headers (the webview could
+    # not read it otherwise). Preflights never reach the gate.
+    install_read_only_guard(app)
     install_launch_token(app)
     setup_middleware(app)
 

@@ -17,6 +17,15 @@ class Session:
     directory: Path
     created_at: float = field(default_factory=time.time)
 
+    # Another engine holds this project's output folder (``locked_by`` names
+    # who), or the folder cannot be written at all (``locked_by`` is None).
+    # A read-only session never writes into ``directory``.
+    read_only: bool = False
+    locked_by: Optional[str] = None
+    # The ProjectLock this session shares while it may write (owned by the
+    # SessionManager, which releases it when the last session lets go).
+    _project_lock: Optional[any] = field(default=None, repr=False)
+
     # Experiment state
     experiment_path: Optional[Path] = None
     conditions: Dict[str, dict] = field(default_factory=dict)

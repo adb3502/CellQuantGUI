@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 
 from cellquant.api.dependencies import get_session_manager, get_session
+from cellquant.auth.current import get_current_login
 from cellquant.auth.middleware import CurrentUser, get_current_user
 from cellquant.api.schemas.experiments import (
     ScanRequest,
@@ -208,7 +209,9 @@ async def scan_experiment(req: ScanRequest):
         output_dir = folder.parent / f"{folder.name}_output"
 
     manager = get_session_manager()
-    session = manager.create_session(output_dir=output_dir)
+    # Claims the output folder's project lock; if another engine holds it, or
+    # the folder cannot be written, the session opens read-only instead.
+    session = manager.create_session(output_dir=output_dir, login=get_current_login())
 
     from cellquant.core.io.channel_detect import detect_image_sets
 
@@ -267,11 +270,14 @@ async def scan_experiment(req: ScanRequest):
         }
 
     session.experiment_path = folder
-    session.save_state()
+    if not session.read_only:
+        # A read-only session must not overwrite the holder's session.json
+        # or race it writing the preview cache.
+        session.save_state()
 
-    # Pre-render all images in background for instant browsing
-    from cellquant.tiles.thumbnail import prerender_all
-    prerender_all(session)
+        # Pre-render all images in background for instant browsing
+        from cellquant.tiles.thumbnail import prerender_all
+        prerender_all(session)
 
     # Build detection summary from first condition with data
     det_response = None
@@ -325,6 +331,8 @@ async def scan_experiment(req: ScanRequest):
         conditions=conditions,
         detection=det_response,
         output_path=str(session.directory),
+        read_only=session.read_only,
+        locked_by=session.locked_by,
     )
 
 
@@ -347,26 +355,41 @@ async def get_experiment(session_id: str):
             )
         )
 
-    return ScanResponse(session_id=session.id, conditions=conditions)
+    return ScanResponse(
+        session_id=session.id,
+        conditions=conditions,
+        output_path=str(session.directory),
+        read_only=session.read_only,
+        locked_by=session.locked_by,
+    )
 
 
 @router.post("/{session_id}/set-output")
 async def set_output_path(session_id: str, req: SetOutputRequest):
-    """Change the session output directory, moving existing data."""
+    """Change the session output directory, moving existing data.
+
+    The new folder's project lock is claimed first. If another engine holds
+    it (or it cannot be written) the session becomes read-only on it and the
+    existing data stays where it was.
+    """
     import shutil
+
+    from cellquant.sessions.manager import LOCK_FILES
 
     session = get_session(session_id)
     old_dir = session.directory
     new_dir = _resolve_container_path(req.output_path)
 
     if old_dir == new_dir:
-        return {"status": "ok", "output_path": str(new_dir)}
+        return {"status": "ok", "output_path": str(new_dir),
+                "read_only": session.read_only, "locked_by": session.locked_by}
 
-    new_dir.mkdir(parents=True, exist_ok=True)
-
-    # Move existing contents
-    if old_dir.exists():
+    def carry(old_dir: Path, new_dir: Path) -> None:
+        if not old_dir.exists():
+            return
         for item in old_dir.iterdir():
+            if item.name in LOCK_FILES:
+                continue  # the old folder's lock, not part of the analysis
             dest = new_dir / item.name
             if dest.exists():
                 if dest.is_dir():
@@ -374,15 +397,20 @@ async def set_output_path(session_id: str, req: SetOutputRequest):
                 else:
                     dest.unlink()
             shutil.move(str(item), str(dest))
-        # Clean up old directory if empty
+
+    writable = get_session_manager().move_session(
+        session, new_dir, login=get_current_login(), carry=carry,
+    )
+    if writable:
+        # Clean up the old directory if nothing is left (its lock files go
+        # when the lock is released, unless another session here still uses it).
         try:
             old_dir.rmdir()
         except OSError:
             pass
-
-    session.directory = new_dir
-    session.save_state()
-    return {"status": "ok", "output_path": str(new_dir)}
+        session.save_state()
+    return {"status": "ok", "output_path": str(new_dir),
+            "read_only": session.read_only, "locked_by": session.locked_by}
 
 
 @router.post("/{session_id}/open-folder")

@@ -55,6 +55,10 @@ class ScanResponse(BaseModel):
     conditions: List[ConditionInfo]
     detection: Optional[DetectionResult] = None
     output_path: Optional[str] = None
+    # Another engine holds this project's output folder (locked_by names who),
+    # or it cannot be written (locked_by is None): every change is refused.
+    read_only: bool = False
+    locked_by: Optional[str] = None
 
 
 class SetOutputRequest(BaseModel):

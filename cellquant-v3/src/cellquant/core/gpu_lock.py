@@ -12,8 +12,6 @@ It is only a label: a note whose lock is free is stale and is ignored.
 from __future__ import annotations
 
 import gc
-import getpass
-import json
 import logging
 import os
 import sys
@@ -26,6 +24,7 @@ from typing import Callable, Iterator, Optional
 from filelock import FileLock, Timeout
 
 from cellquant import paths
+from cellquant.core import lock_note
 
 log = logging.getLogger(__name__)
 
@@ -39,13 +38,6 @@ class GpuWaitCancelled(Exception):
     """The job was cancelled while it waited for the GPU."""
 
 
-def _windows_user() -> str:
-    try:
-        return getpass.getuser()
-    except Exception:
-        return os.environ.get("USERNAME", "unknown")
-
-
 def _new_lock() -> FileLock:
     # A fresh object each time: separate FileLock objects on one path hold
     # separate OS handles, so a probe never "re-enters" a lock this process
@@ -53,71 +45,9 @@ def _new_lock() -> FileLock:
     return FileLock(str(paths.gpu_lock_path()))
 
 
-def _write_holder(note: dict) -> None:
-    """Publish the holder note, replacing any note left by a dead process.
-
-    Written to a temp file and moved into place so readers never see half a
-    note. On Windows the move fails while a reader has the old note open, so
-    retry briefly, then fall back to overwriting in place.
-    """
-    path = paths.gpu_holder_path()
-    data = json.dumps(note)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(data, encoding="utf-8")
-        for _ in range(50):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                time.sleep(0.01)
-        tmp.unlink(missing_ok=True)
-        path.write_text(data, encoding="utf-8")
-    except OSError as exc:
-        # The note is only a label; the lock itself is what protects the GPU.
-        log.warning("Could not write GPU holder note %s: %s", path, exc)
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _clear_holder() -> None:
-    path = paths.gpu_holder_path()
-    for _ in range(50):
-        try:
-            path.unlink(missing_ok=True)
-            return
-        except PermissionError:  # a reader has it open right now
-            time.sleep(0.01)
-        except OSError:
-            break
-    # Left behind, it is stale (the lock is about to be free) and ignored.
-
-
-def _lock_is_free() -> bool:
-    """True if nobody holds the GPU lock. Takes it for an instant at most."""
-    probe = _new_lock()
-    try:
-        probe.acquire(timeout=0)
-    except Timeout:
-        return False
-    probe.release()
-    return True
-
-
 def read_holder() -> Optional[dict]:
     """Who holds the GPU, or None if it is free or the note is unreadable."""
-    path = paths.gpu_holder_path()
-    try:
-        note = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(note, dict):
-        return None
-    if _lock_is_free():
-        return None  # a note left by a process that died or is just leaving
-    return note
+    return lock_note.read_note(paths.gpu_holder_path(), paths.gpu_lock_path())
 
 
 def release_gpu_memory() -> None:
@@ -180,9 +110,9 @@ def gpu_slot(
         raise
 
     try:
-        _write_holder({
+        lock_note.write_note(paths.gpu_holder_path(), {
             "login": login,
-            "windows_user": _windows_user(),
+            "windows_user": lock_note.windows_user(),
             "pid": os.getpid(),
             "task_type": task_type,
             "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -191,6 +121,6 @@ def gpu_slot(
     finally:
         # Clear the note before unlocking: once unlocked, the next holder may
         # already have written its own note, which must not be deleted.
-        _clear_holder()
+        lock_note.clear_note(paths.gpu_holder_path())
         lock.release()
         _thread_guard.release()
