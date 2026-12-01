@@ -45,6 +45,8 @@ async def start_quantification(req: QuantificationRequest):
         queue=queue,
         session=session,
         quant_params=quant_params,
+        # Only the mitochondrial correction loads a model (Cellpose nuclei).
+        gpu=req.use_gpu and bool(req.mitochondrial_markers),
     )
 
     return TaskResponse(task_id=task_id)

@@ -62,6 +62,7 @@ async def start_nellie(req: NellieRequest):
         queue=queue,
         session=session,
         nellie_params=nellie_params,
+        gpu=req.nellie_params.device.lower() != "cpu",  # "auto"/"gpu" use CuPy
     )
 
     return TaskResponse(task_id=task_id)

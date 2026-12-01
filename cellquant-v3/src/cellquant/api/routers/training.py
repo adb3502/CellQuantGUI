@@ -102,7 +102,7 @@ async def start_finetune(req: FinetuneRequest):
         )
         return result
 
-    task_id = queue.submit(req.session_id, "finetune", finetune_task)
+    task_id = queue.submit(req.session_id, "finetune", finetune_task, gpu=True)
     return {"task_id": task_id, "status": "submitted"}
 
 

@@ -29,6 +29,7 @@ async def start_tracking(req: TrackingRequest):
         queue=queue,
         session=session,
         tracking_params=tracking_params,
+        gpu=req.device.lower() != "cpu",
     )
 
     return TrackingResponse(task_id=task_id)

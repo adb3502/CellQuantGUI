@@ -47,6 +47,7 @@ async def start_segmentation(req: SegmentationRequest):
         queue=queue,
         session=session,
         seg_params=seg_params,
+        gpu=req.use_gpu,
     )
 
     return TaskResponse(task_id=task_id)

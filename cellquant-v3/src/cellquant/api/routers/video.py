@@ -38,6 +38,8 @@ async def start_video(req: VideoRunRequest):
         queue=queue,
         session=session,
         video_params=req.model_dump(exclude={"session_id"}),
+        # Whole-field traces need no segmentation, hence no model.
+        gpu=req.mode != "whole_field",
     )
     return VideoRunResponse(task_id=task_id)
 

@@ -11,6 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from cellquant.auth.current import get_current_login
+from cellquant.core import gpu_lock
+
 
 @dataclass
 class TaskInfo:
@@ -160,23 +163,39 @@ class TaskQueue:
         task_type: str,
         fn: Callable,
         *args,
+        gpu: bool = False,
         **kwargs,
     ) -> str:
-        """Submit a background task. Returns task_id."""
+        """Submit a background task. Returns task_id.
+
+        ``gpu=True`` runs the task inside the machine-wide GPU slot: it waits
+        (stage ``waiting_gpu``) while any engine on this machine uses the GPU.
+        """
         task_id = uuid.uuid4().hex[:12]
         task = TaskInfo(id=task_id, session_id=session_id, task_type=task_type)
         self._tasks[task_id] = task
 
+        def run():
+            with LogCapture(task, self._notify):
+                return fn(task, *args, **kwargs)
+
         def wrapper():
+            if task.status == "cancelled":  # cancelled before a worker was free
+                self._notify(session_id, task)
+                return
             task.status = "running"
-            task.started_at = time.time()
+            if not gpu:
+                task.started_at = time.time()
             self._notify(session_id, task)
             try:
-                with LogCapture(task, self._notify):
-                    result = fn(task, *args, **kwargs)
+                result = self._run_on_gpu(task, run) if gpu else run()
                 task.result = result
                 task.progress = 100.0
                 task.status = "complete"
+            except gpu_lock.GpuWaitCancelled:
+                task.stage = ""
+                task.message = "Cancelled while waiting for the GPU"
+                task.status = "cancelled"
             except Exception as e:
                 # Attach the reason BEFORE flipping the status. A poller that
                 # sees status == "error" must already be able to read why;
@@ -191,12 +210,54 @@ class TaskQueue:
         self._executor.submit(wrapper)
         return task_id
 
+    def _run_on_gpu(self, task: TaskInfo, run: Callable):
+        """Run ``run()`` holding the machine-wide GPU slot.
+
+        The task counts as running while it waits, but its clock
+        (``started_at``) only starts once it has the GPU.
+        """
+
+        def on_wait(holder):
+            who = holder.get("login") if holder else None
+            message = f"Waiting for GPU — in use by {who}" if who else "Waiting for GPU"
+            if task.stage != "waiting_gpu" or task.message != message:
+                task.stage = "waiting_gpu"
+                task.message = message
+                self._notify(task.session_id, task)
+
+        with gpu_lock.gpu_slot(
+            get_current_login(),
+            task.task_type,
+            on_wait=on_wait,
+            is_cancelled=lambda: task.status == "cancelled",
+        ):
+            task.stage = ""
+            task.message = ""
+            task.started_at = time.time()
+            self._notify(task.session_id, task)
+            try:
+                return run()
+            except BaseException as exc:
+                # The traceback keeps the task's frames, and with them its
+                # models and tensors, alive. Drop their locals so the memory
+                # can be freed below, before the next job gets the GPU. The
+                # traceback text stays intact for the error report.
+                traceback.clear_frames(exc.__traceback__)
+                raise
+            finally:
+                gpu_lock.release_gpu_memory()
+
     def get_task(self, task_id: str) -> Optional[TaskInfo]:
         return self._tasks.get(task_id)
 
     def cancel_task(self, task_id: str) -> bool:
+        """Cancel a queued task, or ask a running one to stop.
+
+        A task waiting for the GPU stops waiting at its next poll. A task
+        that is already working stops when its own loop next checks.
+        """
         task = self._tasks.get(task_id)
-        if task and task.status == "running":
+        if task and task.status in ("pending", "running"):
             task.status = "cancelled"
             task.completed_at = time.time()
             return True

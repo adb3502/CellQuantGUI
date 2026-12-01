@@ -20,6 +20,7 @@ async def start_sabetagal(req: SABetaGalRunRequest):
         queue=queue,
         session=session,
         sabetagal_params=req.model_dump(exclude={"session_id"}),
+        gpu=True,  # segments with Cellpose any image that has no mask yet
     )
     return SABetaGalRunResponse(task_id=task_id)
 
