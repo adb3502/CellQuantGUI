@@ -9,7 +9,6 @@ echo.
 set ROOT=%~dp0
 set VENV=%ROOT%.venv
 set PYTHON=%VENV%\Scripts\python.exe
-set PICKER=%ROOT%cellquant-v3\cellquant-picker.py
 set APP_ROOT=%ROOT%cellquant-v3
 set FRONTEND_BUILD=%APP_ROOT%\frontend\build
 set STATIC_DIR=%APP_ROOT%\src\cellquant\static
@@ -21,11 +20,7 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
-echo [1/2] Starting native Windows picker...
-start "CellQuant Picker" /min cmd /c "set CELLQUANT_PICKER_PORT=7861 && \"%PYTHON%\" \"%PICKER%\""
-timeout /t 1 /nobreak >nul
-
-echo [2/2] Starting CellQuant from .venv on http://127.0.0.1:7860 ...
+echo Starting CellQuant from .venv on http://127.0.0.1:7860 ...
 set PYTHONPATH=%APP_ROOT%\src
 set CELLQUANT_DB=%ROOT%CellQuant_Output\cellquant-local.db
 set CELLQUANT_ADMIN_USER=admin
@@ -64,5 +59,4 @@ if errorlevel 1 (
 cd /d "%APP_ROOT%"
 "%PYTHON%" -m uvicorn cellquant.api.app:create_app --factory --host 127.0.0.1 --port 7860 --reload --reload-dir "%APP_ROOT%\src\cellquant"
 
-taskkill /fi "WindowTitle eq CellQuant Picker" /f >nul 2>&1
 endlocal

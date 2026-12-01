@@ -59,7 +59,12 @@ def _run_server(args):
         import os
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-    print(f"""
+    url = f"http://{args.host}:{args.port}"
+
+    # Under the desktop app (--no-browser) stdout belongs to the supervisor:
+    # no banner, no browser.
+    if not args.no_browser:
+        print(f"""
     ================================================================
 
        CELLQUANT v{__version__}
@@ -69,14 +74,12 @@ def _run_server(args):
 
     ================================================================
     """)
+        print(f"  Starting server at {url}")
+        print("  Press Ctrl+C to stop\n")
 
-    url = f"http://{args.host}:{args.port}"
-    print(f"  Starting server at {url}")
-    print("  Press Ctrl+C to stop\n")
-
-    if not args.no_browser and args.host in ("127.0.0.1", "localhost"):
-        import threading
-        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+        if args.host in ("127.0.0.1", "localhost"):
+            import threading
+            threading.Timer(1.5, lambda: webbrowser.open(url)).start()
 
     import uvicorn
     uvicorn.run(

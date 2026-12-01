@@ -71,5 +71,5 @@ schtasks /run /tn "%TASKNAME%"
 timeout /t 5 >nul
 curl -s http://localhost:%PORT%/api/health
 echo.
-echo Backend is running. Each user should now run install-picker.bat once.
+echo Backend is running.
 pause

@@ -5,7 +5,7 @@ import re
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from cellquant.api.dependencies import get_session_manager, get_session
 from cellquant.auth.middleware import CurrentUser, get_current_user
@@ -125,16 +125,6 @@ def _resolve_container_path(raw_path: str | None) -> Path | None:
 
     return direct
 
-# Registry: username -> picker port (populated by the picker agent on startup)
-_picker_registry: dict[str, int] = {}
-
-# The picker agent refuses /pick without this header, so web pages in the
-# user's browser cannot trigger it. Must match PICKER_HEADER in
-# cellquant-picker.py.
-PICKER_HEADER = "X-CellQuant-Picker"
-
-
-
 def _summarise_folder_data_type(folder):
     """Classify a condition folder as images / time-lapse / z-stacks.
 
@@ -151,85 +141,6 @@ def _summarise_folder_data_type(folder):
     # A handful is enough to characterise a folder; probing hundreds of
     # headers would slow the scan for no extra information.
     return summarise_data_types([probe_file(f) for f in files[:12]])
-
-def _is_loopback(request: Request) -> bool:
-    import ipaddress
-
-    host = request.client.host if request.client else None
-    if not host:
-        return False
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-@router.post("/picker-register")
-async def picker_register(req: dict, request: Request) -> dict:
-    """Called by cellquant-picker.py on startup to register its port.
-
-    Body: { "username": "adb", "port": 7863 }
-
-    No login, so it is restricted to the local machine instead. The server
-    listens on 0.0.0.0 with host networking, so without this check any
-    machine on the network could register a port under any username, and
-    /browse would POST to it and hand that user whatever "folder" it
-    returned. The picker runs on this host and registers from 127.0.0.1.
-    """
-    if not _is_loopback(request):
-        raise HTTPException(403, "Picker registration is only accepted from this machine")
-    username = str(req.get("username", "")).strip().lower()
-    try:
-        port = int(req.get("port", 0))
-    except (TypeError, ValueError):
-        raise HTTPException(400, "port must be an integer")
-    if username and 0 < port < 65536:
-        _picker_registry[username] = port
-    return {"ok": True}
-
-
-@router.post("/browse")
-async def browse_folder(
-    req: dict = None,
-    current_user: CurrentUser = Depends(get_current_user),
-) -> dict:
-    """Open native Windows folder picker in the calling user's RDP session.
-
-    The picker agent (cellquant-picker.py) must be running in their session
-    and will have registered its port via /picker-register on startup.
-    Returns {"path": "C:/selected/folder"} or {"path": null}.
-    """
-    import httpx
-
-    username = current_user.username.lower()
-    registered_port = _picker_registry.get(username)
-
-    # Shared-workstation fallback: the per-user registry assumes each user has
-    # their own Windows session (RDP), but on a shared lab machine one picker
-    # serves whoever is at the keyboard. If this user has no picker of their
-    # own and exactly one is registered, use it — an ambiguous multi-picker
-    # setup still requires an exact match.
-    if not registered_port and len(_picker_registry) == 1:
-        registered_port = next(iter(_picker_registry.values()))
-
-    if not registered_port:
-        return {"path": None, "error": "picker_not_running"}
-
-    # The picker runs on the Windows host; inside Docker, reach it via host.docker.internal.
-    # Fall back to 127.0.0.1/localhost for non-Docker (local dev) environments.
-    hosts = ["host.docker.internal", "127.0.0.1", "localhost"]
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        for host in hosts:
-            try:
-                resp = await client.post(f"http://{host}:{registered_port}/pick",
-                                         headers={PICKER_HEADER: "1"})
-                resp.raise_for_status()
-                return {"path": resp.json().get("path")}
-            except Exception:
-                continue
-
-    return {"path": None, "error": "picker_not_running"}
-
 
 @router.post("/list-dir")
 async def list_directory(req: dict) -> dict:
