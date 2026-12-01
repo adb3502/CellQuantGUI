@@ -79,7 +79,7 @@ interface CallOptions {
 	quiet?: boolean;
 }
 
-/** Starting a run: every page shows a failure to start in its own status area. */
+/** For run starts whose page renders the failure itself (video: `errorText`; training: the error status). */
 const QUIET: CallOptions = { quiet: true };
 
 async function request<T>(path: string, init?: RequestInit, opts: CallOptions = {}): Promise<T> {
@@ -471,7 +471,7 @@ export async function runSegmentation(
 	return request(`/segmentation/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	}, QUIET);
+	});
 }
 
 export async function getSegmentationStatus(taskId: string): Promise<SegmentationStatus> {
@@ -504,7 +504,7 @@ export async function runTracking(
 	return request(`/tracking/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	}, QUIET);
+	});
 }
 
 export async function getTrackingSummary(
@@ -712,7 +712,7 @@ export async function runQuantification(
 	return request(`/quantification/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	}, QUIET);
+	});
 }
 
 export async function getResultsPage(
@@ -772,7 +772,7 @@ export async function runNellie(
 	return request('/nellie/run', {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, nellie_params: params })
-	}, QUIET);
+	});
 }
 
 export async function cancelNellie(taskId: string): Promise<void> {

@@ -1,18 +1,16 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 	import { Lock } from 'lucide-svelte';
-	import { rescanOpenProject } from '$lib/rescan';
 	import { projectAccess, experimentPath, pendingScanFolder, scanInProgress } from '$stores/experiment';
 
-	// Scanning again is what refreshes a read-only window (it does not see the
-	// holder's later edits until then) and what notices that the project has
-	// become writable. The person stays where they are; only the experiment
-	// page, which owns the full scan flow, is handed the folder to scan.
+	// Scanning again refreshes a read-only window (it does not see the holder's
+	// later edits until then) and notices that the project has become writable.
+	// Every scan opens a new session that must be configured again, and the
+	// experiment page's scan flow is the one place that does that: hand it the folder.
 	function tryAgain() {
 		const folder = $experimentPath;
-		if (!folder) return;
-		if ($page.url.pathname === '/experiment') $pendingScanFolder = folder;
-		else void rescanOpenProject();
+		if (folder) $pendingScanFolder = folder;
+		void goto('/experiment');
 	}
 </script>
 
