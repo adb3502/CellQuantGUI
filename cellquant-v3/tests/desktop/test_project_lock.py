@@ -748,7 +748,7 @@ NO_SESSION_ROUTES = {
     ("PATCH", "/api/v1/admin/users/{user_id}"), ("DELETE", "/api/v1/admin/users/{user_id}"),
     ("POST", "/api/v1/projects"), ("PUT", "/api/v1/projects/{project_id}"),
     ("DELETE", "/api/v1/projects/{project_id}"),
-    ("POST", "/api/v1/experiments/list-dir"), ("POST", "/api/v1/experiments/scan"),
+    ("POST", "/api/v1/experiments/scan"),
     ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
 }
 # Routes allowed on a read-only session.

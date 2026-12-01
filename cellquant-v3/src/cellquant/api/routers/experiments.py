@@ -144,58 +144,6 @@ def _summarise_folder_data_type(folder):
     # headers would slow the scan for no extra information.
     return summarise_data_types([probe_file(f) for f in files[:12]])
 
-@router.post("/list-dir")
-async def list_directory(req: dict) -> dict:
-    """List subdirectories and drives for the web-based folder picker.
-
-    Body: { "path": "C:/some/folder" }  — omit or null for drive roots.
-    """
-    import platform
-
-    raw_path = req.get("path")
-
-    # No path → list drive roots (Windows) or filesystem root (Unix)
-    if not raw_path:
-        if platform.system() == "Windows":
-            import string
-            drives = []
-            for letter in string.ascii_uppercase:
-                drive = f"{letter}:\\"
-                if Path(drive).exists():
-                    drives.append({"name": f"{letter}:", "path": drive, "is_dir": True})
-            return {"path": "", "parent": None, "entries": drives}
-        else:
-            raw_path = "/"
-
-    p = Path(raw_path)
-    if not p.exists():
-        raise HTTPException(400, f"Path does not exist: {raw_path}")
-    if not p.is_dir():
-        raise HTTPException(400, f"Not a directory: {raw_path}")
-
-    entries = []
-    try:
-        for child in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-            if child.name.startswith("."):
-                continue
-            if child.is_dir():
-                entries.append({
-                    "name": child.name,
-                    "path": str(child).replace("\\", "/"),
-                    "is_dir": True,
-                })
-    except PermissionError:
-        pass  # skip inaccessible dirs
-
-    parent = str(p.parent).replace("\\", "/") if p.parent != p else None
-
-    return {
-        "path": str(p).replace("\\", "/"),
-        "parent": parent,
-        "entries": entries,
-    }
-
-
 @router.post("/scan", response_model=ScanResponse)
 async def scan_experiment(req: ScanRequest):
     """Scan a folder for experimental conditions and auto-detect channels."""

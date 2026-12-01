@@ -104,8 +104,9 @@ def test_picker_routes_gone(ungated):
     assert ungated.post("/api/v1/experiments/picker-register", json={}).status_code in (404, 405)
 
 
-def test_list_dir_still_present(ungated):
-    assert ungated.post("/api/v1/experiments/list-dir", json={}).status_code != 404
+def test_list_dir_route_gone(ungated):
+    r = ungated.post("/api/v1/experiments/list-dir", json={})
+    assert r.status_code in (404, 405)
 
 
 def test_no_hardcoded_checkout_paths():
@@ -213,3 +214,24 @@ def test_token_never_reaches_the_access_log(tmp_path, monkeypatch):
     assert "lt=***" in joined
     assert TOKEN not in joined
     assert "x=1" in joined
+
+
+def test_cors_exposes_headers_the_frontend_reads():
+    """A cross-origin webview sees X-Vmin/X-Vmax and download names only if exposed."""
+    from fastapi import FastAPI, Response
+
+    from cellquant.api.middleware import setup_middleware
+
+    app = FastAPI()
+    setup_middleware(app)
+
+    @app.get("/h")
+    def h(response: Response):
+        response.headers["X-Vmin"] = "0.1"
+        response.headers["X-Vmax"] = "0.9"
+        response.headers["Content-Disposition"] = 'attachment; filename="a b.csv"'
+        return {}
+
+    r = TestClient(app).get("/h", headers={"Origin": "http://tauri.localhost"})
+    exposed = {x.strip().lower() for x in r.headers["access-control-expose-headers"].split(",")}
+    assert {"x-vmin", "x-vmax", "content-disposition"} <= exposed

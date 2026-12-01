@@ -21,7 +21,8 @@ def run(coro):
 def tmp_env(tmp_path, monkeypatch):
     data = tmp_path / "data dir"  # a space, as on real Windows paths
     monkeypatch.setenv("CELLQUANT_DATA_DIR", str(data))
-    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS"):
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS",
+                "CELLQUANT_LOG_DIR", "CELLPOSE_LOCAL_MODELS_PATH"):
         monkeypatch.delenv(var, raising=False)
     database._WAL_ENABLED.clear()
     return data
@@ -45,7 +46,35 @@ def test_other_paths_inside_data_dir(tmp_env):
     assert paths.gpu_lock_path() == tmp_env / "gpu.lock"
     assert paths.gpu_holder_path() == tmp_env / "gpu.holder.json"
     assert paths.models_dir() == tmp_env / "models" and paths.models_dir().is_dir()
-    assert paths.logs_dir() == tmp_env / "logs" and paths.logs_dir().is_dir()
+
+
+def test_models_dir_env_override_wins(tmp_env, monkeypatch, tmp_path):
+    target = tmp_path / "install dir" / "models"
+    monkeypatch.setenv("CELLPOSE_LOCAL_MODELS_PATH", str(target))
+    assert paths.models_dir() == target and target.is_dir()
+
+
+def test_logs_dir_env_override_wins(tmp_env, monkeypatch, tmp_path):
+    target = tmp_path / "my logs"
+    monkeypatch.setenv("CELLQUANT_LOG_DIR", str(target))
+    assert paths.logs_dir() == target and target.is_dir()
+
+
+def test_logs_dir_is_per_user_not_in_shared_data_dir(tmp_env, monkeypatch, tmp_path):
+    monkeypatch.delenv("CELLQUANT_LOG_DIR", raising=False)
+    local = tmp_path / "Saini Lab" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(paths.sys, "platform", "win32")
+    got = paths.logs_dir()
+    assert got == local / "CellQuant" / "logs" and got.is_dir()
+    assert tmp_env not in got.parents
+
+
+def test_logs_dir_default_off_windows(tmp_env, monkeypatch, tmp_path):
+    monkeypatch.delenv("CELLQUANT_LOG_DIR", raising=False)
+    monkeypatch.setattr(paths.sys, "platform", "linux")
+    monkeypatch.setattr(paths.Path, "home", classmethod(lambda cls: tmp_path))
+    assert paths.logs_dir() == tmp_path / ".cellquant" / "logs"
 
 
 def test_secret_created_once_and_stable(tmp_env):

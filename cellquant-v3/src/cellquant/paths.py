@@ -51,13 +51,33 @@ def gpu_holder_path() -> Path:
 
 
 def models_dir() -> Path:
-    path = data_dir() / "models"
+    """Cellpose model folder, created if missing.
+
+    ``CELLPOSE_LOCAL_MODELS_PATH`` wins (the desktop app points it at the
+    install folder); otherwise ``<data_dir>/models``.
+    """
+    override = os.environ.get("CELLPOSE_LOCAL_MODELS_PATH")
+    path = Path(override) if override else data_dir() / "models"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def logs_dir() -> Path:
-    path = data_dir() / "logs"
+    """This Windows account's engine logs, created if missing.
+
+    Per user, not shared: other accounts must not read them (request URLs,
+    paths). ``CELLQUANT_LOG_DIR`` wins; otherwise
+    ``%LOCALAPPDATA%/CellQuant/logs`` on Windows and ``~/.cellquant/logs``
+    elsewhere.
+    """
+    override = os.environ.get("CELLQUANT_LOG_DIR")
+    if override:
+        path = Path(override)
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        path = Path(local) / "CellQuant" / "logs"
+    else:
+        path = Path.home() / ".cellquant" / "logs"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -12,6 +12,12 @@ ALLOWED_ORIGINS = [
 ]
 
 
+# Response headers the frontend reads cross-origin (CORS hides all but the
+# safelisted ones otherwise): X-Vmin/X-Vmax on the heatmap images, and the
+# download file name on the export and video-results routes.
+EXPOSED_HEADERS = ["X-Vmin", "X-Vmax", "Content-Disposition"]
+
+
 def setup_middleware(app: FastAPI):
     app.add_middleware(
         CORSMiddleware,
@@ -19,4 +25,5 @@ def setup_middleware(app: FastAPI):
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=EXPOSED_HEADERS,
     )
