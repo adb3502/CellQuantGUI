@@ -41,6 +41,10 @@ export interface ScanResponse {
 	conditions: ConditionInfo[];
 	detection?: DetectionResult;
 	output_path?: string;
+	/** Another window holds this project, or the folder is not writable: every change is refused. */
+	read_only?: boolean;
+	/** Login of the window holding the project; null when the folder is simply not writable. */
+	locked_by?: string | null;
 }
 
 export interface ChannelConfig {
@@ -93,6 +97,8 @@ export interface SegmentationStatus {
 	status: 'pending' | 'running' | 'complete' | 'error' | 'cancelled';
 	progress: number;
 	message: string;
+	/** `waiting_gpu` while the task is queued for the GPU; empty otherwise. */
+	stage?: string;
 	elapsed_seconds: number;
 	result?: { total_cells?: number; images_processed?: number };
 	/** Full traceback when status is 'error'. */
@@ -187,6 +193,9 @@ export interface MaskStatusResponse {
 }
 
 // ── Progress / WebSocket ─────────────────────────────────
+
+/** `stage` of a running task that is queued for the machine-wide GPU slot. */
+export const STAGE_WAITING_GPU = 'waiting_gpu';
 
 export interface ProgressMessage {
 	type: 'progress' | 'task_complete' | 'heartbeat';

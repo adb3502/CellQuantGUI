@@ -1,4 +1,4 @@
-import { writable, derived, get } from 'svelte/store';
+import { writable, derived, get, type Readable } from 'svelte/store';
 import type { ConditionInfo, DetectionResult, ChannelRole } from '$api/types';
 
 export const conditions = writable<ConditionInfo[]>([]);
@@ -11,6 +11,22 @@ export const scanInProgress = writable(false);
 
 /** A folder waiting to be scanned: set by the window-wide folder drop, taken by the experiment page. */
 export const pendingScanFolder = writable<string | null>(null);
+export interface ProjectAccess {
+	readOnly: boolean;
+	/** Login of the window that holds the project; null when the folder is just not writable. */
+	lockedBy: string | null;
+}
+
+const access = writable<ProjectAccess>({ readOnly: false, lockedBy: null });
+
+/** Whether the open project can be changed from this window. Set by every scan. */
+export const projectAccess: Readable<ProjectAccess> = { subscribe: access.subscribe };
+
+/** Record the access a scan response reports. */
+export function setProjectAccess(scan: { read_only?: boolean; locked_by?: string | null }): void {
+	access.set({ readOnly: scan.read_only === true, lockedBy: scan.locked_by ?? null });
+}
+
 export const selectedCondition = writable<string | null>(null);
 export const markerNames = writable<string>('');
 /** Conditions the user has toggled off (excluded from processing) */

@@ -7,18 +7,20 @@
 	import type { ProgressMessage, QCFilterParams, MaskStatusResponse } from '$api/types';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import { sessionId } from '$stores/session';
-	import { detection, channelRoles, conditions, excludedConditions, activeImageCount } from '$stores/experiment';
+	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
 	import {
 		segParams, segTaskId, resetSegState,
-		segRunning, segProgress, segMessage, segWsStatus,
+		segRunning, segProgress, segMessage, segStage, segWsStatus,
 		segElapsed, segResult, segLogs, segCompletedImages,
 		nuclearSegAvailable,
 		conditionOverrides, type ConditionSegOverride, type CompletedImage,
 		nellieSegParams, type NellieSegParams,
-		nellieTaskId, nellieRunning, nellieProgress, nellieMessage, nellieStatus, nellieResult,
+		nellieTaskId, nellieRunning, nellieProgress, nellieMessage, nellieStage, nellieStatus, nellieResult,
 	} from '$stores/segmentation';
 	import { quantTaskId, qcFilterResults, type QCFilterResult } from '$stores/quantification';
 	import TaskStatus from '$components/progress/TaskStatus.svelte';
+	import GpuWait from '$components/progress/GpuWait.svelte';
+	import { isWaitingForGpu } from '$lib/stage';
 
 	let logPre: HTMLPreElement | undefined = $state();
 	let socket: ProgressSocket | null = null;
@@ -28,6 +30,9 @@
 	let quantRunning = $state(false);
 	let quantProgress = $state(0);
 	let quantMessage = $state('');
+	let quantStage = $state('');
+	let quantWaiting = $derived(quantRunning && isWaitingForGpu({ stage: quantStage, message: quantMessage }));
+	let nellieWaiting = $derived($nellieRunning && isWaitingForGpu({ stage: $nellieStage, message: $nellieMessage }));
 	let quantStatus = $state('pending');
 	let quantElapsed = $state(0);
 	let quantResult = $state<Record<string, unknown> | null>(null);
@@ -169,6 +174,7 @@
 		if (msg.type === 'progress') {
 			$segProgress = msg.progress ?? 0;
 			$segMessage = msg.message ?? '';
+			$segStage = msg.stage ?? '';
 			$segWsStatus = 'running';
 			$segElapsed = msg.elapsed_seconds ?? 0;
 
@@ -201,6 +207,7 @@
 					$segCompletedImages = [...images, { condition: prevCondition, baseName: prevImageSet }];
 				}
 			}
+			$segStage = '';
 			$segProgress = 100;
 			$segWsStatus = msg.status ?? 'complete';
 			$segMessage = msg.message ?? '';
@@ -303,6 +310,7 @@
 				const st = await getSegmentationStatus(taskId);
 				// Only act on terminal states: the websocket owns live progress.
 				if (st.status === 'error' || st.status === 'cancelled') {
+					$segStage = '';
 					$segWsStatus = st.status;
 					$segMessage = st.error || st.message || 'Task failed';
 					$segRunning = false;
@@ -329,6 +337,7 @@
 		$segRunning = true;
 		$segProgress = 0;
 		$segMessage = 'Submitting...';
+		$segStage = '';
 		$segWsStatus = 'pending';
 		$segResult = null;
 		$segLogs = [];
@@ -382,6 +391,7 @@
 		quantRunning = true;
 		quantProgress = 0;
 		quantMessage = 'Starting quantification...';
+		quantStage = '';
 		quantStatus = 'running';
 		quantResult = null;
 		$qcFilterResults = [];
@@ -439,6 +449,7 @@
 		if (msg.type === 'progress') {
 			quantProgress = msg.progress ?? 0;
 			quantMessage = msg.message ?? '';
+			quantStage = msg.stage ?? '';
 			quantStatus = 'running';
 			quantElapsed = msg.elapsed_seconds ?? 0;
 			// Capture QC filter results
@@ -447,6 +458,7 @@
 				$qcFilterResults = [...$qcFilterResults, qc];
 			}
 		} else if (msg.type === 'task_complete') {
+			quantStage = '';
 			quantProgress = 100;
 			quantStatus = msg.status ?? 'complete';
 			quantMessage = msg.message ?? '';
@@ -467,6 +479,7 @@
 		$nellieRunning = true;
 		$nellieProgress = 0;
 		$nellieMessage = 'Starting organelle analysis...';
+		$nellieStage = '';
 		$nellieStatus = 'running';
 		$nellieResult = null;
 
@@ -524,8 +537,10 @@
 		if (msg.type === 'progress') {
 			$nellieProgress = msg.progress ?? 0;
 			$nellieMessage = msg.message ?? '';
+			$nellieStage = msg.stage ?? '';
 			$nellieStatus = 'running';
 		} else if (msg.type === 'task_complete') {
+			$nellieStage = '';
 			$nellieProgress = 100;
 			$nellieStatus = msg.status ?? 'complete';
 			$nellieMessage = msg.message ?? '';
@@ -546,7 +561,35 @@
 		}
 	}
 
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		disconnectWebSocket();
+		handleReset();
+	}
+
+	function handleCancelledQuantWaiting() {
+		quantSocket?.disconnect();
+		quantSocket = null;
+		quantRunning = false;
+		quantProgress = 0;
+		quantMessage = '';
+		quantStage = '';
+		quantStatus = 'pending';
+		checkMaskStatus();
+	}
+
+	function handleCancelledNellieWaiting() {
+		nellieSocket?.disconnect();
+		nellieSocket = null;
+		$nellieRunning = false;
+		$nellieProgress = 0;
+		$nellieMessage = '';
+		$nellieStage = '';
+		$nellieStatus = 'pending';
+	}
+
 	function handleReset() {
+		stopSegPoll();
 		resetSegState();
 		activeCondition = '';
 		previewIndex = 0;
@@ -554,6 +597,7 @@
 		quantRunning = false;
 		quantProgress = 0;
 		quantMessage = '';
+		quantStage = '';
 		quantStatus = 'pending';
 		quantResult = null;
 		checkMaskStatus();
@@ -1028,7 +1072,8 @@
 				<button
 					class="btn btn-primary font-ui"
 					onclick={handleRun}
-					disabled={$segRunning || quantRunning || !$sessionId}
+					disabled={$segRunning || quantRunning || !$sessionId || $projectAccess.readOnly}
+					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 				>
 					<Play size={16} />
 					{alsoQuantify && $nellieSegParams.enabled ? 'Run Full Analysis' : alsoQuantify ? 'Run Analysis' : 'Run Segmentation'}
@@ -1037,7 +1082,8 @@
 					<button
 						class="btn btn-secondary font-ui"
 						onclick={startQuantification}
-						disabled={!$sessionId}
+						disabled={!$sessionId || $projectAccess.readOnly}
+						title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 					>
 						<Calculator size={16} />
 						Quantify Existing Masks
@@ -1054,7 +1100,8 @@
 						<button
 							class="btn btn-secondary font-ui"
 							onclick={startNellie}
-							disabled={!$sessionId}
+							disabled={!$sessionId || $projectAccess.readOnly}
+							title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 						>
 							<Activity size={16} />
 							Nellie from Masks
@@ -1086,8 +1133,10 @@
 					status={$segWsStatus}
 					progress={$segProgress}
 					message={$segMessage}
+					stage={$segStage}
 					elapsed={$segElapsed}
 					result={$segResult}
+					oncancelled={handleCancelledWaiting}
 				/>
 
 				<!-- Quantification status (chained) -->
@@ -1097,7 +1146,9 @@
 							<Calculator size={14} />
 							Quantification
 						</h3>
-						{#if quantRunning}
+						{#if quantWaiting}
+							<GpuWait taskId={$quantTaskId} message={quantMessage} oncancelled={handleCancelledQuantWaiting} />
+						{:else if quantRunning}
 							<div class="quant-progress-row">
 								<div class="quant-progress-bar">
 									<div class="quant-progress-fill" style="width: {quantProgress}%"></div>
@@ -1127,7 +1178,9 @@
 							<Activity size={14} />
 							Organelle Analysis (Nellie)
 						</h3>
-						{#if $nellieRunning}
+						{#if nellieWaiting}
+							<GpuWait taskId={$nellieTaskId} message={$nellieMessage} oncancelled={handleCancelledNellieWaiting} />
+						{:else if $nellieRunning}
 							<div class="quant-progress-row">
 								<div class="quant-progress-bar">
 									<div class="quant-progress-fill" style="width: {$nellieProgress}%"></div>
@@ -1240,7 +1293,9 @@
 							<Calculator size={14} />
 							Quantification
 						</h3>
-						{#if quantRunning}
+						{#if quantWaiting}
+							<GpuWait taskId={$quantTaskId} message={quantMessage} oncancelled={handleCancelledQuantWaiting} />
+						{:else if quantRunning}
 							<div class="quant-progress-row">
 								<div class="quant-progress-bar">
 									<div class="quant-progress-fill" style="width: {quantProgress}%"></div>
@@ -1279,7 +1334,9 @@
 							<Activity size={14} />
 							Organelle Analysis (Nellie)
 						</h3>
-						{#if $nellieRunning}
+						{#if nellieWaiting}
+							<GpuWait taskId={$nellieTaskId} message={$nellieMessage} oncancelled={handleCancelledNellieWaiting} />
+						{:else if $nellieRunning}
 							<div class="quant-progress-row">
 								<div class="quant-progress-bar">
 									<div class="quant-progress-fill" style="width: {$nellieProgress}%"></div>

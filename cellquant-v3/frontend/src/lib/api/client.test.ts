@@ -6,7 +6,13 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 import { setEngineForTest, type EngineInfo } from './base';
 import { authToken } from '$stores/auth';
-import { apiErrorMessage, ApiError, closeExperiment, getMe, importDb, login } from './client';
+import { get } from 'svelte/store';
+import { projectAccess, setProjectAccess } from '$stores/experiment';
+import { toasts } from '$stores/toast';
+import {
+	apiErrorMessage, ApiError, cancelTask, closeExperiment, getMe, importDb, login,
+	scanExperiment, setOutputPath
+} from './client';
 
 const engineAt = (port: number, token = 'abc'): EngineInfo => ({
 	state: 'Ready',
@@ -137,5 +143,86 @@ describe('auth calls', () => {
 		expect(apiErrorMessage(v)).toBe('too short. bad');
 		expect(apiErrorMessage(new Error('plain'))).toBe('plain');
 		expect(apiErrorMessage('x', 'fallback')).toBe('fallback');
+	});
+});
+
+describe('read-only and busy projects', () => {
+	const fetchMock = vi.fn();
+
+	beforeEach(() => {
+		fetchMock.mockReset();
+		vi.stubGlobal('fetch', fetchMock);
+		setEngineForTest(engineAt(5123));
+		authToken.set(null);
+		toasts.set([]);
+		setProjectAccess({});
+	});
+
+	afterEach(() => {
+		toasts.set([]);
+		vi.unstubAllGlobals();
+	});
+
+	it('turns a 423 into an ApiError carrying the server detail', async () => {
+		const detail = 'Project is open read-only — in use by alice';
+		fetchMock.mockResolvedValueOnce(json(423, { detail }));
+		await expect(setOutputPath('s1', 'C:\out')).rejects.toMatchObject({
+			name: 'ApiError',
+			status: 423,
+			message: detail
+		});
+	});
+
+	it('turns a 409 into an ApiError carrying the server detail', async () => {
+		const detail = 'Wait for running tasks to finish before changing the output folder';
+		fetchMock.mockResolvedValueOnce(json(409, { detail }));
+		const err = await setOutputPath('s1', 'C:\out').catch((e) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err.status).toBe(409);
+		expect(err.message).toBe(detail);
+		expect(apiErrorMessage(err)).toBe(detail);
+	});
+
+	it('shows the refusal once as a notice', async () => {
+		const detail = 'That output folder is not writable';
+		fetchMock.mockImplementation(async () => json(423, { detail }));
+		await setOutputPath('s1', 'x').catch(() => {});
+		await setOutputPath('s1', 'x').catch(() => {});
+		expect(get(toasts).map((t) => t.message)).toEqual([detail]);
+	});
+
+	it('leaves other errors as they were: raw body, no notice', async () => {
+		fetchMock.mockResolvedValueOnce(json(500, { detail: 'boom' }));
+		const err = await getMe().catch((e) => e);
+		expect(err.status).toBe(500);
+		expect(JSON.parse(err.message)).toEqual({ detail: 'boom' });
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it('projectAccess follows the scan response', async () => {
+		expect(get(projectAccess)).toEqual({ readOnly: false, lockedBy: null });
+		fetchMock.mockResolvedValueOnce(
+			json(200, { session_id: 's1', conditions: [], read_only: true, locked_by: 'alice' })
+		);
+		await scanExperiment('C:\data');
+		expect(get(projectAccess)).toEqual({ readOnly: true, lockedBy: 'alice' });
+
+		fetchMock.mockResolvedValueOnce(json(200, { session_id: 's1', conditions: [], read_only: true, locked_by: null }));
+		await scanExperiment('C:\data');
+		expect(get(projectAccess)).toEqual({ readOnly: true, lockedBy: null });
+
+		fetchMock.mockResolvedValueOnce(json(200, { session_id: 's2', conditions: [], read_only: false, locked_by: null }));
+		await scanExperiment('C:\data');
+		expect(get(projectAccess)).toEqual({ readOnly: false, lockedBy: null });
+	});
+
+	it('cancelTask posts to the cancel route and reports whether it cancelled', async () => {
+		fetchMock.mockResolvedValueOnce(json(200, { cancelled: true }));
+		await expect(cancelTask('t1')).resolves.toBe(true);
+		const [url, init] = fetchMock.mock.calls[0];
+		expect(url).toBe('http://127.0.0.1:5123/api/v1/segmentation/cancel/t1');
+		expect(init.method).toBe('POST');
+		fetchMock.mockResolvedValueOnce(json(200, { cancelled: false }));
+		await expect(cancelTask('t1')).resolves.toBe(false);
 	});
 });

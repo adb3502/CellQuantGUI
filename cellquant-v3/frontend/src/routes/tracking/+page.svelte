@@ -5,7 +5,7 @@
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
 	import { sessionId } from '$stores/session';
-	import { conditions, selectedCondition } from '$stores/experiment';
+	import { conditions, selectedCondition, projectAccess } from '$stores/experiment';
 	import {
 		trackingModel,
 		trackingMode,
@@ -20,6 +20,7 @@
 	let running = $state(false);
 	let wsProgress = $state(0);
 	let wsMessage = $state('');
+	let wsStage = $state('');
 	let wsStatus = $state('pending');
 	let wsElapsed = $state(0);
 	let wsResult = $state<Record<string, unknown> | null>(null);
@@ -44,9 +45,11 @@
 		if (msg.type === 'progress') {
 			wsProgress = msg.progress ?? 0;
 			wsMessage = msg.message ?? '';
+			wsStage = msg.stage ?? '';
 			wsStatus = 'running';
 			wsElapsed = msg.elapsed_seconds ?? 0;
 		} else if (msg.type === 'task_complete') {
+			wsStage = '';
 			wsProgress = 100;
 			wsStatus = msg.status ?? 'complete';
 			wsMessage = msg.message ?? '';
@@ -63,6 +66,7 @@
 		running = true;
 		wsProgress = 0;
 		wsMessage = 'Submitting...';
+		wsStage = '';
 		wsStatus = 'pending';
 		wsResult = null;
 
@@ -82,6 +86,17 @@
 			wsMessage = e instanceof Error ? e.message : 'Failed to start tracking';
 			disconnectWebSocket();
 		}
+	}
+
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		disconnectWebSocket();
+		running = false;
+		wsProgress = 0;
+		wsMessage = '';
+		wsStage = '';
+		wsStatus = 'pending';
+		$trackTaskId = null;
 	}
 
 	async function loadTrackingSummary() {
@@ -181,7 +196,8 @@
 				<button
 					class="btn btn-primary font-ui"
 					onclick={handleTrack}
-					disabled={running || !$sessionId || !$selectedCondition}
+					disabled={running || !$sessionId || !$selectedCondition || $projectAccess.readOnly}
+					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 				>
 					<Route size={16} />
 					Run Tracking
@@ -201,8 +217,10 @@
 						status={wsStatus}
 						progress={wsProgress}
 						message={wsMessage}
+						stage={wsStage}
 						elapsed={wsElapsed}
 						result={wsResult}
+						oncancelled={handleCancelledWaiting}
 					/>
 				</div>
 			{/if}

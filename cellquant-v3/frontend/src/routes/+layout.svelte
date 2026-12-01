@@ -15,6 +15,9 @@
 	import { get } from 'svelte/store';
 	import EngineGate from '$components/ui/EngineGate.svelte';
 	import FolderDrop from '$components/ui/FolderDrop.svelte';
+	import ReadOnlyBanner from '$components/ui/ReadOnlyBanner.svelte';
+	import Toasts from '$components/ui/Toasts.svelte';
+	import { ApiError } from '$api/client';
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
 
@@ -64,6 +67,15 @@
 		}
 	}
 
+	// A refusal (read-only project, busy project) was already shown as a notice
+	// where the call was made; a call nobody awaited must not also log an
+	// unhandled rejection.
+	function handleUnhandledRejection(e: PromiseRejectionEvent) {
+		if (e.reason instanceof ApiError && (e.reason.status === 423 || e.reason.status === 409)) {
+			e.preventDefault();
+		}
+	}
+
 	// Page titles
 	const pageTitles: Record<string, string> = {
 		'/experiment': 'Experiment Setup',
@@ -85,7 +97,7 @@
 	let isPublic = $derived(publicPaths.includes($page.url.pathname));
 </script>
 
-<svelte:window onbeforeunload={handleBeforeUnload} />
+<svelte:window onbeforeunload={handleBeforeUnload} onunhandledrejection={handleUnhandledRejection} />
 
 <EngineGate>
 {#if isPublic}
@@ -95,6 +107,7 @@
 		<Sidebar />
 		<div class="app-main">
 			<Header title={pageTitle} />
+			<ReadOnlyBanner />
 			<main class="app-content">
 				{@render children()}
 			</main>
@@ -103,6 +116,7 @@
 {/if}
 	<FolderDrop />
 </EngineGate>
+<Toasts />
 
 <style>
 	.app-shell {

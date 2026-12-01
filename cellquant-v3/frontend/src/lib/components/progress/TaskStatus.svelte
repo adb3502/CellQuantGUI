@@ -1,21 +1,31 @@
 <script lang="ts">
 	import ProgressBar from './ProgressBar.svelte';
+	import GpuWait from './GpuWait.svelte';
+	import { isWaitingForGpu } from '$lib/stage';
 
 	let {
 		taskId = null,
 		status = 'pending',
 		progress = 0,
 		message = '',
+		stage = '',
 		elapsed = 0,
-		result = null
+		result = null,
+		oncancelled
 	}: {
 		taskId?: string | null;
 		status?: string;
 		progress?: number;
 		message?: string;
+		/** `waiting_gpu` while the task is queued for the GPU. */
+		stage?: string;
 		elapsed?: number;
 		result?: Record<string, unknown> | null;
+		/** A task cancelled from its waiting state: the page returns to idle. */
+		oncancelled?: () => void;
 	} = $props();
+
+	let waiting = $derived(status === 'running' && isWaitingForGpu({ stage, message }));
 
 	const statusColors: Record<string, string> = {
 		pending: 'badge-accent',
@@ -44,7 +54,9 @@
 		{/if}
 	</div>
 
-	{#if status === 'running'}
+	{#if waiting}
+		<GpuWait {taskId} {message} {oncancelled} />
+	{:else if status === 'running'}
 		<ProgressBar percent={progress} {message} />
 	{/if}
 

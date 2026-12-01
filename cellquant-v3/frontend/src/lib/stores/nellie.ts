@@ -13,6 +13,8 @@ export const nellieCompletedImages = writable<NellieCompletedImage[]>([]);
 export const nellieRunning = writable(false);
 export const nellieProgress = writable(0);
 export const nellieMessage = writable('');
+/** `waiting_gpu` while the task is queued for the GPU. */
+export const nellieStage = writable('');
 export const nellieWsStatus = writable('pending');
 export const nellieElapsed = writable(0);
 export const nellieResult = writable<Record<string, unknown> | null>(null);
@@ -22,6 +24,7 @@ export function resetNellieState() {
 	nellieProgress.set(0);
 	nellieMessage.set('');
 	nellieWsStatus.set('pending');
+	nellieStage.set('');
 	nellieElapsed.set(0);
 	nellieResult.set(null);
 	nellieLogs.set([]);

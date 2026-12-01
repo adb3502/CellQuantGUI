@@ -6,7 +6,7 @@
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage, QCFilterParams } from '$api/types';
 	import { sessionId } from '$stores/session';
-	import { detection, channelRoles } from '$stores/experiment';
+	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
 	import TaskStatus from '$components/progress/TaskStatus.svelte';
 
@@ -14,6 +14,7 @@
 	let running = $state(false);
 	let wsProgress = $state(0);
 	let wsMessage = $state('');
+	let wsStage = $state('');
 	let wsStatus = $state('pending');
 	let wsElapsed = $state(0);
 	let wsResult = $state<Record<string, unknown> | null>(null);
@@ -75,9 +76,11 @@
 		if (msg.type === 'progress') {
 			wsProgress = msg.progress ?? 0;
 			wsMessage = msg.message ?? '';
+			wsStage = msg.stage ?? '';
 			wsStatus = 'running';
 			wsElapsed = msg.elapsed_seconds ?? 0;
 		} else if (msg.type === 'task_complete') {
+			wsStage = '';
 			wsProgress = 100;
 			wsStatus = msg.status ?? 'complete';
 			wsMessage = msg.message ?? '';
@@ -93,6 +96,7 @@
 		running = true;
 		wsProgress = 0;
 		wsMessage = 'Submitting...';
+		wsStage = '';
 		wsStatus = 'pending';
 		wsResult = null;
 
@@ -137,7 +141,15 @@
 		}
 	}
 
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		disconnectWebSocket();
+		running = false;
+		handleReset();
+	}
+
 	function handleReset() {
+		wsStage = '';
 		$quantTaskId = null;
 		wsProgress = 0;
 		wsMessage = '';
@@ -459,7 +471,8 @@
 				<button
 					class="btn btn-primary font-ui"
 					onclick={handleRun}
-					disabled={running || !$sessionId}
+					disabled={running || !$sessionId || $projectAccess.readOnly}
+					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 				>
 					<Play size={16} />
 					Run Quantification
@@ -483,8 +496,10 @@
 					status={wsStatus}
 					progress={wsProgress}
 					message={wsMessage}
+					stage={wsStage}
 					elapsed={wsElapsed}
 					result={wsResult}
+					oncancelled={handleCancelledWaiting}
 				/>
 			{:else}
 				<div class="placeholder font-ui">

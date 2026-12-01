@@ -3,11 +3,16 @@
 	import { ProgressSocket } from '$lib/api/websocket';
 	import { runSABetaGal, getSABetaGalSummary } from '$lib/api/client';
 	import { sessionId } from '$lib/stores/session';
+	import GpuWait from '$lib/components/progress/GpuWait.svelte';
+	import { isWaitingForGpu } from '$lib/stage';
+	import { projectAccess } from '$lib/stores/experiment';
 	import { sabetagalTaskId, sabetagalSummary, sabetagalThreshold } from '$lib/stores/sabetagal';
 
 	let running = $state(false);
 	let wsProgress = $state(0);
 	let wsMessage = $state('');
+	let wsStage = $state('');
+	let waiting = $derived(running && isWaitingForGpu({ stage: wsStage, message: wsMessage }));
 	let socket: ProgressSocket | null = null;
 
 	let whitePercentile = $state(95.0);
@@ -32,7 +37,9 @@
 		if (msg.type === 'progress') {
 			wsProgress = msg.progress ?? 0;
 			wsMessage = msg.message ?? '';
+			wsStage = msg.stage ?? '';
 		} else if (msg.type === 'task_complete') {
+			wsStage = '';
 			wsProgress = 100;
 			running = false;
 			disconnectWebSocket();
@@ -54,6 +61,8 @@
 		if (!$sessionId) return;
 		running = true;
 		wsProgress = 0;
+		wsMessage = '';
+		wsStage = '';
 		connectWebSocket();
 		try {
 			const res = await runSABetaGal($sessionId, {
@@ -69,6 +78,16 @@
 			running = false;
 			disconnectWebSocket();
 		}
+	}
+
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		disconnectWebSocket();
+		running = false;
+		wsProgress = 0;
+		wsMessage = '';
+		wsStage = '';
+		sabetagalTaskId.set(null);
 	}
 
 	onDestroy(disconnectWebSocket);
@@ -99,12 +118,20 @@
 			Cell diameter (px)
 			<input type="number" step="1" min="5" bind:value={diameter} />
 		</label>
-		<button onclick={start} disabled={running || !$sessionId}>
+		<button
+			onclick={start}
+			disabled={running || !$sessionId || $projectAccess.readOnly}
+			title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		>
 			{running ? 'Running...' : 'Run analysis'}
 		</button>
 	</section>
 
-	{#if running || wsProgress > 0}
+	{#if waiting}
+		<section class="progress">
+			<GpuWait taskId={$sabetagalTaskId} message={wsMessage} oncancelled={handleCancelledWaiting} />
+		</section>
+	{:else if running || wsProgress > 0}
 		<section class="progress">
 			<progress value={wsProgress} max="100"></progress>
 			<span>{wsProgress.toFixed(0)}% {wsMessage}</span>

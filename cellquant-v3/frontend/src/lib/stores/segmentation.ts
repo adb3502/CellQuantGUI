@@ -114,6 +114,8 @@ export interface CompletedImage {
 export const segRunning = writable(false);
 export const segProgress = writable(0);
 export const segMessage = writable('');
+/** `waiting_gpu` while the task is queued for the GPU. */
+export const segStage = writable('');
 export const segWsStatus = writable('pending');
 export const segElapsed = writable(0);
 export const segResult = writable<Record<string, unknown> | null>(null);
@@ -127,6 +129,7 @@ export const nellieRunning = writable(false);
 export const nellieProgress = writable(0);
 export const nellieMessage = writable('');
 export const nellieStatus = writable('pending');
+export const nellieStage = writable('');
 export const nellieResult = writable<Record<string, unknown> | null>(null);
 
 /** Reset all runtime state for a new run */
@@ -135,6 +138,7 @@ export function resetSegState() {
 	segProgress.set(0);
 	segMessage.set('');
 	segWsStatus.set('pending');
+	segStage.set('');
 	segElapsed.set(0);
 	segResult.set(null);
 	segLogs.set([]);
@@ -146,5 +150,6 @@ export function resetSegState() {
 	nellieProgress.set(0);
 	nellieMessage.set('');
 	nellieStatus.set('pending');
+	nellieStage.set('');
 	nellieResult.set(null);
 }

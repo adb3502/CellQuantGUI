@@ -13,7 +13,9 @@
 	import MeanTraceChart from '$lib/components/video/MeanTraceChart.svelte';
 	import VideoExportButtons from '$lib/components/video/VideoExportButtons.svelte';
 	import { sessionId } from '$lib/stores/session';
-	import { conditions } from '$lib/stores/experiment';
+	import { conditions, projectAccess } from '$lib/stores/experiment';
+	import GpuWait from '$lib/components/progress/GpuWait.svelte';
+	import { isWaitingForGpu } from '$lib/stage';
 	import { videoTaskId, videoMode, videoSummary, frameIntervalS, doseTable, videoFocus } from '$lib/stores/video';
 
 	// ── Parameters ─────────────────────────────────────────────
@@ -37,6 +39,8 @@
 	let running = $state(false);
 	let wsProgress = $state(0);
 	let wsMessage = $state('');
+	let wsStage = $state('');
+	let waiting = $derived(running && isWaitingForGpu({ stage: wsStage, message: wsMessage }));
 	let wsStatus = $state('');
 	let errorText = $state('');
 	let socket: ProgressSocket | null = null;
@@ -486,6 +490,7 @@
 
 	function finish(status: string, message = '') {
 		running = false;
+		wsStage = '';
 		wsStatus = status;
 		stopPoll();
 		disconnectWebSocket();
@@ -500,9 +505,20 @@
 			frame = 0;
 			playing = true;
 			loadSummary();
+		} else if (status === 'cancelled') {
+			// The person cancelled it: idle again, not a failure.
+			errorText = '';
+			wsProgress = 0;
+			wsMessage = '';
 		} else {
 			errorText = message || 'Video analysis failed';
 		}
+	}
+
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		finish('cancelled');
+		wsStatus = '';
 	}
 
 	// The websocket owns live progress, but a task that fails before the
@@ -527,6 +543,7 @@
 		if (msg.type === 'progress') {
 			wsProgress = msg.progress ?? 0;
 			wsMessage = msg.message ?? '';
+			wsStage = msg.stage ?? '';
 			wsStatus = msg.status ?? '';
 		} else if (msg.type === 'task_complete') {
 			finish(msg.status ?? 'complete', msg.error ?? msg.message);
@@ -561,6 +578,7 @@
 		running = true;
 		wsProgress = 0;
 		wsStatus = '';
+		wsStage = '';
 		wsMessage = 'Submitting…';
 		errorText = '';
 		connectWebSocket();
@@ -751,7 +769,12 @@
 				</div>
 
 				<div class="action-row">
-					<button class="btn btn-primary font-ui" onclick={start} disabled={running || !$sessionId}>
+					<button
+						class="btn btn-primary font-ui"
+						onclick={start}
+						disabled={running || !$sessionId || $projectAccess.readOnly}
+						title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+					>
 						<Play size={16} />
 						{running ? 'Running…' : 'Run Video Analysis'}
 					</button>
@@ -761,7 +784,11 @@
 					</button>
 				</div>
 
-				{#if running || wsStatus === 'complete'}
+				{#if waiting}
+					<div class="progress-block">
+						<GpuWait taskId={$videoTaskId} message={wsMessage} oncancelled={handleCancelledWaiting} />
+					</div>
+				{:else if running || wsStatus === 'complete'}
 					<div class="progress-block">
 						<div class="progress-track"><div class="progress-fill" style="width: {wsProgress}%"></div></div>
 						<span class="progress-text font-mono">{wsProgress.toFixed(0)}% {wsMessage}</span>

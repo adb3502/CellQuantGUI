@@ -7,6 +7,9 @@
 	} from '$api/client';
 	import { onMount } from 'svelte';
 	import ProgressBar from '$components/progress/ProgressBar.svelte';
+	import GpuWait from '$components/progress/GpuWait.svelte';
+	import { isWaitingForGpu } from '$lib/stage';
+	import { projectAccess } from '$stores/experiment';
 
 	let pairs = $state<{ key: string; condition: string; base_name: string; collected_at: number }[]>([]);
 	let pairCount = $state(0);
@@ -24,6 +27,19 @@
 	let finetuneProgress = $state(0);
 	let finetuneMessage = $state('');
 	let pollInterval = $state<ReturnType<typeof setInterval> | null>(null);
+
+	// The status endpoint carries only the message, so waiting is read from its wording.
+	let waiting = $derived(finetuneStatus === 'running' && isWaitingForGpu({ message: finetuneMessage }));
+
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		if (pollInterval) clearInterval(pollInterval);
+		pollInterval = null;
+		finetuneTaskId = null;
+		finetuneStatus = 'idle';
+		finetuneProgress = 0;
+		finetuneMessage = '';
+	}
 
 	onMount(() => {
 		loadData();
@@ -59,7 +75,11 @@
 
 	async function handleRemovePair(condition: string, baseName: string) {
 		if (!$sessionId) return;
-		await removeTrainingPair($sessionId, condition, baseName);
+		try {
+			await removeTrainingPair($sessionId, condition, baseName);
+		} catch {
+			return; // refused (read-only project): already shown as a notice
+		}
 		await loadPairs();
 	}
 
@@ -88,10 +108,15 @@
 					finetuneMessage = status.message;
 					finetuneStatus = status.status;
 
-					if (status.status === 'complete' || status.status === 'error') {
+					if (status.status === 'complete' || status.status === 'error' || status.status === 'cancelled') {
 						if (pollInterval) clearInterval(pollInterval);
 						pollInterval = null;
 						finetuneTaskId = null;
+						if (status.status === 'cancelled') {
+							// Cancelled elsewhere: idle again, not a failure.
+							finetuneStatus = 'idle';
+							finetuneMessage = '';
+						}
 						if (status.status === 'complete') {
 							await loadModels();
 						}
@@ -135,7 +160,12 @@
 				{#each pairs as pair}
 					<div class="pair-item">
 						<span class="font-mono pair-key">{pair.condition}/{pair.base_name}</span>
-						<button class="btn-icon" onclick={() => handleRemovePair(pair.condition, pair.base_name)} title="Remove">
+						<button
+							class="btn-icon"
+							onclick={() => handleRemovePair(pair.condition, pair.base_name)}
+							disabled={$projectAccess.readOnly}
+							title={$projectAccess.readOnly ? 'Read-only project' : 'Remove'}
+						>
 							<Trash2 size={14} />
 						</button>
 					</div>
@@ -176,7 +206,8 @@
 		<button
 			class="btn-primary font-ui"
 			onclick={handleStartFinetune}
-			disabled={pairCount < 1 || finetuneStatus === 'running'}
+			disabled={pairCount < 1 || finetuneStatus === 'running' || $projectAccess.readOnly}
+			title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 		>
 			{#if finetuneStatus === 'running'}
 				<Loader2 size={16} class="spin" />
@@ -187,9 +218,13 @@
 			{/if}
 		</button>
 
-		{#if finetuneStatus === 'running'}
+		{#if waiting}
 			<div class="progress-section">
-				<ProgressBar progress={finetuneProgress} />
+				<GpuWait taskId={finetuneTaskId} message={finetuneMessage} oncancelled={handleCancelledWaiting} />
+			</div>
+		{:else if finetuneStatus === 'running'}
+			<div class="progress-section">
+				<ProgressBar percent={finetuneProgress} />
 				<p class="font-mono progress-msg">{finetuneMessage}</p>
 			</div>
 		{:else if finetuneStatus === 'complete'}

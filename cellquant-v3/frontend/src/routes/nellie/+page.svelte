@@ -6,10 +6,10 @@
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
 	import { sessionId } from '$stores/session';
-	import { detection } from '$stores/experiment';
+	import { detection, projectAccess } from '$stores/experiment';
 	import {
 		nellieTaskId, nellieLogs, nellieCompletedImages, nellieRunning,
-		nellieProgress, nellieMessage, nellieWsStatus, nellieElapsed,
+		nellieProgress, nellieMessage, nellieStage, nellieWsStatus, nellieElapsed,
 		nellieResult, nellieSummary, resetNellieState,
 		type NellieCompletedImage
 	} from '$stores/nellie';
@@ -119,6 +119,7 @@
 		if (msg.type === 'progress') {
 			$nellieProgress = msg.progress ?? 0;
 			$nellieMessage = msg.message ?? '';
+			$nellieStage = msg.stage ?? '';
 			$nellieWsStatus = 'running';
 			$nellieElapsed = msg.elapsed_seconds ?? 0;
 
@@ -139,6 +140,7 @@
 			prevImageSet = msg.image_set ?? '';
 
 		} else if (msg.type === 'task_complete') {
+			$nellieStage = '';
 			// Capture last image
 			if (prevCondition && prevImageSet) {
 				const images = get(nellieCompletedImages);
@@ -165,6 +167,7 @@
 		$nellieRunning = true;
 		$nellieProgress = 0;
 		$nellieMessage = 'Submitting...';
+		$nellieStage = '';
 		$nellieWsStatus = 'pending';
 		$nellieResult = null;
 		summaryData = null;
@@ -218,6 +221,12 @@
 		} finally {
 			loadingResults = false;
 		}
+	}
+
+	// Cancelled while waiting for the GPU: back to idle, nothing to report.
+	function handleCancelledWaiting() {
+		disconnectWebSocket();
+		handleReset();
 	}
 
 	function handleReset() {
@@ -401,7 +410,8 @@
 				<button
 					class="btn btn-primary font-ui"
 					onclick={handleRun}
-					disabled={$nellieRunning || !$sessionId}
+					disabled={$nellieRunning || !$sessionId || $projectAccess.readOnly}
+					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
 				>
 					<Play size={16} />
 					Run Nellie
@@ -430,8 +440,10 @@
 					status={$nellieWsStatus}
 					progress={$nellieProgress}
 					message={$nellieMessage}
+					stage={$nellieStage}
 					elapsed={$nellieElapsed}
 					result={$nellieResult}
+					oncancelled={handleCancelledWaiting}
 				/>
 
 				<!-- Image preview carousel -->

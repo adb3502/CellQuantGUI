@@ -14,7 +14,7 @@
 		totalImages, channelSuffixes, excludedConditions, markerNames,
 		channelRoles, excludedTiffs, excludedUndoStack,
 		excludeTiff, excludeImageSet, undoExclude,
-		activeImageCount, activeTiffCount, addLog, pendingScanFolder, scanInProgress
+		activeImageCount, activeTiffCount, addLog, pendingScanFolder, scanInProgress, projectAccess
 	} from '$stores/experiment';
 
 	// ── State ──
@@ -144,10 +144,20 @@
 			return;
 		}
 
+		await applyOutputPath(path);
+	}
+
+	/** Point the project at a new output folder; a refusal (shown as a notice) leaves the old one. */
+	async function applyOutputPath(path: string) {
+		const previous = $outputPath ?? '';
 		outPath = path;
 		$outputPath = path;
-		if ($sessionId) {
-			void setOutputPath($sessionId, path);
+		if (!$sessionId) return;
+		try {
+			await setOutputPath($sessionId, path);
+		} catch {
+			outPath = previous;
+			$outputPath = previous || null;
 		}
 	}
 
@@ -367,19 +377,22 @@
 		const markerNamesList = channels.filter((c) => c.role === 'marker').map((c) => c.name);
 		const mitoMarkers = channels.filter((c) => c.isMitochondrial).map((c) => c.name);
 
-		await configureChannels($sessionId, {
-			nuclear_suffix: nucSuffix,
-			cyto_suffix: cytoSuffix,
-			marker_suffixes: markerSuffixes,
-			marker_names: markerNamesList,
-			mitochondrial_markers: mitoMarkers
-		});
+		// A read-only project cannot be configured; the engine would refuse.
+		if (!$projectAccess.readOnly) {
+			await configureChannels($sessionId, {
+				nuclear_suffix: nucSuffix,
+				cyto_suffix: cytoSuffix,
+				marker_suffixes: markerSuffixes,
+				marker_names: markerNamesList,
+				mitochondrial_markers: mitoMarkers
+			});
+		}
 		$markerNames = markerNamesList.join(', ');
 	}
 
 	async function handleSaveConfig() {
 		await saveChannelConfig();
-		if ($sessionId) {
+		if ($sessionId && !$projectAccess.readOnly) {
 			try {
 				const result = await saveChannelRoles($sessionId, channels);
 				configSaveMessage = `Configuration saved to: ${result.path}`;
@@ -428,9 +441,16 @@
 							<input type="text" bind:value={outPath}
 								placeholder="Output directory..."
 								class="folder-input font-ui"
-								onchange={async () => { $outputPath = outPath; if ($sessionId) await setOutputPath($sessionId, outPath); }} />
+								disabled={$projectAccess.readOnly}
+								title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+								onchange={() => applyOutputPath(outPath)} />
 						</div>
-						<button class="btn btn-secondary font-ui" onclick={() => openFolderPicker('output')}>
+						<button
+							class="btn btn-secondary font-ui"
+							onclick={() => openFolderPicker('output')}
+							disabled={$projectAccess.readOnly}
+							title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+						>
 							Browse
 						</button>
 					</div>
@@ -544,7 +564,7 @@
 					<section class="panel">
 						<div class="section-header-row">
 							<h2 class="section-header">Channel Configuration</h2>
-							<button class="btn btn-secondary btn-sm font-ui" onclick={handleSaveConfig} disabled={!folderPath}>
+							<button class="btn btn-secondary btn-sm font-ui" onclick={handleSaveConfig} disabled={!folderPath || $projectAccess.readOnly} title={$projectAccess.readOnly ? 'Read-only project' : undefined}>
 								<Save size={13} /> Save Config
 							</button>
 						</div>

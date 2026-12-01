@@ -5,6 +5,8 @@
 
 import { get } from 'svelte/store';
 import { authToken } from '$stores/auth';
+import { setProjectAccess } from '$stores/experiment';
+import { showToast } from '$stores/toast';
 import { apiUrl, apiRequestUrl, healthUrl, launchHeaders, refreshEngine, whenReady } from './base';
 import type {
 	ScanResponse,
@@ -76,9 +78,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	});
 	if (!res.ok) {
 		const body = await res.text();
+		if (res.status === 423 || res.status === 409) throw refusal(res.status, body);
 		throw new ApiError(res.status, body);
 	}
 	return res.json();
+}
+
+/**
+ * A read-only (423) or busy (409) refusal: its message is the server's own
+ * sentence, and it is shown once as a notice wherever the call was made from.
+ */
+function refusal(status: number, body: string): ApiError {
+	let message = body;
+	try {
+		const detail = JSON.parse(body)?.detail;
+		if (typeof detail === 'string' && detail) message = detail;
+	} catch {
+		// not JSON: the body is the message
+	}
+	showToast(message);
+	return new ApiError(status, message);
 }
 
 // ── Auth ─────────────────────────────────────────────────
@@ -286,14 +305,18 @@ export async function deleteProject(id: number): Promise<void> {
 export { pickFolder as browseFolder } from '$lib/desktop';
 
 export async function scanExperiment(folderPath: string, outputPath?: string): Promise<ScanResponse> {
-	return request('/experiments/scan', {
+	const scan = await request<ScanResponse>('/experiments/scan', {
 		method: 'POST',
 		body: JSON.stringify({ path: folderPath, output_path: outputPath ?? null })
 	});
+	setProjectAccess(scan);
+	return scan;
 }
 
 export async function getExperiment(sessionId: string): Promise<ScanResponse> {
-	return request(`/experiments/${sessionId}`);
+	const scan = await request<ScanResponse>(`/experiments/${sessionId}`);
+	setProjectAccess(scan);
+	return scan;
 }
 
 export async function configureChannels(
@@ -440,6 +463,15 @@ export async function runSegmentation(
 
 export async function getSegmentationStatus(taskId: string): Promise<SegmentationStatus> {
 	return request(`/segmentation/status/${taskId}`);
+}
+
+/**
+ * Cancel any task, whatever its type: one waiting for the GPU or still queued
+ * stops as well as one at work. `false` when it had already finished.
+ */
+export async function cancelTask(taskId: string): Promise<boolean> {
+	const res = await request<{ cancelled: boolean }>(`/segmentation/cancel/${taskId}`, { method: 'POST' });
+	return res?.cancelled === true;
 }
 
 export async function cancelSegmentation(taskId: string): Promise<void> {

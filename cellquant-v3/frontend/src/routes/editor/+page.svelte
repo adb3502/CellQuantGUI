@@ -4,7 +4,7 @@
 		Expand, Shrink, Sparkles, CircleDot, Eraser, Save
 	} from 'lucide-svelte';
 	import { sessionId } from '$stores/session';
-	import { conditions, selectedCondition } from '$stores/experiment';
+	import { conditions, selectedCondition, projectAccess } from '$stores/experiment';
 	import {
 		getMaskStats, launchNapari,
 		undoMaskEdit, dilateCells, erodeCells, smoothMasks,
@@ -139,6 +139,7 @@
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.ctrlKey && e.key === 'z') {
 			e.preventDefault();
+			if ($projectAccess.readOnly) return;
 			handleUndo();
 		}
 	}
@@ -150,26 +151,26 @@
 	<!-- Toolbar -->
 	<div class="editor-toolbar">
 		<!-- Undo -->
-		<button class="tool-btn font-ui" onclick={handleUndo} title="Undo (Ctrl+Z)" disabled={!selectedImage}>
+		<button class="tool-btn font-ui" onclick={handleUndo} title={$projectAccess.readOnly ? 'Read-only project' : "Undo (Ctrl+Z)"} disabled={!selectedImage || $projectAccess.readOnly}>
 			<Undo2 size={16} />
 		</button>
 
 		<div class="tool-separator"></div>
 
 		<!-- Batch operations -->
-		<button class="tool-btn font-ui" onclick={handleDilate} title="Dilate all cells" disabled={!selectedImage || operationPending}>
+		<button class="tool-btn font-ui" onclick={handleDilate} title={$projectAccess.readOnly ? 'Read-only project' : "Dilate all cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
 			<Expand size={16} /> <span class="tool-label">Dilate</span>
 		</button>
-		<button class="tool-btn font-ui" onclick={handleErode} title="Erode all cells" disabled={!selectedImage || operationPending}>
+		<button class="tool-btn font-ui" onclick={handleErode} title={$projectAccess.readOnly ? 'Read-only project' : "Erode all cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
 			<Shrink size={16} /> <span class="tool-label">Erode</span>
 		</button>
-		<button class="tool-btn font-ui" onclick={handleSmooth} title="Smooth boundaries" disabled={!selectedImage || operationPending}>
+		<button class="tool-btn font-ui" onclick={handleSmooth} title={$projectAccess.readOnly ? 'Read-only project' : "Smooth boundaries"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
 			<Sparkles size={16} /> <span class="tool-label">Smooth</span>
 		</button>
-		<button class="tool-btn font-ui" onclick={handleFillHoles} title="Fill holes in cells" disabled={!selectedImage || operationPending}>
+		<button class="tool-btn font-ui" onclick={handleFillHoles} title={$projectAccess.readOnly ? 'Read-only project' : "Fill holes in cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
 			<CircleDot size={16} /> <span class="tool-label">Fill</span>
 		</button>
-		<button class="tool-btn font-ui" onclick={handleCleanSmall} title="Remove small objects" disabled={!selectedImage || operationPending}>
+		<button class="tool-btn font-ui" onclick={handleCleanSmall} title={$projectAccess.readOnly ? 'Read-only project' : "Remove small objects"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
 			<Eraser size={16} /> <span class="tool-label">Clean</span>
 		</button>
 
