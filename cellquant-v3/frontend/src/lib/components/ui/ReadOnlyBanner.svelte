@@ -1,15 +1,18 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { page } from '$app/stores';
 	import { Lock } from 'lucide-svelte';
-	import { projectAccess, experimentPath, pendingScanFolder } from '$stores/experiment';
+	import { rescanOpenProject } from '$lib/rescan';
+	import { projectAccess, experimentPath, pendingScanFolder, scanInProgress } from '$stores/experiment';
 
 	// Scanning again is what refreshes a read-only window (it does not see the
 	// holder's later edits until then) and what notices that the project has
-	// become writable. The experiment page owns the scan, so hand it the folder.
+	// become writable. The person stays where they are; only the experiment
+	// page, which owns the full scan flow, is handed the folder to scan.
 	function tryAgain() {
 		const folder = $experimentPath;
-		if (folder) $pendingScanFolder = folder;
-		void goto('/experiment');
+		if (!folder) return;
+		if ($page.url.pathname === '/experiment') $pendingScanFolder = folder;
+		else void rescanOpenProject();
 	}
 </script>
 
@@ -23,7 +26,7 @@
 				Read-only — this folder cannot be written by this Windows account. You can look, but changes are disabled.
 			{/if}
 		</span>
-		<button class="action font-ui" onclick={tryAgain}>Try again</button>
+		<button class="action font-ui" onclick={tryAgain} disabled={$scanInProgress}>Try again</button>
 	</div>
 {/if}
 

@@ -71,14 +71,25 @@ function isLaunchTokenRejection(body: string): boolean {
 	}
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/**
+ * `quiet`: the caller shows a failure itself, so a 423/409 is not also shown as
+ * a notice. The error is thrown either way.
+ */
+interface CallOptions {
+	quiet?: boolean;
+}
+
+/** Starting a run: every page shows a failure to start in its own status area. */
+const QUIET: CallOptions = { quiet: true };
+
+async function request<T>(path: string, init?: RequestInit, opts: CallOptions = {}): Promise<T> {
 	const res = await engineFetch(path, {
 		...init,
 		headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers as Record<string, string> | undefined) }
 	});
 	if (!res.ok) {
 		const body = await res.text();
-		if (res.status === 423 || res.status === 409) throw refusal(res.status, body);
+		if (res.status === 423 || res.status === 409) throw refusal(res.status, body, opts.quiet === true);
 		throw new ApiError(res.status, body);
 	}
 	return res.json();
@@ -88,7 +99,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * A read-only (423) or busy (409) refusal: its message is the server's own
  * sentence, and it is shown once as a notice wherever the call was made from.
  */
-function refusal(status: number, body: string): ApiError {
+function refusal(status: number, body: string, quiet: boolean): ApiError {
 	let message = body;
 	try {
 		const detail = JSON.parse(body)?.detail;
@@ -96,7 +107,7 @@ function refusal(status: number, body: string): ApiError {
 	} catch {
 		// not JSON: the body is the message
 	}
-	showToast(message);
+	if (!quiet) showToast(message);
 	return new ApiError(status, message);
 }
 
@@ -167,7 +178,8 @@ export async function importDb(
 
 /** Release the project's lock. 409 while tasks are still running. */
 export async function closeExperiment(sessionId: string): Promise<void> {
-	await request(`/experiments/${encodeURIComponent(sessionId)}/close`, { method: 'POST' });
+	// Sign-out shows a refusal (tasks still running) itself.
+	await request(`/experiments/${encodeURIComponent(sessionId)}/close`, { method: 'POST' }, { quiet: true });
 }
 
 export async function logout(): Promise<void> {
@@ -195,7 +207,7 @@ export async function registerUser(
 	return request('/auth/register', {
 		method: 'POST',
 		body: JSON.stringify({ username, email, password, role })
-	});
+	}, { quiet: true }); // the admin form shows the error under the fields
 }
 
 // ── Admin ─────────────────────────────────────────────────
@@ -308,7 +320,7 @@ export async function scanExperiment(folderPath: string, outputPath?: string): P
 	const scan = await request<ScanResponse>('/experiments/scan', {
 		method: 'POST',
 		body: JSON.stringify({ path: folderPath, output_path: outputPath ?? null })
-	});
+	}, { quiet: true }); // callers show a failed scan where the scan was started
 	setProjectAccess(scan);
 	return scan;
 }
@@ -342,12 +354,13 @@ export async function loadChannelRoles(sessionId: string): Promise<{ roles: unkn
 
 export async function setOutputPath(
 	sessionId: string,
-	outputPath: string
+	outputPath: string,
+	opts: CallOptions = {}
 ): Promise<{ status: string; output_path: string }> {
 	return request(`/experiments/${sessionId}/set-output`, {
 		method: 'POST',
 		body: JSON.stringify({ output_path: outputPath })
-	});
+	}, opts);
 }
 
 export async function openResultFolder(
@@ -458,7 +471,7 @@ export async function runSegmentation(
 	return request(`/segmentation/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	});
+	}, QUIET);
 }
 
 export async function getSegmentationStatus(taskId: string): Promise<SegmentationStatus> {
@@ -470,7 +483,7 @@ export async function getSegmentationStatus(taskId: string): Promise<Segmentatio
  * stops as well as one at work. `false` when it had already finished.
  */
 export async function cancelTask(taskId: string): Promise<boolean> {
-	const res = await request<{ cancelled: boolean }>(`/segmentation/cancel/${taskId}`, { method: 'POST' });
+	const res = await request<{ cancelled: boolean }>(`/segmentation/cancel/${taskId}`, { method: 'POST' }, QUIET);
 	return res?.cancelled === true;
 }
 
@@ -491,7 +504,7 @@ export async function runTracking(
 	return request(`/tracking/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	});
+	}, QUIET);
 }
 
 export async function getTrackingSummary(
@@ -699,7 +712,7 @@ export async function runQuantification(
 	return request(`/quantification/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	});
+	}, QUIET);
 }
 
 export async function getResultsPage(
@@ -759,7 +772,7 @@ export async function runNellie(
 	return request('/nellie/run', {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, nellie_params: params })
-	});
+	}, QUIET);
 }
 
 export async function cancelNellie(taskId: string): Promise<void> {
@@ -880,7 +893,7 @@ export async function startFinetune(params: {
 	return request('/training/finetune', {
 		method: 'POST',
 		body: JSON.stringify(params)
-	});
+	}, QUIET);
 }
 
 export async function getFinetuneStatus(taskId: string): Promise<{
@@ -936,7 +949,7 @@ export async function runVideo(
 	return request(`/video/run`, {
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
-	});
+	}, QUIET);
 }
 
 export async function getVideoSummary(sessionId: string): Promise<any> {

@@ -97,8 +97,6 @@ export interface SegmentationStatus {
 	status: 'pending' | 'running' | 'complete' | 'error' | 'cancelled';
 	progress: number;
 	message: string;
-	/** `waiting_gpu` while the task is queued for the GPU; empty otherwise. */
-	stage?: string;
 	elapsed_seconds: number;
 	result?: { total_cells?: number; images_processed?: number };
 	/** Full traceback when status is 'error'. */

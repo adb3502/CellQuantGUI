@@ -154,10 +154,12 @@
 		$outputPath = path;
 		if (!$sessionId) return;
 		try {
-			await setOutputPath($sessionId, path);
-		} catch {
+			await setOutputPath($sessionId, path, { quiet: true });
+			error = '';
+		} catch (e) {
 			outPath = previous;
 			$outputPath = previous || null;
+			error = e instanceof Error ? e.message : 'Could not change the output folder';
 		}
 	}
 

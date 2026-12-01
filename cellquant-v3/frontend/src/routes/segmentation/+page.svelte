@@ -32,6 +32,7 @@
 	let quantMessage = $state('');
 	let quantStage = $state('');
 	let quantWaiting = $derived(quantRunning && isWaitingForGpu({ stage: quantStage, message: quantMessage }));
+	let segWaiting = $derived($segRunning && $segWsStatus === 'running' && isWaitingForGpu({ stage: $segStage, message: $segMessage }));
 	let nellieWaiting = $derived($nellieRunning && isWaitingForGpu({ stage: $nellieStage, message: $nellieMessage }));
 	let quantStatus = $state('pending');
 	let quantElapsed = $state(0);
@@ -553,7 +554,11 @@
 
 	async function handleCancel() {
 		if ($segTaskId) {
-			await cancelSegmentation($segTaskId);
+			try {
+				await cancelSegmentation($segTaskId);
+			} catch {
+				return; // refused: the engine's message is already shown as a notice
+			}
 			$segRunning = false;
 			$segWsStatus = 'cancelled';
 			$segMessage = 'Cancelled by user';
@@ -1089,13 +1094,16 @@
 						Quantify Existing Masks
 					</button>
 					{#if $nellieRunning}
-						<button
-							class="btn btn-danger font-ui"
-							onclick={doNellieCancel}
-						>
-							<Square size={16} />
-							Cancel Nellie
-						</button>
+						<!-- While it waits for the GPU, the waiting state has the one Cancel. -->
+						{#if !nellieWaiting}
+							<button
+								class="btn btn-danger font-ui"
+								onclick={doNellieCancel}
+							>
+								<Square size={16} />
+								Cancel Nellie
+							</button>
+						{/if}
 					{:else}
 						<button
 							class="btn btn-secondary font-ui"
@@ -1108,7 +1116,7 @@
 						</button>
 					{/if}
 				{/if}
-				{#if $segRunning}
+				{#if $segRunning && !segWaiting}
 					<button class="btn btn-secondary font-ui" onclick={handleCancel}>
 						<Square size={16} />
 						Cancel

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
-const { sockets, cancelTaskMock } = vi.hoisted(() => ({
+const { sockets, cancelTaskMock, getMaskStatusMock } = vi.hoisted(() => ({
 	sockets: [] as Array<{ handler: ((m: unknown) => void) | null }>,
-	cancelTaskMock: vi.fn()
+	cancelTaskMock: vi.fn(),
+	getMaskStatusMock: vi.fn()
 }));
 
 vi.mock('$api/websocket', () => ({
@@ -25,13 +26,16 @@ vi.mock('$api/websocket', () => ({
 vi.mock('$api/client', async (orig) => ({
 	...(await orig<typeof import('$api/client')>()),
 	cancelTask: cancelTaskMock,
-	getMaskStatus: vi.fn().mockRejectedValue(new Error('none')),
+	getMaskStatus: getMaskStatusMock,
 	getSegmentationStatus: vi.fn().mockResolvedValue({ status: 'running' })
 }));
 
 import { sessionId } from '$stores/session';
 import { setProjectAccess } from '$stores/experiment';
-import { resetSegState, segRunning, segTaskId, segWsStatus, segMessage } from '$stores/segmentation';
+import {
+	resetSegState, segRunning, segTaskId, segWsStatus, segMessage,
+	nellieRunning, nellieTaskId, nellieStage, nellieMessage, nellieStatus
+} from '$stores/segmentation';
 import Page from './+page.svelte';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -51,6 +55,8 @@ describe('segmentation page', () => {
 	beforeEach(() => {
 		sockets.length = 0;
 		cancelTaskMock.mockReset();
+		getMaskStatusMock.mockReset();
+		getMaskStatusMock.mockRejectedValue(new Error('none'));
 		resetSegState();
 		setProjectAccess({});
 		sessionId.set('s1');
@@ -146,5 +152,51 @@ describe('segmentation page', () => {
 		const run = buttonByText('Run Analysis') ?? buttonByText('Run Segmentation');
 		expect(run!.disabled).toBe(false);
 		expect(run!.title).toBe('');
+	});
+
+	const cancelButtons = () =>
+		[...target.querySelectorAll('button')].filter((b) => /cancel/i.test(b.textContent ?? ''));
+
+	it('while waiting, the waiting state has the only Cancel (the header one is gone)', () => {
+		startRunning();
+		expect(cancelButtons().length).toBe(1); // running, not waiting: the header Cancel
+		expect(target.querySelector('.gpu-wait')).toBeNull();
+		sockets[0].handler!(waitingMessage);
+		flushSync();
+		const buttons = cancelButtons();
+		expect(buttons.length).toBe(1);
+		expect(buttons[0].closest('.gpu-wait')).not.toBeNull();
+	});
+
+	it('Nellie waiting for the GPU: one Cancel, and cancelling ends idle', async () => {
+		getMaskStatusMock.mockResolvedValue({
+			conditions: [], total_masks: 3, expected_total: 3, is_complete: true, has_results: false, results_n_cells: 0
+		});
+		nellieRunning.set(true);
+		nellieTaskId.set('nellie-1');
+		nellieStatus.set('running');
+		nellieStage.set('waiting_gpu');
+		nellieMessage.set(WAITING);
+		render();
+		await tick();
+		flushSync();
+		expect(target.textContent).toContain(WAITING);
+		const buttons = cancelButtons();
+		expect(buttons.length).toBe(1);
+		expect(buttons[0].closest('.gpu-wait')).not.toBeNull();
+		cancelTaskMock.mockResolvedValueOnce(true);
+		buttons[0].click();
+		await tick();
+		flushSync();
+		expect(cancelTaskMock).toHaveBeenCalledWith('nellie-1');
+		expect(target.querySelector('.gpu-wait')).toBeNull();
+		expect(target.textContent).not.toContain(WAITING);
+		expect(target.textContent).not.toContain('Cancelled');
+		expect(target.querySelector('.quant-error')).toBeNull();
+		nellieRunning.set(false);
+		nellieStatus.set('pending');
+		nellieStage.set('');
+		nellieMessage.set('');
+		nellieTaskId.set(null);
 	});
 });

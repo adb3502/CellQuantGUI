@@ -2,10 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 
-const { gotoMock } = vi.hoisted(() => ({ gotoMock: vi.fn() }));
+const { gotoMock, scanMock, route } = vi.hoisted(() => ({
+	gotoMock: vi.fn(),
+	scanMock: vi.fn(),
+	route: { path: '/segmentation' }
+}));
 vi.mock('$app/navigation', () => ({ goto: gotoMock }));
+vi.mock('$app/stores', () => ({
+	page: {
+		subscribe: (run: (v: unknown) => void) => {
+			run({ url: { pathname: route.path } });
+			return () => {};
+		}
+	}
+}));
+vi.mock('$api/client', async (orig) => ({
+	...(await orig<typeof import('$api/client')>()),
+	scanExperiment: scanMock
+}));
 
-import { experimentPath, pendingScanFolder, setProjectAccess } from '$stores/experiment';
+import { conditions, experimentPath, pendingScanFolder, setProjectAccess } from '$stores/experiment';
+import { sessionId } from '$stores/session';
 import ReadOnlyBanner from './ReadOnlyBanner.svelte';
 
 describe('ReadOnlyBanner', () => {
@@ -19,6 +36,10 @@ describe('ReadOnlyBanner', () => {
 
 	beforeEach(() => {
 		gotoMock.mockReset();
+		scanMock.mockReset();
+		route.path = '/segmentation';
+		conditions.set([]);
+		sessionId.set(null);
 		setProjectAccess({});
 		experimentPath.set(null);
 		pendingScanFolder.set(null);
@@ -54,14 +75,36 @@ describe('ReadOnlyBanner', () => {
 		expect(target.textContent).not.toContain('another CellQuant window');
 	});
 
-	it('Try again hands the same folder to the experiment page to scan', () => {
+	const tryAgain = () =>
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Try again'))!.click();
+	const tick = () => new Promise((r) => setTimeout(r, 0));
+
+	it('Try again from another page re-scans the same folder in place, without navigating', async () => {
+		setProjectAccess({ read_only: true, locked_by: 'alice' });
+		experimentPath.set('C:\\Saini Lab\\run 1');
+		scanMock.mockImplementation(async () => {
+			setProjectAccess({ read_only: false, locked_by: null });
+			return { session_id: 's2', conditions: [{ name: 'A' }] };
+		});
+		render();
+		tryAgain();
+		await tick();
+		flushSync();
+		expect(scanMock).toHaveBeenCalledWith('C:\\Saini Lab\\run 1', undefined);
+		expect(gotoMock).not.toHaveBeenCalled();
+		expect(get(sessionId)).toBe('s2');
+		expect(target.querySelector('button')).toBeNull();
+	});
+
+	it("on the experiment page it hands the folder to that page's own scan", () => {
+		route.path = '/experiment';
 		setProjectAccess({ read_only: true, locked_by: 'alice' });
 		experimentPath.set('C:\\Saini Lab\\run 1');
 		render();
-		const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Try again'))!;
-		button.click();
+		tryAgain();
 		expect(get(pendingScanFolder)).toBe('C:\\Saini Lab\\run 1');
-		expect(gotoMock).toHaveBeenCalledWith('/experiment');
+		expect(scanMock).not.toHaveBeenCalled();
+		expect(gotoMock).not.toHaveBeenCalled();
 	});
 
 	it('disappears once a scan reports the project writable', () => {

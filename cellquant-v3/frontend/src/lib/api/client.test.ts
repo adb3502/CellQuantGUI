@@ -11,7 +11,7 @@ import { projectAccess, setProjectAccess } from '$stores/experiment';
 import { toasts } from '$stores/toast';
 import {
 	apiErrorMessage, ApiError, cancelTask, closeExperiment, getMe, importDb, login,
-	scanExperiment, setOutputPath
+	registerUser, scanExperiment, setOutputPath
 } from './client';
 
 const engineAt = (port: number, token = 'abc'): EngineInfo => ({
@@ -189,6 +189,28 @@ describe('read-only and busy projects', () => {
 		await setOutputPath('s1', 'x').catch(() => {});
 		await setOutputPath('s1', 'x').catch(() => {});
 		expect(get(toasts).map((t) => t.message)).toEqual([detail]);
+	});
+
+	it('a caller that shows the error itself can opt out of the notice', async () => {
+		const detail = 'That output folder is in use by alice';
+		fetchMock.mockResolvedValueOnce(json(423, { detail }));
+		await expect(setOutputPath('s1', 'x', { quiet: true })).rejects.toMatchObject({ status: 423, message: detail });
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it('sign-out, scan and admin create-user failures are not also toasted', async () => {
+		fetchMock.mockResolvedValueOnce(json(409, { detail: 'Wait for running tasks to finish' }));
+		await closeExperiment('s1').catch(() => {});
+		fetchMock.mockResolvedValueOnce(json(409, { detail: 'Username already exists' }));
+		await registerUser('a', 'a@b.c', 'pw').catch(() => {});
+		fetchMock.mockResolvedValueOnce(json(423, { detail: 'Project is open read-only — in use by alice' }));
+		await scanExperiment('C:\\x').catch(() => {});
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it('uses the body as the message when a 423 is not JSON', async () => {
+		fetchMock.mockResolvedValueOnce(new Response('locked', { status: 423 }));
+		await expect(setOutputPath('s1', 'x')).rejects.toMatchObject({ status: 423, message: 'locked' });
 	});
 
 	it('leaves other errors as they were: raw body, no notice', async () => {
