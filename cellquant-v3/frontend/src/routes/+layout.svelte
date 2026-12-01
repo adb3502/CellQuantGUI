@@ -10,6 +10,7 @@
 	import { authToken, authUser, setToken, clearAuth } from '$stores/auth';
 	import { getMe } from '$api/client';
 	import EngineGate from '$components/ui/EngineGate.svelte';
+	import FolderDrop from '$components/ui/FolderDrop.svelte';
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
 
@@ -89,6 +90,7 @@
 		</div>
 	</div>
 {/if}
+	<FolderDrop />
 </EngineGate>
 
 <style>

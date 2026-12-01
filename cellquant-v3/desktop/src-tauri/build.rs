@@ -5,6 +5,7 @@ fn main() {
         "engine_info",
         "engine_restart",
         "open_engine_log",
+        "path_kind",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

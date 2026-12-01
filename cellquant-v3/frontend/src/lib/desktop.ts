@@ -1,0 +1,112 @@
+/**
+ * Native desktop affordances: file and folder dialogs, and dropping a folder
+ * onto the window. Everything here is a no-op in plain browser dev, where the
+ * typed-path text fields are the way to enter a path (a `window.prompt` would
+ * block the page, so none is used).
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { open } from '@tauri-apps/plugin-dialog';
+import { isDesktop } from '$api/base';
+
+export type FileFilter = { name: string; extensions: string[] };
+
+/** Ask for a folder. `null` when cancelled, and in browser dev. */
+export async function pickFolder(
+	opts: { title?: string; defaultPath?: string } = {}
+): Promise<string | null> {
+	if (!isDesktop()) return null;
+	const chosen = await open({
+		directory: true,
+		multiple: false,
+		title: opts.title,
+		defaultPath: opts.defaultPath
+	});
+	return typeof chosen === 'string' ? chosen : null;
+}
+
+/** Ask for a single file. `null` when cancelled, and in browser dev. */
+export async function pickFile(
+	opts: { title?: string; defaultPath?: string; filters?: FileFilter[] } = {}
+): Promise<string | null> {
+	if (!isDesktop()) return null;
+	const chosen = await open({
+		directory: false,
+		multiple: false,
+		title: opts.title,
+		defaultPath: opts.defaultPath,
+		filters: opts.filters
+	});
+	return typeof chosen === 'string' ? chosen : null;
+}
+
+/** The folder containing `path` (Windows or POSIX separators). */
+export function parentFolder(path: string): string {
+	const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+	if (cut < 0) return path;
+	const parent = path.slice(0, cut);
+	// A file in a drive root keeps the separator: "C:" alone means the cwd on drive C.
+	return /^[A-Za-z]:$/.test(parent) ? `${parent}${path[cut]}` : parent || path.slice(0, 1);
+}
+
+type DragPayload =
+	| { type: 'enter'; paths: string[] }
+	| { type: 'over' }
+	| { type: 'leave' }
+	| { type: 'drop'; paths: string[] };
+
+/**
+ * Call `handler` with the folder of the first path dropped on the window: the
+ * path itself if it is a folder, its parent if it is a file. Paths that do not
+ * exist are ignored. `onHover(true|false)` reports a drag entering and leaving
+ * (and ending in a drop) so the caller can show an overlay.
+ *
+ * Returns a function that stops listening; safe to call before the listener is
+ * ready, and a no-op in browser dev.
+ */
+export function onFolderDropped(
+	handler: (path: string) => void,
+	opts: { onHover?: (active: boolean) => void } = {}
+): () => void {
+	if (!isDesktop()) return () => {};
+	let stopped = false;
+	let unlisten: (() => void) | null = null;
+
+	const resolveFolder = async (path: string): Promise<string | null> => {
+		const kind = await invoke<'dir' | 'file' | 'missing'>('path_kind', { path });
+		if (kind === 'dir') return path;
+		if (kind === 'file') return parentFolder(path);
+		return null;
+	};
+
+	getCurrentWebview()
+		.onDragDropEvent((event) => {
+			const p = event.payload as DragPayload;
+			if (p.type === 'enter') {
+				opts.onHover?.(true);
+			} else if (p.type === 'leave') {
+				opts.onHover?.(false);
+			} else if (p.type === 'drop') {
+				opts.onHover?.(false);
+				const first = p.paths[0];
+				if (!first) return;
+				void resolveFolder(first)
+					.then((folder) => {
+						if (folder && !stopped) handler(folder);
+					})
+					.catch(() => {});
+			}
+		})
+		.then((fn) => {
+			if (stopped) fn();
+			else unlisten = fn;
+		})
+		.catch(() => {});
+
+	return () => {
+		stopped = true;
+		unlisten?.();
+		unlisten = null;
+	};
+}

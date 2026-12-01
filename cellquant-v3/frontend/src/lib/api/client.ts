@@ -227,37 +227,8 @@ export async function deleteProject(id: number): Promise<void> {
 
 // ── Experiments ──────────────────────────────────────────
 
-export async function browseFolder(): Promise<string | null> {
-	const res = await request<{ path: string | null; error?: string }>('/experiments/browse', { method: 'POST' });
-	if (res.error === 'picker_not_running') {
-		alert(
-			'The native folder dialog is not available.\n\n' +
-			'Type the folder path directly into the text box.'
-		);
-		return null;
-	}
-	return res.path;
-}
-
-
-export interface DirEntry {
-	name: string;
-	path: string;
-	is_dir: boolean;
-}
-
-export interface ListDirResponse {
-	path: string;
-	parent: string | null;
-	entries: DirEntry[];
-}
-
-export async function listDir(path?: string): Promise<ListDirResponse> {
-	return request('/experiments/list-dir', {
-		method: 'POST',
-		body: JSON.stringify({ path: path || null }),
-	});
-}
+/** Native folder dialog (desktop); `null` when cancelled or in browser dev. */
+export { pickFolder as browseFolder } from '$lib/desktop';
 
 export async function scanExperiment(folderPath: string, outputPath?: string): Promise<ScanResponse> {
 	return request('/experiments/scan', {

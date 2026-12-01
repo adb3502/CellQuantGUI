@@ -4,6 +4,8 @@ import type { ResultsPage, ResultsSummary, QCSummary } from '$api/types';
 export const resultsPage = writable<ResultsPage | null>(null);
 export const quantSummary = writable<ResultsSummary | null>(null);
 export const quantTaskId = writable<string | null>(null);
+/** True while a quantification task is running (the page mirrors its own state here). */
+export const quantRunning = writable(false);
 export const qcSummary = writable<QCSummary | null>(null);
 
 /** Per-image QC filtering results */

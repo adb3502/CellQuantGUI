@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		FolderOpen, Save, ChevronRight, ChevronDown,
 		Eye, EyeOff, ChevronLeft, ChevronRightIcon, X, XCircle, Undo2,
@@ -13,7 +14,7 @@
 		totalImages, channelSuffixes, excludedConditions, markerNames,
 		channelRoles, excludedTiffs, excludedUndoStack,
 		excludeTiff, excludeImageSet, undoExclude,
-		activeImageCount, activeTiffCount, addLog
+		activeImageCount, activeTiffCount, addLog, pendingScanFolder
 	} from '$stores/experiment';
 
 	// ── State ──
@@ -126,7 +127,9 @@
 	}
 
 	async function openFolderPicker(target: 'experiment' | 'output') {
-		const path = await browseFolder();
+		const path = await browseFolder({
+			title: target === 'experiment' ? 'Select experiment folder' : 'Select output folder'
+		});
 		if (!path) return;
 
 		if (target === 'experiment') {
@@ -141,6 +144,16 @@
 			void setOutputPath($sessionId, path);
 		}
 	}
+
+	// A folder dropped on the window (see FolderDrop in the layout) is scanned here,
+	// whether this page was already open or was just navigated to.
+	$effect(() => {
+		const dropped = $pendingScanFolder;
+		if (!dropped) return;
+		$pendingScanFolder = null;
+		folderPath = dropped;
+		untrack(() => void handleScan());
+	});
 
 	function handleUndo() {
 		undoExclude();

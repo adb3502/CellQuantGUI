@@ -23,8 +23,8 @@
 </script>
 
 {#if open}
-	<div class="dialog-backdrop" onclick={() => {}}>
-		<div class="dialog-card" onclick={(e) => e.stopPropagation()}>
+	<div class="dialog-backdrop" role="presentation">
+		<div class="dialog-card" role="dialog" aria-modal="true" aria-label={title}>
 			<h3 class="dialog-title font-display">{title}</h3>
 			{#if body}
 				{@render body()}

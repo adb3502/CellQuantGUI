@@ -81,6 +81,21 @@ fn open_engine_log(host: State<'_, EngineHost>) -> Result<(), String> {
     open_in_default_viewer(Path::new(&log_path))
 }
 
+/// What a dropped path is, so the frontend can open a file's folder instead.
+/// The webview cannot stat paths itself.
+#[tauri::command]
+fn path_kind(path: String) -> &'static str {
+    kind_of(Path::new(&path))
+}
+
+fn kind_of(path: &Path) -> &'static str {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => "dir",
+        Ok(_) => "file",
+        Err(_) => "missing",
+    }
+}
+
 fn open_in_default_viewer(path: &Path) -> Result<(), String> {
     let file = HSTRING::from(path.as_os_str());
     // SAFETY: all strings outlive the call.
@@ -154,7 +169,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(EngineHost::default())
-        .invoke_handler(tauri::generate_handler![engine_info, engine_restart, open_engine_log])
+        .invoke_handler(tauri::generate_handler![engine_info, engine_restart, open_engine_log, path_kind])
         .setup(|app| {
             // Paint the UI first; Python takes a while to boot.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -192,9 +207,22 @@ mod tests {
         let raw = include_str!("../capabilities/default.json");
         let caps: serde_json::Value = serde_json::from_str(raw).expect("valid capability file");
         let permissions = caps["permissions"].as_array().expect("permissions list");
-        for command in ["allow-engine-info", "allow-engine-restart", "allow-open-engine-log"] {
+        for command in ["allow-engine-info", "allow-engine-restart", "allow-open-engine-log", "allow-path-kind"] {
             assert!(permissions.iter().any(|p| p == command), "missing {command}");
         }
+    }
+
+    #[test]
+    fn path_kind_tells_folders_files_and_missing_paths_apart() {
+        let root = std::env::temp_dir().join(format!("cq path kind {}", std::process::id()));
+        let folder = root.join("run 1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("img 01.tif");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(path_kind(folder.to_string_lossy().into_owned()), "dir");
+        assert_eq!(path_kind(file.to_string_lossy().into_owned()), "file");
+        assert_eq!(path_kind(root.join("nope").to_string_lossy().into_owned()), "missing");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn not_found(message: &str) -> Engine {

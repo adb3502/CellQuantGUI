@@ -10,6 +10,7 @@
     "dialog:allow-open",
     "allow-engine-info",
     "allow-engine-restart",
-    "allow-open-engine-log"
+    "allow-open-engine-log",
+    "allow-path-kind"
   ]
 }

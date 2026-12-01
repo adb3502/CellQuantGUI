@@ -5,6 +5,9 @@ export const conditions = writable<ConditionInfo[]>([]);
 export const detection = writable<DetectionResult | null>(null);
 export const experimentPath = writable<string | null>(null);
 export const outputPath = writable<string | null>(null);
+
+/** A folder waiting to be scanned: set by the window-wide folder drop, taken by the experiment page. */
+export const pendingScanFolder = writable<string | null>(null);
 export const selectedCondition = writable<string | null>(null);
 export const markerNames = writable<string>('');
 /** Conditions the user has toggled off (excluded from processing) */

@@ -2,11 +2,12 @@
 	import { onDestroy } from 'svelte';
 	import { Calculator, Play, RotateCcw, ChevronDown, ChevronRight, Filter, Beaker } from 'lucide-svelte';
 	import { runQuantification, configurePreprocessing, browseFolder } from '$api/client';
+	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage, QCFilterParams } from '$api/types';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles } from '$stores/experiment';
-	import { quantTaskId } from '$stores/quantification';
+	import { quantTaskId, quantRunning } from '$stores/quantification';
 	import TaskStatus from '$components/progress/TaskStatus.svelte';
 
 	let bgMethod = $state('auto');
@@ -162,7 +163,21 @@
 		}
 	}
 
+	// Let the window-wide folder drop know whether switching experiments would interrupt a run.
+	$effect(() => {
+		$quantRunning = running;
+	});
+
+	async function browseNegControl() {
+		const path = await pickFile({
+			title: 'Negative control image',
+			filters: [{ name: 'Images', extensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg'] }]
+		});
+		if (path) negControlPath = path;
+	}
+
 	onDestroy(() => {
+		$quantRunning = false;
 		disconnectWebSocket();
 	});
 </script>
@@ -230,13 +245,16 @@
 					<label class="field-label font-ui" for="neg-control">
 						Negative Control Path (optional)
 					</label>
-					<input
-						id="neg-control"
-						type="text"
-						class="field-input font-mono"
-						bind:value={negControlPath}
-						placeholder="Path to negative control image..."
-					/>
+					<div class="neg-row">
+						<input
+							id="neg-control"
+							type="text"
+							class="field-input font-mono"
+							bind:value={negControlPath}
+							placeholder="Path to negative control image..."
+						/>
+						<button type="button" class="btn btn-secondary btn-sm font-ui" onclick={browseNegControl}>Browse</button>
+					</div>
 				</div>
 
 				<div class="form-field">
@@ -695,6 +713,15 @@
 		margin: 0;
 	}
 
+	.neg-row {
+		display: flex;
+		gap: 8px;
+		align-items: stretch;
+	}
+	.neg-row .field-input {
+		flex: 1;
+		min-width: 0;
+	}
 	.btn-sm {
 		padding: 5px 12px;
 		font-size: 11px;
