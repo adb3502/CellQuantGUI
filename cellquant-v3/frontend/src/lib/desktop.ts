@@ -50,6 +50,9 @@ export function parentFolder(path: string): string {
 	return /^[A-Za-z]:$/.test(parent) ? `${parent}${path[cut]}` : parent || path.slice(0, 1);
 }
 
+/** How long to wait for the shell to say what a dropped path is (a dead network drive can hang). */
+export const PATH_LOOKUP_TIMEOUT_MS = 3000;
+
 type DragPayload =
 	| { type: 'enter'; paths: string[] }
 	| { type: 'over' }
@@ -60,24 +63,40 @@ type DragPayload =
  * Call `handler` with the folder of the first path dropped on the window: the
  * path itself if it is a folder, its parent if it is a file. Paths that do not
  * exist are ignored. `onHover(true|false)` reports a drag entering and leaving
- * (and ending in a drop) so the caller can show an overlay.
+ * (and ending in a drop) so the caller can show an overlay. `onUnreachable`
+ * fires when the path cannot be looked up in time (e.g. a dead network drive).
  *
  * Returns a function that stops listening; safe to call before the listener is
  * ready, and a no-op in browser dev.
  */
 export function onFolderDropped(
 	handler: (path: string) => void,
-	opts: { onHover?: (active: boolean) => void } = {}
+	opts: { onHover?: (active: boolean) => void; onUnreachable?: () => void } = {}
 ): () => void {
 	if (!isDesktop()) return () => {};
 	let stopped = false;
 	let unlisten: (() => void) | null = null;
 
 	const resolveFolder = async (path: string): Promise<string | null> => {
-		const kind = await invoke<'dir' | 'file' | 'missing'>('path_kind', { path });
-		if (kind === 'dir') return path;
-		if (kind === 'file') return parentFolder(path);
-		return null;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<'timeout'>((resolve) => {
+			timer = setTimeout(() => resolve('timeout'), PATH_LOOKUP_TIMEOUT_MS);
+		});
+		try {
+			const kind = await Promise.race([
+				invoke<'dir' | 'file' | 'missing'>('path_kind', { path }),
+				timeout
+			]);
+			if (kind === 'timeout') {
+				opts.onUnreachable?.();
+				return null;
+			}
+			if (kind === 'dir') return path;
+			if (kind === 'file') return parentFolder(path);
+			return null;
+		} finally {
+			clearTimeout(timer);
+		}
 	};
 
 	getCurrentWebview()

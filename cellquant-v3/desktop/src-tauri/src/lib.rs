@@ -83,9 +83,14 @@ fn open_engine_log(host: State<'_, EngineHost>) -> Result<(), String> {
 
 /// What a dropped path is, so the frontend can open a file's folder instead.
 /// The webview cannot stat paths itself.
+///
+/// Async so the filesystem call runs on a worker thread: a dead mapped drive or
+/// UNC share can block for the network timeout, and must not freeze the window.
 #[tauri::command]
-fn path_kind(path: String) -> &'static str {
-    kind_of(Path::new(&path))
+async fn path_kind(path: String) -> &'static str {
+    tauri::async_runtime::spawn_blocking(move || kind_of(Path::new(&path)))
+        .await
+        .unwrap_or("missing")
 }
 
 fn kind_of(path: &Path) -> &'static str {
@@ -219,9 +224,10 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("img 01.tif");
         std::fs::write(&file, b"x").unwrap();
-        assert_eq!(path_kind(folder.to_string_lossy().into_owned()), "dir");
-        assert_eq!(path_kind(file.to_string_lossy().into_owned()), "file");
-        assert_eq!(path_kind(root.join("nope").to_string_lossy().into_owned()), "missing");
+        let kind = |p: &Path| tauri::async_runtime::block_on(path_kind(p.to_string_lossy().into_owned()));
+        assert_eq!(kind(&folder), "dir");
+        assert_eq!(kind(&file), "file");
+        assert_eq!(kind(&root.join("nope")), "missing");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

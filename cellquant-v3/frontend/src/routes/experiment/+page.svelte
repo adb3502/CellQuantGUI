@@ -14,7 +14,7 @@
 		totalImages, channelSuffixes, excludedConditions, markerNames,
 		channelRoles, excludedTiffs, excludedUndoStack,
 		excludeTiff, excludeImageSet, undoExclude,
-		activeImageCount, activeTiffCount, addLog, pendingScanFolder
+		activeImageCount, activeTiffCount, addLog, pendingScanFolder, scanInProgress
 	} from '$stores/experiment';
 
 	// ── State ──
@@ -127,9 +127,15 @@
 	}
 
 	async function openFolderPicker(target: 'experiment' | 'output') {
-		const path = await browseFolder({
-			title: target === 'experiment' ? 'Select experiment folder' : 'Select output folder'
-		});
+		let path: string | null;
+		try {
+			path = await browseFolder({
+				title: target === 'experiment' ? 'Select experiment folder' : 'Select output folder'
+			});
+		} catch (e) {
+			error = `Could not open the folder dialog: ${e instanceof Error ? e.message : String(e)}`;
+			return;
+		}
 		if (!path) return;
 
 		if (target === 'experiment') {
@@ -162,6 +168,7 @@
 	async function handleScan() {
 		if (!folderPath.trim()) return;
 		scanning = true;
+		$scanInProgress = true;
 		error = '';
 		try {
 			// Compute output path before scan so backend creates it
@@ -277,6 +284,7 @@
 			error = e instanceof Error ? e.message : 'Scan failed';
 		} finally {
 			scanning = false;
+			$scanInProgress = false;
 		}
 	}
 

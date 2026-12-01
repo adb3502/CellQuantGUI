@@ -6,6 +6,9 @@ export const detection = writable<DetectionResult | null>(null);
 export const experimentPath = writable<string | null>(null);
 export const outputPath = writable<string | null>(null);
 
+/** True while a folder scan is in flight, so a drop does not start a second one. */
+export const scanInProgress = writable(false);
+
 /** A folder waiting to be scanned: set by the window-wide folder drop, taken by the experiment page. */
 export const pendingScanFolder = writable<string | null>(null);
 export const selectedCondition = writable<string | null>(null);

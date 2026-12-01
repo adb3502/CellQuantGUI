@@ -19,7 +19,7 @@ vi.mock('@tauri-apps/api/webview', () => ({
 	})
 }));
 
-import { onFolderDropped, parentFolder, pickFile, pickFolder } from './desktop';
+import { onFolderDropped, parentFolder, PATH_LOOKUP_TIMEOUT_MS, pickFile, pickFolder } from './desktop';
 
 const asDesktop = () => {
 	(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -131,6 +131,25 @@ describe('desktop dialogs', () => {
 		emit({ type: 'drop', paths: ['D:\\x'], position: { x: 0, y: 0 } });
 		await flush();
 		expect(onHover.mock.calls.map((c) => c[0])).toEqual([true, false]);
+	});
+
+	it('a path lookup that hangs is abandoned after the timeout and reported as unreachable', async () => {
+		vi.useFakeTimers();
+		try {
+			invokeMock.mockReturnValue(new Promise(() => {}));
+			const handler = vi.fn();
+			const onUnreachable = vi.fn();
+			onFolderDropped(handler, { onUnreachable });
+			await vi.advanceTimersByTimeAsync(0);
+			emit({ type: 'drop', paths: ['\\\\deadserver\\share\\run 1'], position: { x: 0, y: 0 } });
+			await vi.advanceTimersByTimeAsync(PATH_LOOKUP_TIMEOUT_MS - 1);
+			expect(onUnreachable).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(2);
+			expect(onUnreachable).toHaveBeenCalledTimes(1);
+			expect(handler).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('the returned function stops listening, even if called before the listener is ready', async () => {
