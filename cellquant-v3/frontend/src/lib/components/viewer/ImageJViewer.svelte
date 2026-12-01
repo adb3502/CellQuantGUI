@@ -6,8 +6,8 @@
 	 * RPC bridge doesn't reliably transfer binary data.
 	 */
 	import { onMount, onDestroy } from 'svelte';
-	import { apiUrl } from '$api/base';
-	import { engineFetch } from '$api/client';
+	import { isDesktop } from '$api/base';
+	import { engineFetch, imagePngUrl, maskPngUrl } from '$api/client';
 
 	let {
 		sessionId,
@@ -35,7 +35,17 @@
 	let error = $state('');
 	let statusMsg = $state('');
 
+	// Browser dev only. In the desktop app engine URLs carry the launch token and
+	// ImageJ.JS is a third-party origin, so it must never be mounted there.
+	// Dev URLs have no token; the iframe needs them absolute.
+	const absolute = (u: string) => new URL(u, window.location.href).href;
+
 	onMount(async () => {
+		if (isDesktop()) {
+			error = 'ImageJ.JS is not available in the desktop app';
+			loading = false;
+			return;
+		}
 		try {
 			statusMsg = 'Loading ImJoy Core...';
 			const imjoyModule = await import('imjoy-core');
@@ -100,8 +110,8 @@
 
 		statusMsg = 'Loading image...';
 		try {
-			// Direct engine URL (token in the query) that the ImageJ.JS iframe can fetch
-			const pngUrl = apiUrl(`/images/${sessionId}/${encP(condition)}/${encP(baseName)}/${encP(channel)}/png`);
+			// Absolute dev-server URL that the ImageJ.JS iframe can fetch
+			const pngUrl = absolute(imagePngUrl(sessionId, condition, baseName, channel));
 
 			// Use ImageJ macro to open the image via URL
 			await ij.runMacro(`open("${pngUrl}");`);
@@ -122,7 +132,7 @@
 		if (!ij) return;
 
 		try {
-			const maskUrl = apiUrl(`/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/png`);
+			const maskUrl = absolute(maskPngUrl(sessionId, condition, baseName));
 
 			// Check if masks exist first
 			const checkResp = await engineFetch(`/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/stats`);

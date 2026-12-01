@@ -8,9 +8,12 @@
 	import {
 		getMaskStats, launchNapari,
 		undoMaskEdit, dilateCells, erodeCells, smoothMasks,
-		fillHoles, cleanSmall
+		fillHoles, cleanSmall, getImageMetadata
 	} from '$api/client';
+	import { isDesktop } from '$api/base';
 	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
+	import ImageViewer from '$components/viewer/ImageViewer.svelte';
+	import MaskOverlay from '$components/viewer/MaskOverlay.svelte';
 	import ThumbnailGrid from '$components/viewer/ThumbnailGrid.svelte';
 
 	let showMasks = $state(true);
@@ -18,6 +21,25 @@
 	let maskStats = $state<{ n_cells: number } | null>(null);
 	let operationPending = $state(false);
 	let ijViewer = $state<any>(null);
+
+	// Desktop: the app's own viewer. ImageJ.JS is a third-party origin and is never
+	// given an engine URL (those carry the launch token).
+	const desktop = isDesktop();
+	let olMap = $state<any>(null);
+	let imageSize = $state<{ width: number; height: number } | null>(null);
+	let maskRefresh = $state(0);
+
+	$effect(() => {
+		const sid = $sessionId, cond = $selectedCondition, img = selectedImage, ch = selectedChannel;
+		olMap = null;
+		imageSize = null;
+		if (!desktop || !sid || !cond || !img) return;
+		let stale = false;
+		getImageMetadata(sid, cond, img, ch)
+			.then((m) => { if (!stale) imageSize = { width: m.width, height: m.height }; })
+			.catch(() => {});
+		return () => { stale = true; };
+	});
 
 	let currentCondition = $derived($conditions.find((c) => c.name === $selectedCondition));
 	let currentImages = $derived(
@@ -51,6 +73,7 @@
 	}
 
 	function handleMaskChanged() {
+		maskRefresh++;
 		loadMaskStats();
 	}
 
@@ -196,7 +219,32 @@
 
 		<!-- ImageJ.JS Viewer -->
 		<div class="editor-viewer">
-			{#if selectedImage && $sessionId && $selectedCondition}
+			{#if selectedImage && $sessionId && $selectedCondition && desktop}
+				<p class="desktop-notice font-ui">The built-in ROI editor is being rebuilt; whole-image tools are available here for now.</p>
+				{#if imageSize}
+					{#key `${$selectedCondition}/${selectedImage}/${selectedChannel}`}
+						<ImageViewer
+							sessionId={$sessionId}
+							condition={$selectedCondition}
+							baseName={selectedImage}
+							channel={selectedChannel}
+							width={imageSize.width}
+							height={imageSize.height}
+							onMapReady={(m) => (olMap = m)}
+						/>
+					{/key}
+					<MaskOverlay
+						map={olMap}
+						sessionId={$sessionId}
+						condition={$selectedCondition}
+						baseName={selectedImage}
+						width={imageSize.width}
+						height={imageSize.height}
+						visible={showMasks}
+						refreshKey={maskRefresh}
+					/>
+				{/if}
+			{:else if selectedImage && $sessionId && $selectedCondition}
 				<ImageJViewer
 					bind:this={ijViewer}
 					sessionId={$sessionId}
@@ -210,7 +258,7 @@
 				<div class="placeholder font-ui">
 					<PenTool size={48} strokeWidth={1} />
 					<p>Select a condition and image to begin editing</p>
-					<p class="hint">ImageJ.JS provides full editing tools: ROI, brush, wand, etc.</p>
+					{#if !desktop}<p class="hint">ImageJ.JS provides full editing tools: ROI, brush, wand, etc.</p>{/if}
 				</div>
 			{/if}
 		</div>
@@ -218,6 +266,12 @@
 </div>
 
 <style>
+	.desktop-notice {
+		margin: 0 0 6px;
+		font-size: 12px;
+		color: var(--text-muted);
+	}
+
 	.page-editor {
 		display: flex;
 		flex-direction: column;

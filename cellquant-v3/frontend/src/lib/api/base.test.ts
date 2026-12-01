@@ -113,6 +113,18 @@ describe('hygiene', () => {
 		expect(files.filter(([, text]) => bad.test(text)).map(([path]) => path)).toEqual([]);
 	});
 
+	it('ImageJViewer never touches token-bearing helpers', () => {
+		const src = sources['/src/lib/components/viewer/ImageJViewer.svelte'];
+		expect(src).toBeTruthy();
+		expect(src).not.toMatch(/(apiUrl|wsUrl|launchHeaders)/);
+		expect(src).toMatch(/isDesktop()/);
+	});
+
+	it('app.html sends no Referer', async () => {
+		const html = (await import('../../app.html?raw')).default as string;
+		expect(html).toContain('<meta name="referrer" content="no-referrer" />');
+	});
+
 	it('the token is never persisted or logged', () => {
 		const src = sources['/src/lib/api/base.ts'];
 		expect(src).toBeTruthy();
