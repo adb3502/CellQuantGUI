@@ -4,42 +4,52 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import List, Optional
 
 import aiosqlite
 
+from cellquant import paths
 from cellquant.auth.models import SCHEMA_SQL, ActivityLog, Project, User
 
-_DB_PATH: Optional[str] = None
+_WAL_ENABLED: set[str] = set()
 
 
 def get_db_path() -> str:
-    global _DB_PATH
-    if _DB_PATH is None:
-        _DB_PATH = os.environ.get(
-            "CELLQUANT_DB",
-            str(Path(__file__).parent.parent.parent.parent / "data" / "cellquant.db"),
-        )
-    return _DB_PATH
+    return str(paths.db_path())
+
+
+@asynccontextmanager
+async def connect():
+    """Open the shared database safely for several processes.
+
+    Waits up to 10 s on a locked database, and switches the file to WAL (once
+    per process) so readers and a writer from other engine processes coexist.
+    """
+    path = get_db_path()
+    async with aiosqlite.connect(path, timeout=10) as db:
+        await db.execute("PRAGMA busy_timeout=10000")
+        if path not in _WAL_ENABLED:
+            await db.execute("PRAGMA journal_mode=WAL")
+            _WAL_ENABLED.add(path)
+        yield db
 
 
 async def init_db() -> None:
-    """Create tables and seed the admin user if the DB is fresh."""
-    db_path = get_db_path()
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    async with aiosqlite.connect(db_path) as db:
+    """Create tables and seed the admin user from the environment if the DB is fresh."""
+    async with connect() as db:
         await db.executescript(SCHEMA_SQL)
         await db.commit()
-        # Seed admin from environment if no users exist
+        admin_user = os.environ.get("CELLQUANT_ADMIN_USER")
+        admin_pass = os.environ.get("CELLQUANT_ADMIN_PASS")
+        if not (admin_user and admin_pass):
+            return
         cursor = await db.execute("SELECT COUNT(*) FROM users")
         (count,) = await cursor.fetchone()
         if count == 0:
             from cellquant.auth.auth import hash_password
 
-            admin_user = os.environ.get("CELLQUANT_ADMIN_USER", "admin")
-            admin_pass = os.environ.get("CELLQUANT_ADMIN_PASS", "changeme")
             now = _now()
             await db.execute(
                 "INSERT INTO users (username, email, hashed_password, role, created_at, is_active) "
@@ -47,7 +57,7 @@ async def init_db() -> None:
                 (admin_user, f"{admin_user}@localhost", hash_password(admin_pass), now),
             )
             await db.commit()
-            print(f"[CellQuant] Admin user '{admin_user}' created (change default password!)")
+            print(f"[CellQuant] Admin user '{admin_user}' created")
 
 
 def _now() -> str:
@@ -58,7 +68,7 @@ def _now() -> str:
 
 
 async def get_user_by_username(username: str) -> Optional[User]:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM users WHERE username = ?", (username,))
         row = await cursor.fetchone()
@@ -66,7 +76,7 @@ async def get_user_by_username(username: str) -> Optional[User]:
 
 
 async def get_user_by_id(user_id: int) -> Optional[User]:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM users WHERE id = ?", (user_id,))
         row = await cursor.fetchone()
@@ -74,7 +84,7 @@ async def get_user_by_id(user_id: int) -> Optional[User]:
 
 
 async def list_users() -> List[User]:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM users ORDER BY created_at DESC")
         rows = await cursor.fetchall()
@@ -85,7 +95,7 @@ async def create_user(
     username: str, email: str, hashed_password: str, role: str = "user"
 ) -> User:
     now = _now()
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         cursor = await db.execute(
             "INSERT INTO users (username, email, hashed_password, role, created_at, is_active) "
             "VALUES (?, ?, ?, ?, ?, 1)",
@@ -103,13 +113,13 @@ async def update_user(user_id: int, **fields) -> None:
         return
     set_clause = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [user_id]
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         await db.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
         await db.commit()
 
 
 async def delete_user(user_id: int) -> None:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
         await db.commit()
 
@@ -131,7 +141,7 @@ def _row_to_user(row: aiosqlite.Row) -> User:
 
 
 async def list_projects(user_id: int) -> List[Project]:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC",
@@ -142,7 +152,7 @@ async def list_projects(user_id: int) -> List[Project]:
 
 
 async def get_project(project_id: int, user_id: int) -> Optional[Project]:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM projects WHERE id = ? AND user_id = ?",
@@ -161,7 +171,7 @@ async def create_project(
 ) -> Project:
     now = _now()
     settings_json = json.dumps(settings or {})
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         cursor = await db.execute(
             "INSERT INTO projects (user_id, name, description, folder_path, settings_json, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -178,7 +188,7 @@ async def update_project(project_id: int, user_id: int, **fields) -> None:
     updates["updated_at"] = _now()
     set_clause = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [project_id, user_id]
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         await db.execute(
             f"UPDATE projects SET {set_clause} WHERE id = ? AND user_id = ?", values
         )
@@ -186,7 +196,7 @@ async def update_project(project_id: int, user_id: int, **fields) -> None:
 
 
 async def delete_project(project_id: int, user_id: int) -> None:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         await db.execute(
             "DELETE FROM projects WHERE id = ? AND user_id = ?", (project_id, user_id)
         )
@@ -217,7 +227,7 @@ async def log_activity(
     detail: dict | None = None,
     ip_address: str = "",
 ) -> None:
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         await db.execute(
             "INSERT INTO activity_log (user_id, username, action, resource, detail_json, ip_address, timestamp) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -250,7 +260,7 @@ async def list_activity(
         params.append(action)
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     params += [limit, offset]
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             f"SELECT * FROM activity_log {where} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
@@ -270,7 +280,7 @@ async def count_activity(user_id: int | None = None, action: str | None = None) 
         conditions.append("action = ?")
         params.append(action)
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
-    async with aiosqlite.connect(get_db_path()) as db:
+    async with connect() as db:
         cursor = await db.execute(f"SELECT COUNT(*) FROM activity_log {where}", params)
         (count,) = await cursor.fetchone()
         return count

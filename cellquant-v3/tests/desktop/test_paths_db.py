@@ -1,0 +1,116 @@
+"""Shared data dir, WAL database and file-backed JWT secret."""
+import asyncio
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from cellquant import paths
+from cellquant.auth import auth, database
+from cellquant.auth.database import count_activity, init_db, list_users
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def tmp_env(tmp_path, monkeypatch):
+    data = tmp_path / "data dir"  # a space, as on real Windows paths
+    monkeypatch.setenv("CELLQUANT_DATA_DIR", str(data))
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS"):
+        monkeypatch.delenv(var, raising=False)
+    database._WAL_ENABLED.clear()
+    return data
+
+
+def test_data_dir_env_override_and_created(tmp_env):
+    assert paths.data_dir() == tmp_env and tmp_env.is_dir()
+
+
+def test_db_path_defaults_inside_data_dir(tmp_env):
+    assert paths.db_path() == tmp_env / "cellquant.db"
+
+
+def test_db_env_override_wins(tmp_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("CELLQUANT_DB", str(tmp_path / "other.db"))
+    assert paths.db_path() == tmp_path / "other.db"
+
+
+def test_other_paths_inside_data_dir(tmp_env):
+    assert paths.jwt_secret_path() == tmp_env / "jwt.secret"
+    assert paths.gpu_lock_path() == tmp_env / "gpu.lock"
+    assert paths.gpu_holder_path() == tmp_env / "gpu.holder.json"
+    assert paths.models_dir() == tmp_env / "models" and paths.models_dir().is_dir()
+    assert paths.logs_dir() == tmp_env / "logs" and paths.logs_dir().is_dir()
+
+
+def test_secret_created_once_and_stable(tmp_env):
+    a = auth.get_secret_key()
+    b = auth.get_secret_key()
+    assert a == b and len(a) == 64
+    assert paths.jwt_secret_path().read_text().strip() == a
+
+
+def test_secret_env_wins_and_writes_no_file(tmp_env, monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "from-env")
+    assert auth.get_secret_key() == "from-env"
+    assert not paths.jwt_secret_path().exists()
+
+
+def test_token_roundtrip_uses_file_secret(tmp_env):
+    token = auth.create_access_token(7, "ann", "user")
+    assert auth.decode_access_token(token)["sub"] == "7"
+
+
+def test_no_default_admin_seed(tmp_env):
+    run(init_db())
+    assert len(run(list_users())) == 0
+
+
+def test_env_admin_seed_still_works(tmp_env, monkeypatch):
+    monkeypatch.setenv("CELLQUANT_ADMIN_USER", "root")
+    monkeypatch.setenv("CELLQUANT_ADMIN_PASS", "s3cret")
+    run(init_db())
+    users = run(list_users())
+    assert [(u.username, u.role) for u in users] == [("root", "admin")]
+
+
+def test_wal_enabled(tmp_env):
+    run(init_db())
+    con = sqlite3.connect(paths.db_path())
+    try:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        con.close()
+
+
+_WRITER = """
+import asyncio
+from cellquant.auth.database import log_activity
+
+async def main():
+    for i in range(200):
+        await log_activity(1, "u", "test", detail={"i": i})
+
+asyncio.run(main())
+"""
+
+
+def test_two_processes_write_concurrently(tmp_env):
+    run(init_db())
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    env = {**__import__("os").environ, "PYTHONPATH": src}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _WRITER], env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        for _ in range(2)
+    ]
+    for p in procs:
+        p.communicate(timeout=120)
+    assert all(p.returncode == 0 for p in procs)
+    assert run(count_activity()) == 400

@@ -1,0 +1,58 @@
+"""Locations of the files shared by every engine process on this machine.
+
+All engine processes (one per logged-in Windows session) share one data
+directory: the SQLite database, the JWT secret, the GPU lock files, models
+and logs. Nothing here is cached, so the environment is honoured at call time.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def data_dir() -> Path:
+    """Shared data directory, created if missing.
+
+    ``CELLQUANT_DATA_DIR`` wins; otherwise ``%ProgramData%/CellQuant`` on
+    Windows and ``~/.cellquant`` elsewhere.
+    """
+    override = os.environ.get("CELLQUANT_DATA_DIR")
+    if override:
+        path = Path(override)
+    elif sys.platform == "win32":
+        path = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "CellQuant"
+    else:
+        path = Path.home() / ".cellquant"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def db_path() -> Path:
+    override = os.environ.get("CELLQUANT_DB")
+    return Path(override) if override else data_dir() / "cellquant.db"
+
+
+def jwt_secret_path() -> Path:
+    return data_dir() / "jwt.secret"
+
+
+def gpu_lock_path() -> Path:
+    return data_dir() / "gpu.lock"
+
+
+def gpu_holder_path() -> Path:
+    return data_dir() / "gpu.holder.json"
+
+
+def models_dir() -> Path:
+    path = data_dir() / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def logs_dir() -> Path:
+    path = data_dir() / "logs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
