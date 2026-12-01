@@ -96,6 +96,33 @@ describe('whenReady', () => {
 	});
 });
 
+describe('whenReady with a failed engine', () => {
+	const FAILED: EngineInfo = { ...READY, state: 'Failed', base_url: '', error: 'boom' };
+
+	it('rejects while Failed, ApiError-shaped', async () => {
+		setEngineForTest(FAILED);
+		await expect(whenReady()).rejects.toMatchObject({
+			message: 'The analysis engine is not running.',
+			name: 'ApiError',
+			status: 503
+		});
+	});
+
+	it('a pending wait rejects when the engine turns Failed', async () => {
+		setEngineForTest({ ...READY, state: 'Starting' });
+		const p = whenReady();
+		setEngineForTest(FAILED);
+		await expect(p).rejects.toThrow('not running');
+	});
+
+	it('works again after Failed then Ready', async () => {
+		setEngineForTest(FAILED);
+		await expect(whenReady()).rejects.toThrow();
+		setEngineForTest(READY);
+		await expect(whenReady()).resolves.toBeUndefined();
+	});
+});
+
 describe('hygiene', () => {
 	// Every source file as text, relative to the frontend root.
 	const sources = import.meta.glob<string>('/src/**/*.{ts,svelte}', {

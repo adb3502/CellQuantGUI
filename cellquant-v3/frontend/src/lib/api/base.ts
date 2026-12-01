@@ -26,6 +26,15 @@ export type EngineInfo = {
 
 const PREFIX = '/api/v1';
 
+/** Thrown while the engine is Failed. Shaped like client.ts's ApiError. */
+export class EngineUnavailableError extends Error {
+	status = 503;
+	constructor() {
+		super('The analysis engine is not running.');
+		this.name = 'ApiError';
+	}
+}
+
 export function isDesktop(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -47,23 +56,30 @@ export function setEngineForTest(info: EngineInfo): void {
 	store.set(info);
 }
 
+// Bumped on every event so an older `engine_info` answer can never overwrite a
+// newer event.
+let seq = 0;
+
+function setFromEvent(info: EngineInfo): void {
+	seq++;
+	store.set(info);
+}
+
 async function initDesktop(): Promise<void> {
-	let sawEvent = false;
+	let listening = true;
 	try {
 		// Listen before asking, so a change in between is not lost; an event is
 		// newer than the answer to `engine_info`, so it wins.
-		await listen<EngineInfo>('engine://state', (e) => {
-			sawEvent = true;
-			store.set(e.payload);
-		});
+		await listen<EngineInfo>('engine://state', (e) => setFromEvent(e.payload));
 	} catch {
-		// Without events we still have the initial answer below.
+		listening = false;
 	}
+	const before = seq;
 	try {
 		const info = await invoke<EngineInfo>('engine_info');
-		if (!sawEvent) store.set(info);
+		if (seq === before) store.set(info);
 	} catch (e) {
-		if (!sawEvent) {
+		if (seq === before) {
 			store.set({
 				state: 'Failed',
 				base_url: '',
@@ -73,6 +89,8 @@ async function initDesktop(): Promise<void> {
 			});
 		}
 	}
+	// Without events, poll so a later restart or failure is still noticed.
+	if (!listening) setInterval(() => void refreshEngine().catch(() => {}), 2000);
 }
 
 if (isDesktop()) void initDesktop();
@@ -80,19 +98,26 @@ if (isDesktop()) void initDesktop();
 /** Ask Rust for the current engine info (e.g. after a stale-token 401). */
 export async function refreshEngine(): Promise<void> {
 	if (!isDesktop()) return;
-	store.set(await invoke<EngineInfo>('engine_info'));
+	const before = seq;
+	const info = await invoke<EngineInfo>('engine_info');
+	if (seq === before) store.set(info);
 }
 
-/** Resolves once the engine is Ready; waits through Starting and Failed. */
+/**
+ * Resolves once the engine is Ready. Waits through Starting; rejects while it
+ * is Failed (and when a pending wait sees it turn Failed), so callers show an
+ * error instead of hanging. A later restart makes new calls work again.
+ */
 export function whenReady(): Promise<void> {
-	if (get(store).state === 'Ready') return Promise.resolve();
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
+		let settled = false;
 		const unsub = store.subscribe((e) => {
-			if (e.state === 'Ready') {
-				// `unsub` is not assigned yet when subscribe fires synchronously.
-				queueMicrotask(() => unsub());
-				resolve();
-			}
+			if (settled || e.state === 'Starting') return;
+			settled = true;
+			// `unsub` is not assigned yet if subscribe fires synchronously.
+			queueMicrotask(() => unsub());
+			if (e.state === 'Ready') resolve();
+			else reject(new EngineUnavailableError());
 		});
 	});
 }
