@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
-import time
+import tempfile
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -13,6 +14,7 @@ from jose import JWTError, jwt
 
 from cellquant import paths
 
+_SECRET_RE = re.compile(r"[0-9a-f]{64}")
 _ALGORITHM = "HS256"
 _ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("JWT_EXPIRE_MINUTES", "480"))  # 8 hours
 
@@ -20,32 +22,48 @@ _ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("JWT_EXPIRE_MINUTES", "480")) 
 # ── Secret ─────────────────────────────────────────────────────────
 
 
+def _read_valid_secret(path) -> Optional[str]:
+    try:
+        value = path.read_text(encoding="ascii").strip()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+    return value if _SECRET_RE.fullmatch(value) else None
+
+
 def get_secret_key() -> str:
     """JWT signing key: env ``JWT_SECRET``, else the shared file, created on first use.
 
-    Several engine processes may start at once; the file is created exclusively
-    so exactly one wins and the rest read the winner's value.
+    The file is published atomically (temp file, fsync, then an exclusive
+    ``os.link``), so readers see either no file or the complete 64-hex secret
+    and exactly one of several concurrently starting engines wins. A present
+    but invalid file (empty, truncated) is stale and is replaced.
     """
     env = os.environ.get("JWT_SECRET")
     if env:
         return env
     path = paths.jwt_secret_path()
+    existing = _read_valid_secret(path)
+    if existing:
+        return existing
+
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix="jwt.secret.", suffix=".tmp")
+    tmp = type(path)(tmp_name)
     try:
-        with open(path, "x", encoding="ascii") as f:
-            secret = secrets.token_hex(32)
-            f.write(secret)
-        return secret
-    except FileExistsError:
-        pass
-    # The winner may not have written yet; wait for non-empty content.
-    deadline = time.monotonic() + 5
-    while True:
-        secret = path.read_text(encoding="ascii").strip()
-        if secret or time.monotonic() > deadline:
-            if not secret:
-                raise RuntimeError(f"JWT secret file is empty: {path}")
-            return secret
-        time.sleep(0.05)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(secrets.token_hex(32))
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            if _read_valid_secret(path) is None:
+                os.replace(tmp, path)  # stale/corrupt file: replace it
+    finally:
+        tmp.unlink(missing_ok=True)
+    secret = _read_valid_secret(path)
+    if secret is None:
+        raise RuntimeError(f"could not establish a JWT secret at {path}")
+    return secret
 
 
 # ── Password ───────────────────────────────────────────────────────

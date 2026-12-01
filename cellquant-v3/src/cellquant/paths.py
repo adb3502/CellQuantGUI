@@ -31,7 +31,11 @@ def data_dir() -> Path:
 
 def db_path() -> Path:
     override = os.environ.get("CELLQUANT_DB")
-    return Path(override) if override else data_dir() / "cellquant.db"
+    if not override:
+        return data_dir() / "cellquant.db"
+    path = Path(override)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def jwt_secret_path() -> Path:

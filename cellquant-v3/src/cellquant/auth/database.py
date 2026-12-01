@@ -31,8 +31,10 @@ async def connect():
     async with aiosqlite.connect(path, timeout=10) as db:
         await db.execute("PRAGMA busy_timeout=10000")
         if path not in _WAL_ENABLED:
-            await db.execute("PRAGMA journal_mode=WAL")
-            _WAL_ENABLED.add(path)
+            cursor = await db.execute("PRAGMA journal_mode=WAL")
+            (mode,) = await cursor.fetchone()
+            if str(mode).lower() == "wal":
+                _WAL_ENABLED.add(path)
         yield db
 
 
@@ -45,18 +47,16 @@ async def init_db() -> None:
         admin_pass = os.environ.get("CELLQUANT_ADMIN_PASS")
         if not (admin_user and admin_pass):
             return
-        cursor = await db.execute("SELECT COUNT(*) FROM users")
-        (count,) = await cursor.fetchone()
-        if count == 0:
-            from cellquant.auth.auth import hash_password
+        from cellquant.auth.auth import hash_password
 
-            now = _now()
-            await db.execute(
-                "INSERT INTO users (username, email, hashed_password, role, created_at, is_active) "
-                "VALUES (?, ?, ?, 'admin', ?, 1)",
-                (admin_user, f"{admin_user}@localhost", hash_password(admin_pass), now),
-            )
-            await db.commit()
+        # One conditional statement: engines starting together cannot both seed.
+        cursor = await db.execute(
+            "INSERT INTO users (username, email, hashed_password, role, created_at, is_active) "
+            "SELECT ?, ?, ?, 'admin', ?, 1 WHERE NOT EXISTS (SELECT 1 FROM users)",
+            (admin_user, f"{admin_user}@localhost", hash_password(admin_pass), _now()),
+        )
+        await db.commit()
+        if cursor.rowcount == 1:
             print(f"[CellQuant] Admin user '{admin_user}' created")
 
 

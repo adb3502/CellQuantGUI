@@ -1,5 +1,6 @@
 """Shared data dir, WAL database and file-backed JWT secret."""
 import asyncio
+import os
 import sqlite3
 import subprocess
 import sys
@@ -102,7 +103,7 @@ asyncio.run(main())
 def test_two_processes_write_concurrently(tmp_env):
     run(init_db())
     src = str(Path(__file__).resolve().parents[2] / "src")
-    env = {**__import__("os").environ, "PYTHONPATH": src}
+    env = {**os.environ, "PYTHONPATH": src}
     procs = [
         subprocess.Popen(
             [sys.executable, "-c", _WRITER], env=env,
@@ -114,3 +115,54 @@ def test_two_processes_write_concurrently(tmp_env):
         p.communicate(timeout=120)
     assert all(p.returncode == 0 for p in procs)
     assert run(count_activity()) == 400
+
+
+def _spawn(code, tmp_env, extra_env=None, n=2):
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    env = {**os.environ, "PYTHONPATH": src, **(extra_env or {})}
+    procs = [
+        subprocess.Popen([sys.executable, "-c", code], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(n)
+    ]
+    outs = [p.communicate(timeout=120) for p in procs]
+    for p, (_, err) in zip(procs, outs):
+        assert p.returncode == 0, err
+    return [out.strip() for out, _ in outs]
+
+
+def test_init_db_creates_missing_parent_of_db_override(tmp_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("CELLQUANT_DB", str(tmp_path / "new folder" / "x.db"))
+    run(init_db())
+    assert (tmp_path / "new folder" / "x.db").is_file()
+
+
+def test_empty_secret_file_is_replaced(tmp_env):
+    paths.jwt_secret_path().write_text("")
+    s = auth.get_secret_key()
+    assert len(s) == 64 and paths.jwt_secret_path().read_text().strip() == s
+
+
+def test_truncated_secret_file_is_replaced(tmp_env):
+    paths.jwt_secret_path().write_text("abc123")
+    s = auth.get_secret_key()
+    assert len(s) == 64 and s != "abc123"
+
+
+def test_no_temp_files_left_behind(tmp_env):
+    auth.get_secret_key()
+    assert [p.name for p in tmp_env.glob("jwt.secret*")] == ["jwt.secret"]
+
+
+def test_many_processes_agree_on_secret(tmp_env):
+    code = "from cellquant.auth.auth import get_secret_key; print(get_secret_key())"
+    outs = _spawn(code, tmp_env, n=6)
+    assert len(set(outs)) == 1 and len(outs[0]) == 64
+    assert paths.jwt_secret_path().read_text().strip() == outs[0]
+
+
+def test_concurrent_admin_seed_leaves_one_admin(tmp_env):
+    code = "import asyncio; from cellquant.auth.database import init_db; asyncio.run(init_db())"
+    _spawn(code, tmp_env, {"CELLQUANT_ADMIN_USER": "root", "CELLQUANT_ADMIN_PASS": "pw"}, n=4)
+    users = run(list_users())
+    assert [(u.username, u.role) for u in users] == [("root", "admin")]
