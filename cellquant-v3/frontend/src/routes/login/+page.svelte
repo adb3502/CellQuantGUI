@@ -54,7 +54,7 @@
 		try {
 			authUser.set(await getMe());
 		} catch (err) {
-			await clearAuth();
+			await clearAuth().catch(() => {}); // keep the original error
 			throw err;
 		}
 		if (keep && !remembered) {

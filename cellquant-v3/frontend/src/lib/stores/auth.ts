@@ -57,9 +57,11 @@ function setMarker(on: boolean): void {
 type Remembered = { token: string; username: string } | null;
 
 /**
- * Remove the saved login and confirm it is gone (a delete that errors is fine
- * if a read then finds nothing). Throws {@link CredentialClearError} otherwise.
- * Browser dev has no store: nothing to do.
+ * Remove the saved login. Throws {@link CredentialClearError} only when a read
+ * positively finds a login still stored (a delete that errors is fine if the
+ * read then finds nothing). A store that cannot be read at all does not throw:
+ * it cannot sign anyone in, so it must not lock people out. Browser dev has no
+ * store: nothing to do.
  */
 export async function forgetSavedLogin(): Promise<void> {
 	if (!isDesktop()) return;
@@ -72,8 +74,10 @@ export async function forgetSavedLogin(): Promise<void> {
 	try {
 		left = await invoke<Remembered>('cred_load');
 	} catch {
+		// Unreadable store: nothing can be auto-signed-in from it, so do not
+		// block the person; keep the marker so a store that comes back is not used.
 		setMarker(true);
-		throw new CredentialClearError();
+		return;
 	}
 	if (left?.token) {
 		setMarker(true);

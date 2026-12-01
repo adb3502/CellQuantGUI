@@ -220,4 +220,40 @@ describe('login page', () => {
 		await settle();
 		expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(false);
 	});
+
+	it('first-run setup succeeds when the credential store is unavailable', async () => {
+		api.getSetupStatus.mockResolvedValue({ needs_setup: true });
+		api.setupAdmin.mockResolvedValue({ access_token: 'tok', username: 'admin' });
+		api.getMe.mockResolvedValue({ id: 1, username: 'admin', email: '', role: 'admin', is_active: true });
+		invokeMock.mockRejectedValue('no store');
+		await render();
+		type('#username', 'admin');
+		type('#email', 'a@b.org');
+		type('#password', 'long-enough');
+		type('#confirm', 'long-enough');
+		submit();
+		await settle();
+		expect(gotoMock).toHaveBeenCalledWith('/experiment');
+	});
+
+	it('shows the original error when getMe fails and the credential cleanup also fails', async () => {
+		api.getSetupStatus.mockResolvedValue({ needs_setup: false });
+		api.login.mockResolvedValue({ access_token: 'tok', username: 'ana' });
+		api.getMe.mockRejectedValue(new Error('engine hiccup'));
+		let loads = 0;
+		invokeMock.mockImplementation(async (cmd: string) => {
+			if (cmd === 'cred_clear' && loads > 0) throw 'locked';
+			if (cmd === 'cred_load') return loads++ === 0 ? null : { token: 'A-old', username: 'a' };
+			return null;
+		});
+		await render();
+		type('#username', 'ana');
+		type('#password', 'secret-pw');
+		submit();
+		await settle();
+		await new Promise((r) => setTimeout(r, 20));
+		await settle();
+		expect(gotoMock).not.toHaveBeenCalled();
+		expect(find('[role="alert"]').textContent).toContain('engine hiccup');
+	});
 });

@@ -122,6 +122,35 @@ describe('a sign-in supersedes whatever is stored', () => {
 	});
 });
 
+describe('credential store unavailable', () => {
+	it('a non-remembered sign-in still succeeds, memory-only', async () => {
+		fakeStore(null, { failClear: true, failLoad: true });
+		await expect(setToken('B', { remember: false, username: 'b' })).resolves.toBe(false);
+		expect(get(authToken)).toBe('B');
+	});
+
+	it('a remembered sign-in succeeds for this run and reports it was not remembered', async () => {
+		invokeMock.mockRejectedValue('no store');
+		await expect(setToken('B', { remember: true, username: 'b' })).resolves.toBe(false);
+		expect(get(authToken)).toBe('B');
+	});
+
+	it('startup shows the sign-in form quietly', async () => {
+		invokeMock.mockRejectedValue('no store');
+		const validate = vi.fn();
+		await expect(restoreSession(validate)).resolves.toBeUndefined();
+		expect(validate).not.toHaveBeenCalled();
+		expect(get(authToken)).toBeNull();
+	});
+
+	it('clearAuth signs out in memory without error', async () => {
+		authToken.set('t');
+		fakeStore(null, { failClear: true, failLoad: true });
+		await expect(clearAuth()).resolves.toBeUndefined();
+		expect(get(authToken)).toBeNull();
+	});
+});
+
 describe('forgetSavedLogin', () => {
 	it('throws and leaves a signed-out marker when the credential is still there', async () => {
 		fakeStore({ token: 'A', username: 'a' }, { failClear: true });
@@ -129,9 +158,10 @@ describe('forgetSavedLogin', () => {
 		expect(sessionStorage.getItem(SIGNED_OUT_MARKER)).toBe('1');
 	});
 
-	it('throws when it cannot even check the store', async () => {
-		fakeStore(null, { failLoad: true });
-		await expect(forgetSavedLogin()).rejects.toBeInstanceOf(CredentialClearError);
+	it('does not throw when the store cannot be read at all, but keeps the marker', async () => {
+		fakeStore(null, { failClear: true, failLoad: true });
+		await expect(forgetSavedLogin()).resolves.toBeUndefined();
+		expect(sessionStorage.getItem(SIGNED_OUT_MARKER)).toBe('1');
 	});
 
 	it('succeeds quietly once the credential is gone, and drops the marker', async () => {

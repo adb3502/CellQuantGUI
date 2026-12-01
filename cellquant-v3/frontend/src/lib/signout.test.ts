@@ -73,4 +73,11 @@ describe('signOut', () => {
 		expect(get(authToken)).toBe('jwt');
 		expect(client.logout).not.toHaveBeenCalled();
 	});
+
+	it('completes the sign-out when the credential store is unavailable', async () => {
+		invokeMock.mockRejectedValue('no store');
+		expect(await signOut()).toEqual({ ok: true });
+		expect(get(authToken)).toBeNull();
+		expect(client.logout).toHaveBeenCalled();
+	});
 });
