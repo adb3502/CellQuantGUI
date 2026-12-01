@@ -7,8 +7,12 @@
 	import { page } from '$app/stores';
 	import { sessionId } from '$stores/session';
 	import { segRunning } from '$stores/segmentation';
-	import { authToken, authUser, setToken, clearAuth } from '$stores/auth';
+	import { authToken, restoreSession } from '$stores/auth';
 	import { getMe } from '$api/client';
+	import { engine, isDesktop } from '$api/base';
+	import { onExitRequested } from '$lib/desktop';
+	import { releaseCurrentExperiment } from '$lib/signout';
+	import { get } from 'svelte/store';
 	import EngineGate from '$components/ui/EngineGate.svelte';
 	import FolderDrop from '$components/ui/FolderDrop.svelte';
 	import { goto } from '$app/navigation';
@@ -22,23 +26,27 @@
 	// Pages that don't need auth
 	const publicPaths = ['/login'];
 
-	onMount(async () => {
-		const token = $authToken;
-		if (token) {
-			try {
-				const profile = await getMe();
-				authUser.set(profile);
-			} catch {
-				clearAuth();
-				if (!publicPaths.includes($page.url.pathname)) {
-					goto('/login');
-				}
-			}
-		} else if (!publicPaths.includes($page.url.pathname)) {
-			goto('/login');
-		}
-		authReady = true;
+	// Sign in from a remembered login (desktop) once the engine can check it.
+	let restoreStarted = false;
+	$effect(() => {
+		if ($engine.state !== 'Ready' || restoreStarted) return;
+		restoreStarted = true;
+		void (async () => {
+			await restoreSession(getMe);
+			const here = $page.url.pathname;
+			if (!$authToken && !publicPaths.includes(here)) goto('/login');
+			else if ($authToken && publicPaths.includes(here)) goto('/experiment');
+			authReady = true;
+		})();
 	});
+
+	// Closing the window releases the open experiment's lock (never for long).
+	onMount(() =>
+		onExitRequested({
+			pending: () => get(sessionId) !== null && get(authToken) !== null,
+			cleanup: releaseCurrentExperiment
+		})
+	);
 
 	// Redirect to login if token disappears mid-session
 	$effect(() => {
@@ -47,7 +55,10 @@
 		}
 	});
 
+	// Browser dev only: in the desktop app a beforeunload prompt hangs the
+	// WebView2 renderer on full-page navigation (sign-out reloads the page).
 	function handleBeforeUnload(e: BeforeUnloadEvent) {
+		if (isDesktop()) return;
 		if ($sessionId || $segRunning) {
 			e.preventDefault();
 		}

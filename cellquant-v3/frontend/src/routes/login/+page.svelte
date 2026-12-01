@@ -1,33 +1,122 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { login, getMe } from '$api/client';
-	import { setToken, authUser } from '$stores/auth';
+	import { login, getMe, getSetupStatus, setupAdmin, importDb, apiErrorMessage } from '$api/client';
+	import { setToken, clearAuth, authUser } from '$stores/auth';
 	import { theme } from '$stores/ui';
-	import { engine } from '$api/base';
+	import { engine, isDesktop } from '$api/base';
+	import { pickFile } from '$lib/desktop';
 	import { Microscope } from 'lucide-svelte';
 
-	let username = $state('');
-	let password = $state('');
-	let error = $state('');
-	let submitting = $state(false);
+	const MIN_PASSWORD = 8;
 
-	async function handleSubmit(e: Event) {
+	let username = $state('');
+	let email = $state('');
+	let password = $state('');
+	let confirm = $state('');
+	let remember = $state(false);
+	let error = $state('');
+	let notice = $state('');
+	let submitting = $state(false);
+	let importing = $state(false);
+
+	// Asked once the engine is Ready; until then the sign-in form is shown with
+	// its button disabled.
+	let needsSetup = $state(false);
+	let statusChecked = $state(false);
+	let asked = false;
+
+	const desktop = isDesktop();
+	let ready = $derived($engine.state === 'Ready');
+
+	$effect(() => {
+		if (!ready || asked) return;
+		asked = true;
+		void refreshSetupStatus();
+	});
+
+	async function refreshSetupStatus() {
+		try {
+			needsSetup = (await getSetupStatus()).needs_setup;
+		} catch {
+			needsSetup = false; // cannot tell: offer sign-in, the server decides
+		}
+		statusChecked = true;
+	}
+
+	/** Signed in as the person the token belongs to, then into the app. */
+	async function enter(token: string, name: string, keep: boolean) {
+		await setToken(token, { remember: keep, username: name });
+		try {
+			authUser.set(await getMe());
+		} catch (err) {
+			await clearAuth();
+			throw err;
+		}
+		goto('/experiment');
+	}
+
+	async function handleSignIn(e: Event) {
 		e.preventDefault();
 		error = '';
+		notice = '';
 		submitting = true;
 		try {
-			const result = await login(username, password);
-			setToken(result.access_token);
-			const profile = await getMe();
-			authUser.set(profile);
-			goto('/experiment');
+			const result = await login(username, password, desktop && remember);
+			await enter(result.access_token, result.username ?? username, desktop && remember);
 		} catch (err: unknown) {
-			error = err instanceof Error ? err.message : 'Login failed';
-			if (error.includes('401') || error.toLowerCase().includes('invalid')) {
-				error = 'Invalid username or password';
-			}
+			error =
+				(err as { status?: number })?.status === 401
+					? 'Invalid username or password'
+					: apiErrorMessage(err, 'Login failed');
 		} finally {
 			submitting = false;
+		}
+	}
+
+	async function handleSetup(e: Event) {
+		e.preventDefault();
+		error = '';
+		notice = '';
+		if (password.length < MIN_PASSWORD) {
+			error = `The password must be at least ${MIN_PASSWORD} characters.`;
+			return;
+		}
+		if (password !== confirm) {
+			error = 'The passwords do not match.';
+			return;
+		}
+		submitting = true;
+		try {
+			const result = await setupAdmin(username, email, password);
+			await enter(result.access_token, result.username ?? username, false);
+		} catch (err: unknown) {
+			error = apiErrorMessage(err, 'Could not create the account');
+		} finally {
+			submitting = false;
+		}
+	}
+
+	const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+	async function handleImport() {
+		error = '';
+		notice = '';
+		importing = true;
+		try {
+			const path = await pickFile({
+				title: 'Choose the previous CellQuant database',
+				filters: [{ name: 'CellQuant database', extensions: ['db'] }]
+			});
+			if (!path) return;
+			const done = await importDb(path);
+			notice = `Imported ${plural(done.users, 'user')}, ${plural(done.projects, 'project')}`;
+			password = '';
+			confirm = '';
+			await refreshSetupStatus();
+		} catch (err: unknown) {
+			error = apiErrorMessage(err, 'Could not import that file');
+		} finally {
+			importing = false;
 		}
 	}
 </script>
@@ -46,43 +135,143 @@
 			<p class="brand-sub font-ui">High-throughput cell quantification</p>
 		</div>
 
-		<form class="login-form" onsubmit={handleSubmit}>
-			{#if error}
-				<div class="login-error font-ui" role="alert">{error}</div>
-			{/if}
+		{#if needsSetup}
+			<form class="login-form" onsubmit={handleSetup}>
+				<h2 class="form-title font-ui">Create the administrator account</h2>
+				{#if notice}
+					<div class="login-notice font-ui" role="status">{notice}</div>
+				{/if}
+				{#if error}
+					<div class="login-error font-ui" role="alert">{error}</div>
+				{/if}
 
-			<div class="field">
-				<label class="field-label font-ui" for="username">Username</label>
-				<input
-					id="username"
-					class="field-input font-ui"
-					type="text"
-					bind:value={username}
-					autocomplete="username"
-					required
-					disabled={submitting}
-					placeholder="Enter username"
-				/>
-			</div>
+				<div class="field">
+					<label class="field-label font-ui" for="username">Username</label>
+					<input
+						id="username"
+						class="field-input font-ui"
+						type="text"
+						bind:value={username}
+						autocomplete="username"
+						required
+						disabled={submitting}
+						placeholder="Choose a username"
+					/>
+				</div>
 
-			<div class="field">
-				<label class="field-label font-ui" for="password">Password</label>
-				<input
-					id="password"
-					class="field-input font-ui"
-					type="password"
-					bind:value={password}
-					autocomplete="current-password"
-					required
-					disabled={submitting}
-					placeholder="Enter password"
-				/>
-			</div>
+				<div class="field">
+					<label class="field-label font-ui" for="email">Email</label>
+					<input
+						id="email"
+						class="field-input font-ui"
+						type="email"
+						bind:value={email}
+						autocomplete="email"
+						required
+						disabled={submitting}
+						placeholder="you@example.org"
+					/>
+				</div>
 
-			<button class="login-btn font-ui" type="submit" disabled={submitting || $engine.state !== 'Ready'}>
-				{submitting ? 'Signing in…' : 'Sign in'}
-			</button>
-		</form>
+				<div class="field">
+					<label class="field-label font-ui" for="password">Password</label>
+					<input
+						id="password"
+						class="field-input font-ui"
+						type="password"
+						bind:value={password}
+						autocomplete="new-password"
+						required
+						disabled={submitting}
+						placeholder="At least {MIN_PASSWORD} characters"
+					/>
+				</div>
+
+				<div class="field">
+					<label class="field-label font-ui" for="confirm">Confirm password</label>
+					<input
+						id="confirm"
+						class="field-input font-ui"
+						type="password"
+						bind:value={confirm}
+						autocomplete="new-password"
+						required
+						disabled={submitting}
+						placeholder="Repeat the password"
+					/>
+				</div>
+
+				<button class="login-btn font-ui" type="submit" disabled={submitting || !ready}>
+					{submitting ? 'Creating…' : 'Create account'}
+				</button>
+
+				{#if desktop}
+					<button
+						class="link-btn font-ui"
+						type="button"
+						onclick={handleImport}
+						disabled={submitting || importing || !ready}
+					>
+						{importing ? 'Importing…' : 'Import accounts from the previous CellQuant…'}
+					</button>
+				{/if}
+			</form>
+		{:else}
+			<form class="login-form" onsubmit={handleSignIn}>
+				{#if notice}
+					<div class="login-notice font-ui" role="status">{notice}</div>
+				{/if}
+				{#if error}
+					<div class="login-error font-ui" role="alert">{error}</div>
+				{/if}
+
+				<div class="field">
+					<label class="field-label font-ui" for="username">Username</label>
+					<input
+						id="username"
+						class="field-input font-ui"
+						type="text"
+						bind:value={username}
+						autocomplete="username"
+						required
+						disabled={submitting}
+						placeholder="Enter username"
+					/>
+				</div>
+
+				<div class="field">
+					<label class="field-label font-ui" for="password">Password</label>
+					<input
+						id="password"
+						class="field-input font-ui"
+						type="password"
+						bind:value={password}
+						autocomplete="current-password"
+						required
+						disabled={submitting}
+						placeholder="Enter password"
+					/>
+				</div>
+
+				{#if desktop}
+					<div class="remember">
+						<label class="remember-row font-ui" for="remember">
+							<input id="remember" type="checkbox" bind:checked={remember} disabled={submitting} />
+							Stay signed in on this Windows account
+						</label>
+						<p class="remember-help font-ui">Leave off if other people use this Windows account.</p>
+					</div>
+				{/if}
+
+				<button
+					class="login-btn font-ui"
+					type="submit"
+					disabled={submitting || !ready || !statusChecked}
+				>
+					{submitting ? 'Signing in…' : 'Sign in'}
+				</button>
+			</form>
+		{/if}
 
 		<div class="login-footer font-mono">v3.0.0</div>
 	</div>
@@ -166,6 +355,58 @@
 		display: flex;
 		flex-direction: column;
 		gap: 16px;
+	}
+
+	.form-title {
+		color: var(--text);
+		font-size: 15px;
+		font-weight: 600;
+		margin: 0;
+	}
+
+	.login-notice {
+		background: var(--success-soft);
+		border: 1px solid var(--success);
+		border-radius: var(--radius-sm);
+		color: var(--text);
+		font-size: 13px;
+		padding: 10px 14px;
+	}
+
+	.remember {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.remember-row {
+		align-items: center;
+		color: var(--text);
+		cursor: pointer;
+		display: flex;
+		font-size: 13px;
+		gap: 8px;
+	}
+
+	.remember-help {
+		color: var(--text-muted);
+		font-size: 12px;
+		margin: 0 0 0 24px;
+	}
+
+	.link-btn {
+		background: none;
+		border: none;
+		color: var(--accent);
+		cursor: pointer;
+		font-size: 13px;
+		padding: 4px 0;
+		text-decoration: underline;
+	}
+
+	.link-btn:disabled {
+		cursor: not-allowed;
+		opacity: 0.55;
 	}
 
 	.login-error {

@@ -1,3 +1,4 @@
+pub mod credentials;
 pub mod engine;
 
 use std::path::{Path, PathBuf};
@@ -174,7 +175,15 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(EngineHost::default())
-        .invoke_handler(tauri::generate_handler![engine_info, engine_restart, open_engine_log, path_kind])
+        .invoke_handler(tauri::generate_handler![
+            engine_info,
+            engine_restart,
+            open_engine_log,
+            path_kind,
+            credentials::cred_save,
+            credentials::cred_load,
+            credentials::cred_clear
+        ])
         .setup(|app| {
             // Paint the UI first; Python takes a while to boot.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -212,7 +221,7 @@ mod tests {
         let raw = include_str!("../capabilities/default.json");
         let caps: serde_json::Value = serde_json::from_str(raw).expect("valid capability file");
         let permissions = caps["permissions"].as_array().expect("permissions list");
-        for command in ["allow-engine-info", "allow-engine-restart", "allow-open-engine-log", "allow-path-kind"] {
+        for command in ["allow-engine-info", "allow-engine-restart", "allow-open-engine-log", "allow-path-kind", "allow-cred-save", "allow-cred-load", "allow-cred-clear", "core:window:allow-destroy"] {
             assert!(permissions.iter().any(|p| p == command), "missing {command}");
         }
     }

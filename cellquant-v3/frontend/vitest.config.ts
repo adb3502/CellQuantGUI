@@ -7,6 +7,8 @@ export default defineConfig({
 	resolve: { conditions: ['browser'] },
 	test: {
 		environment: 'jsdom',
+		// Component styles are irrelevant to behaviour tests (and a +page.svelte style module cannot be loaded by id).
+		css: false,
 		include: ['src/**/*.test.ts']
 	}
 });

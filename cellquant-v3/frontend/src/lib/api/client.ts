@@ -3,6 +3,8 @@
  * All endpoints are prefixed with /api/v1.
  */
 
+import { get } from 'svelte/store';
+import { authToken } from '$stores/auth';
 import { apiUrl, apiRequestUrl, healthUrl, launchHeaders, refreshEngine, whenReady } from './base';
 import type {
 	ScanResponse,
@@ -22,7 +24,7 @@ import type {
 } from './types';
 
 
-class ApiError extends Error {
+export class ApiError extends Error {
 	constructor(
 		public status: number,
 		message: string
@@ -33,8 +35,7 @@ class ApiError extends Error {
 }
 
 function authHeaders(): Record<string, string> {
-	if (typeof localStorage === 'undefined') return {};
-	const token = localStorage.getItem('cellquant_token');
+	const token = get(authToken);
 	return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -89,11 +90,65 @@ export interface LoginResult {
 	role: string;
 }
 
-export async function login(username: string, password: string): Promise<LoginResult> {
+/**
+ * The text to show for a failed call: the server's `detail` when it sent one
+ * (its fixed messages are written for people), else the error's own message.
+ */
+export function apiErrorMessage(err: unknown, fallback = 'Something went wrong'): string {
+	if (!(err instanceof Error)) return fallback;
+	try {
+		const detail = JSON.parse(err.message)?.detail;
+		if (typeof detail === 'string' && detail) return detail;
+		if (Array.isArray(detail)) {
+			// FastAPI validation errors: [{ loc, msg }, ...]
+			const msgs = detail.map((d) => d?.msg).filter((m): m is string => typeof m === 'string');
+			if (msgs.length) return msgs.join('. ');
+		}
+	} catch {
+		// not JSON: use the message as is
+	}
+	return err.message || fallback;
+}
+
+/** `remember` asks for a 30-day token instead of 8 hours. */
+export async function login(
+	username: string,
+	password: string,
+	remember = false
+): Promise<LoginResult> {
 	return request('/auth/login', {
 		method: 'POST',
-		body: JSON.stringify({ username, password })
+		body: JSON.stringify({ username, password, remember })
 	});
+}
+
+/** Whether this install has no accounts yet. */
+export async function getSetupStatus(): Promise<{ needs_setup: boolean }> {
+	return request('/auth/setup-status');
+}
+
+/** Create the first (administrator) account; the answer is a login. */
+export async function setupAdmin(
+	username: string,
+	email: string,
+	password: string
+): Promise<LoginResult> {
+	return request('/auth/setup', {
+		method: 'POST',
+		body: JSON.stringify({ username, email, password })
+	});
+}
+
+/** Copy accounts, projects and activity from a previous CellQuant database file. */
+export async function importDb(
+	path: string
+): Promise<{ users: number; projects: number; activity: number }> {
+	return request('/auth/import-db', { method: 'POST', body: JSON.stringify({ path }) });
+}
+
+/** Release the project's lock. 409 while tasks are still running. */
+export async function closeExperiment(sessionId: string): Promise<void> {
+	await request(`/experiments/${encodeURIComponent(sessionId)}/close`, { method: 'POST' });
 }
 
 export async function logout(): Promise<void> {

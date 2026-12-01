@@ -11,6 +11,10 @@
     "allow-engine-info",
     "allow-engine-restart",
     "allow-open-engine-log",
-    "allow-path-kind"
+    "allow-path-kind",
+    "allow-cred-save",
+    "allow-cred-load",
+    "allow-cred-clear",
+    "core:window:allow-destroy"
   ]
 }

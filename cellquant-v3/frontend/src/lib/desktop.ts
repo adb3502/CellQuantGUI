@@ -7,6 +7,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isDesktop } from '$api/base';
 
@@ -116,6 +117,59 @@ export function onFolderDropped(
 					})
 					.catch(() => {});
 			}
+		})
+		.then((fn) => {
+			if (stopped) fn();
+			else unlisten = fn;
+		})
+		.catch(() => {});
+
+	return () => {
+		stopped = true;
+		unlisten?.();
+		unlisten = null;
+	};
+}
+
+/** The longest the window waits for exit cleanup before closing anyway. */
+export const EXIT_CLEANUP_TIMEOUT_MS = 1000;
+
+/**
+ * Run `cleanup` when the person closes the window, then close it. Only when
+ * `pending()` says there is something to clean up is the close held back, and
+ * never for longer than {@link EXIT_CLEANUP_TIMEOUT_MS}: an engine that is down
+ * or slow must not stop the app from closing. Uses the window's own
+ * close-requested event, not `beforeunload` (which hangs WebView2).
+ *
+ * Returns a function that stops listening; a no-op in browser dev.
+ */
+export function onExitRequested(opts: {
+	pending: () => boolean;
+	cleanup: () => Promise<unknown>;
+}): () => void {
+	if (!isDesktop()) return () => {};
+	let stopped = false;
+	let unlisten: (() => void) | null = null;
+	const win = getCurrentWindow();
+
+	win
+		.onCloseRequested(async (event) => {
+			if (!opts.pending()) return;
+			event.preventDefault();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					Promise.resolve()
+						.then(opts.cleanup)
+						.catch(() => {}),
+					new Promise((resolve) => {
+						timer = setTimeout(resolve, EXIT_CLEANUP_TIMEOUT_MS);
+					})
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
+			await win.destroy();
 		})
 		.then((fn) => {
 			if (stopped) fn();
