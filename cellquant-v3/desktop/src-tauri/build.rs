@@ -1,3 +1,11 @@
 fn main() {
-    tauri_build::build()
+    // Declaring the app's commands makes Tauri generate `allow-<command>`
+    // permissions and deny any command a capability does not grant.
+    let commands = tauri_build::AppManifest::new().commands(&[
+        "engine_info",
+        "engine_restart",
+        "open_engine_log",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
+        .expect("failed to run tauri-build");
 }
