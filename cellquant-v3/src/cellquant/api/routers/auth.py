@@ -5,11 +5,21 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
-from cellquant.auth.auth import create_access_token, hash_password, verify_password
+from cellquant.auth.auth import (
+    REMEMBER_TOKEN_EXPIRE_MINUTES,
+    create_access_token,
+    hash_password,
+    verify_password,
+)
+from cellquant.auth.current import set_current_login
 from cellquant.auth.database import (
+    FirstRunError,
+    count_users,
+    create_first_admin,
     create_user,
+    import_users_db,
     get_user_by_username,
     update_user,
 )
@@ -25,6 +35,17 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 class LoginRequest(BaseModel):
     username: str
     password: str
+    remember: bool = False
+
+
+class SetupRequest(BaseModel):
+    username: str = Field(min_length=1)
+    email: EmailStr
+    password: str = Field(min_length=8)
+
+
+class ImportDbRequest(BaseModel):
+    path: str
 
 
 class RegisterRequest(BaseModel):
@@ -61,10 +82,13 @@ async def login(body: LoginRequest, request: Request, response: Response):
             detail="Invalid username or password",
         )
 
-    token = create_access_token(user.id, user.username, user.role)
-
     # Update last_login
     await update_user(user.id, last_login=datetime.now(timezone.utc).isoformat())
+    return await _sign_in(user, request, response, remember=body.remember)
+
+
+async def _sign_in(user, request: Request, response: Response, remember: bool = False) -> TokenResponse:
+    token = create_access_token(user.id, user.username, user.role, remember=remember)
 
     # Set httpOnly cookie for browser clients (SvelteKit SSR)
     response.set_cookie(
@@ -72,7 +96,7 @@ async def login(body: LoginRequest, request: Request, response: Response):
         value=token,
         httponly=True,
         samesite="lax",
-        max_age=8 * 3600,
+        max_age=REMEMBER_TOKEN_EXPIRE_MINUTES * 60 if remember else 8 * 3600,
     )
 
     ip = request.headers.get("X-Forwarded-For", "")
@@ -81,7 +105,32 @@ async def login(body: LoginRequest, request: Request, response: Response):
     from cellquant.auth.database import log_activity
     await log_activity(user.id, user.username, "login", ip_address=ip)
 
+    set_current_login(user.username)
     return TokenResponse(access_token=token, username=user.username, role=user.role)
+
+
+@router.get("/setup-status")
+async def setup_status():
+    return {"needs_setup": await count_users() == 0}
+
+
+@router.post("/setup", response_model=TokenResponse)
+async def setup(body: SetupRequest, request: Request, response: Response):
+    """Create the first admin. Closed for good once any user exists."""
+    user = await create_first_admin(body.username, body.email, hash_password(body.password))
+    if user is None:
+        raise HTTPException(status_code=409, detail="Setup is already complete")
+    await update_user(user.id, last_login=datetime.now(timezone.utc).isoformat())
+    return await _sign_in(user, request, response)
+
+
+@router.post("/import-db")
+async def import_db(body: ImportDbRequest):
+    """Import accounts, projects and activity from the old deployment's database."""
+    try:
+        return await import_users_db(body.path)
+    except FirstRunError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message)
 
 
 @router.post("/logout")
@@ -91,6 +140,7 @@ async def logout(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     response.delete_cookie("cellquant_token")
+    set_current_login(None)
     await act.log(current_user, "logout", request=request)
     return {"detail": "Logged out"}
 

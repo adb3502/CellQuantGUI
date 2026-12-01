@@ -17,6 +17,7 @@ from cellquant import paths
 _SECRET_RE = re.compile(r"[0-9a-f]{64}")
 _ALGORITHM = "HS256"
 _ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("JWT_EXPIRE_MINUTES", "480"))  # 8 hours
+REMEMBER_TOKEN_EXPIRE_MINUTES = 30 * 24 * 60  # "remember me": 30 days
 
 
 # ── Secret ─────────────────────────────────────────────────────────
@@ -80,8 +81,9 @@ def verify_password(plain: str, hashed: str) -> bool:
 # ── JWT ────────────────────────────────────────────────────────────
 
 
-def create_access_token(user_id: int, username: str, role: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=_ACCESS_TOKEN_EXPIRE_MINUTES)
+def create_access_token(user_id: int, username: str, role: str, remember: bool = False) -> str:
+    minutes = REMEMBER_TOKEN_EXPIRE_MINUTES if remember else _ACCESS_TOKEN_EXPIRE_MINUTES
+    expire = datetime.now(timezone.utc) + timedelta(minutes=minutes)
     payload = {
         "sub": str(user_id),
         "username": username,

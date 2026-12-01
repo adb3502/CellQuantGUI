@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -31,11 +34,30 @@ async def connect():
     async with aiosqlite.connect(path, timeout=10) as db:
         await db.execute("PRAGMA busy_timeout=10000")
         if path not in _WAL_ENABLED:
-            cursor = await db.execute("PRAGMA journal_mode=WAL")
-            (mode,) = await cursor.fetchone()
-            if str(mode).lower() == "wal":
+            if await _enable_wal(db):
                 _WAL_ENABLED.add(path)
         yield db
+
+
+async def _enable_wal(db: aiosqlite.Connection) -> bool:
+    """Switch the file to WAL, retrying while other processes hold it.
+
+    Changing the journal mode of a brand-new file needs an exclusive lock, and
+    SQLite reports "database is locked" immediately (the busy timeout is not
+    honoured) when another connection is mid-switch or mid-create. Engines
+    starting at the same moment hit exactly that, so wait and retry.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            cursor = await db.execute("PRAGMA journal_mode=WAL")
+            (mode,) = await cursor.fetchone()
+            return str(mode).lower() == "wal"
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if ("locked" not in message and "busy" not in message) or time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(0.05)
 
 
 async def init_db() -> None:
@@ -297,3 +319,140 @@ def _row_to_activity(row: aiosqlite.Row) -> ActivityLog:
         ip_address=row["ip_address"],
         timestamp=datetime.fromisoformat(row["timestamp"]),
     )
+
+
+# ── First-run setup and import ─────────────────────────────────────
+
+
+class FirstRunError(Exception):
+    """A first-run operation was refused; ``status`` is the HTTP status to use."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+async def count_users() -> int:
+    async with connect() as db:
+        cursor = await db.execute("SELECT COUNT(*) FROM users")
+        (count,) = await cursor.fetchone()
+        return count
+
+
+async def create_first_admin(username: str, email: str, hashed_password: str) -> Optional[User]:
+    """Create the first admin, or return None if any user already exists.
+
+    "Only when there are no users" is enforced by the database itself (one
+    conditional INSERT), so two engines calling this together cannot both win.
+    """
+    async with connect() as db:
+        cursor = await db.execute(
+            "INSERT INTO users (username, email, hashed_password, role, created_at, is_active) "
+            "SELECT ?, ?, ?, 'admin', ?, 1 WHERE NOT EXISTS (SELECT 1 FROM users)",
+            (username, email, hashed_password, _now()),
+        )
+        await db.commit()
+        if cursor.rowcount != 1:
+            return None
+        user_id = cursor.lastrowid
+    return await get_user_by_id(user_id)
+
+
+def _read_import_source(source: str) -> dict[str, list[dict]]:
+    """Read users/projects/activity_log from an old database, read-only.
+
+    Columns missing from an older schema are left out so the live table's
+    defaults apply; a missing ``users`` table or no users is an error.
+    """
+    from pathlib import Path
+
+    src = Path(source)
+    if not src.is_file():
+        raise FirstRunError(400, f"No database file at {source}")
+    try:
+        con = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise FirstRunError(400, f"Cannot open {source} as a SQLite database: {exc}")
+    con.row_factory = sqlite3.Row
+    try:
+        try:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except sqlite3.DatabaseError:
+            raise FirstRunError(400, f"{source} is not a SQLite database")
+        if "users" not in tables:
+            raise FirstRunError(400, "The database has no users table")
+        data: dict[str, list[dict]] = {}
+        for table in ("users", "projects", "activity_log"):
+            data[table] = (
+                [dict(r) for r in con.execute(f'SELECT * FROM "{table}"')] if table in tables else []
+            )
+    except sqlite3.DatabaseError as exc:
+        raise FirstRunError(400, f"Cannot read {source}: {exc}")
+    finally:
+        con.close()
+    if not data["users"]:
+        raise FirstRunError(400, "The database contains no users")
+    return data
+
+
+# Columns copied per table; the live schema's DEFAULTs fill any the source lacks.
+_IMPORT_COLUMNS = {
+    "users": ("id", "username", "email", "hashed_password", "role", "created_at", "last_login", "is_active"),
+    "projects": ("id", "user_id", "name", "description", "folder_path", "settings_json", "created_at", "updated_at"),
+    "activity_log": ("id", "user_id", "username", "action", "resource", "detail_json", "ip_address", "timestamp"),
+}
+
+
+async def import_users_db(source: str) -> dict[str, int]:
+    """Copy users, projects and activity from an old database into the live one.
+
+    Allowed only while the live database has no users. Ids and password hashes
+    are kept, so existing passwords work and ``projects.user_id`` /
+    ``activity_log.user_id`` still point at the right people. Everything happens
+    in one transaction holding the write lock, so a concurrent import or setup
+    either sees all of it or none of it. The source is opened read-only and
+    the live file is never replaced.
+    """
+    if await count_users() > 0:
+        raise FirstRunError(409, "Accounts already exist; import is only allowed on a fresh install")
+    data = _read_import_source(source)
+    now = _now()
+    for row in data["users"]:
+        if not row.get("username") or not row.get("hashed_password"):
+            raise FirstRunError(400, "A user row has no username or password hash")
+        row["email"] = row.get("email") or f"{row['username']}@localhost"
+        row["created_at"] = row.get("created_at") or now
+    for row in data["projects"]:
+        row["created_at"] = row.get("created_at") or now
+        row["updated_at"] = row.get("updated_at") or row["created_at"]
+    for row in data["activity_log"]:
+        row["timestamp"] = row.get("timestamp") or now
+
+    async with connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = await db.execute("SELECT COUNT(*) FROM users")
+            (existing,) = await cursor.fetchone()
+            if existing:
+                raise FirstRunError(409, "Accounts already exist; import is only allowed on a fresh install")
+            for table, columns in _IMPORT_COLUMNS.items():
+                for row in data[table]:
+                    present = [c for c in columns if c in row and row[c] is not None]
+                    await db.execute(
+                        f"INSERT INTO {table} ({', '.join(present)}) "
+                        f"VALUES ({', '.join('?' * len(present))})",
+                        [row[c] for c in present],
+                    )
+            await db.commit()
+        except sqlite3.IntegrityError as exc:
+            await db.rollback()
+            raise FirstRunError(400, f"The database could not be imported: {exc}")
+        except BaseException:
+            await db.rollback()
+            raise
+    return {
+        "users": len(data["users"]),
+        "projects": len(data["projects"]),
+        "activity": len(data["activity_log"]),
+    }

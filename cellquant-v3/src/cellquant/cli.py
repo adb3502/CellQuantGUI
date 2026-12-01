@@ -36,6 +36,12 @@ def main():
         "--max-age", type=int, default=24, help="Max session age in hours (default: 24)"
     )
 
+    # import-db command
+    import_parser = subparsers.add_parser(
+        "import-db", help="Import accounts from an old CellQuant database (fresh install only)"
+    )
+    import_parser.add_argument("path", help="Path to the old cellquant.db")
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -50,6 +56,8 @@ def main():
         _run_server(args)
     elif args.command == "cleanup":
         _run_cleanup(args)
+    elif args.command == "import-db":
+        sys.exit(_run_import_db(args))
 
 
 def _run_server(args):
@@ -96,6 +104,27 @@ def _run_cleanup(args):
     manager = SessionManager()
     count = manager.cleanup_sync(max_age_hours=args.max_age)
     print(f"Cleaned up {count} stale session(s).")
+
+
+def _run_import_db(args) -> int:
+    import asyncio
+
+    from cellquant.auth.database import FirstRunError, import_users_db, init_db
+
+    async def go():
+        await init_db()
+        return await import_users_db(args.path)
+
+    try:
+        counts = asyncio.run(go())
+    except FirstRunError as exc:
+        print(exc.message, file=sys.stderr)
+        return 1
+    print(
+        f"Imported {counts['users']} user(s), {counts['projects']} project(s), "
+        f"{counts['activity']} activity entr{'y' if counts['activity'] == 1 else 'ies'}."
+    )
+    return 0
 
 
 if __name__ == "__main__":
