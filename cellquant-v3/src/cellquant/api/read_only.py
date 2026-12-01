@@ -36,8 +36,8 @@ def _is_exempt(parts: list[str]) -> bool:
     if parts[0] == "experiments":
         if parts[1:] == ["scan"]:
             return True  # opening a project is how one becomes read-only
-        if len(parts) == 3 and parts[2] == "open-folder":
-            return True  # opens Explorer; writes nothing
+        if len(parts) == 3 and parts[2] in ("open-folder", "close"):
+            return True  # opens Explorer / lets go of the project; writes nothing
     return False
 
 
@@ -51,6 +51,13 @@ def _read_only_session(candidates):
             if session is not None and session.read_only:
                 return session
     return None
+
+
+def _names_a_session(candidates) -> bool:
+    from cellquant.api.dependencies import get_session_manager
+
+    manager = get_session_manager()
+    return any(manager.find_session(sid) is not None for sid in candidates if sid)
 
 
 def _may_be_json(scope) -> bool:
@@ -81,9 +88,13 @@ class ReadOnlyGuard:
             return
 
         query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-        session = _read_only_session(parts[1:] + query.get("session_id", []))
+        candidates = parts[1:] + query.get("session_id", [])
+        session = _read_only_session(candidates)
 
-        if session is None and _may_be_json(scope):
+        # The body is read only when the path and query name no session at
+        # all (the /run endpoints): a request on a known writable session
+        # passes straight through.
+        if session is None and not _names_a_session(candidates) and _may_be_json(scope):
             body, receive = await _buffer_body(receive)
             try:
                 payload = json.loads(body) if body else None

@@ -116,8 +116,7 @@ def prerender_all(session, max_size: int = 800, quality: int = 95) -> None:
     for cond_name, cond_data in session.conditions.items():
         image_sets = cond_data.get("image_sets", {})
         for base_name, channels in image_sets.items():
-            cache_dir = session.directory / "renders" / cond_name / base_name
-            cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_dir = session.get_render_dir(cond_name, base_name)
             for suffix, file_path in channels.items():
                 cache_path = cache_dir / f"{suffix}_{max_size}_gray.jpg"
                 if not cache_path.exists():

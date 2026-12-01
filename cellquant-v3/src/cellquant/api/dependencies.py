@@ -13,8 +13,10 @@ _task_queue: TaskQueue | None = None
 
 def init_dependencies():
     global _session_manager, _task_queue
-    _session_manager = SessionManager()
     _task_queue = TaskQueue(max_workers=2)
+    _session_manager = SessionManager(is_busy=_task_queue.session_busy)
+    # A session closed while busy finishes closing when its last task ends.
+    _task_queue.on_session_idle = _session_manager.session_idle
 
 
 def get_session_manager() -> SessionManager:

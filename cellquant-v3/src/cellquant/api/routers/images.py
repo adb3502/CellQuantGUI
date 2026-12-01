@@ -52,8 +52,7 @@ async def _render_preview_impl(
     session = get_session(session_id)
     src = _resolve_image_path(session, condition, base_name, channel)
 
-    cache_dir = session.directory / "renders" / condition / base_name
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = session.get_render_dir(condition, base_name)
 
     # Include color in cache key so different LUTs get separate files
     color_tag = color.lstrip('#') if color else "gray"
@@ -137,8 +136,7 @@ async def get_png(session_id: str, condition: str, base_name: str, channel: str)
     session = get_session(session_id)
     src = _resolve_image_path(session, condition, base_name, channel)
 
-    cache_dir = session.directory / "renders" / condition / base_name
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = session.get_render_dir(condition, base_name)
     cache_path = cache_dir / f"{channel}_full.png"
 
     if not cache_path.exists():

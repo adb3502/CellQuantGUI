@@ -60,3 +60,20 @@ def logs_dir() -> Path:
     path = data_dir() / "logs"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def cache_dir() -> Path:
+    """This Windows account's own cache, for files derived from a project.
+
+    Not shared between accounts: a read-only window keeps its previews here
+    instead of writing into the project's output folder. ``CELLQUANT_CACHE_DIR``
+    wins; otherwise ``%LOCALAPPDATA%/CellQuant/cache`` on Windows and
+    ``~/.cache/cellquant`` elsewhere. Not created here.
+    """
+    override = os.environ.get("CELLQUANT_CACHE_DIR")
+    if override:
+        return Path(override)
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / "CellQuant" / "cache"
+    return Path.home() / ".cache" / "cellquant"

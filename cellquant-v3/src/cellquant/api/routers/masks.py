@@ -165,8 +165,7 @@ async def render_mask_overlay(
 
     # Sanitize bg for cache key
     bg_key = bg if bg else "default"
-    cache_dir = session.directory / "renders" / condition / base_name
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = session.get_render_dir(condition, base_name)
     # Outlines are saved as PNG (lossless) — JPEG destroys 1-px red lines via DCT compression
     cache_ext = "png" if style == "outline" else "jpg"
     cache_prefix = "nuclear_mask" if nuclear else "mask"
@@ -510,7 +509,7 @@ def _invalidate_mask_tiles(session, condition: str, base_name: str):
 def _invalidate_render_cache(session, condition: str, base_name: str):
     """Delete cached mask renders after an edit."""
     import shutil
-    render_dir = session.directory / "renders" / condition / base_name
+    render_dir = session.cache_root / "renders" / condition / base_name
     if render_dir.exists():
         shutil.rmtree(render_dir, ignore_errors=True)
 

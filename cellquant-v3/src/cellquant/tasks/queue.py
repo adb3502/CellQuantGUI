@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import sys
+import threading
 import uuid
 import time
 import traceback
@@ -156,6 +157,32 @@ class TaskQueue:
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
         self._tasks: Dict[str, TaskInfo] = {}
         self._ws_callbacks: Dict[str, List[Callable]] = {}  # session_id -> callbacks
+        # Submitted tasks whose worker has not finished, per session. Counted
+        # by the worker itself, not by status: a cancelled task keeps running
+        # until its own loop notices, and may still be writing.
+        self._in_flight: Dict[str, int] = {}
+        self._in_flight_guard = threading.Lock()
+        # Called with a session id once its last in-flight task has finished.
+        self.on_session_idle: Optional[Callable[[str], None]] = None
+
+    def session_busy(self, session_id: str) -> bool:
+        """Whether a task for this session is queued or still running."""
+        with self._in_flight_guard:
+            return self._in_flight.get(session_id, 0) > 0
+
+    def _task_done(self, session_id: str) -> None:
+        with self._in_flight_guard:
+            left = self._in_flight.get(session_id, 0) - 1
+            if left > 0:
+                self._in_flight[session_id] = left
+            else:
+                self._in_flight.pop(session_id, None)
+        if left <= 0 and self.on_session_idle is not None:
+            try:
+                self.on_session_idle(session_id)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Session idle callback failed for %s", session_id)
 
     def submit(
         self,
@@ -180,6 +207,12 @@ class TaskQueue:
                 return fn(task, *args, **kwargs)
 
         def wrapper():
+            try:
+                body()
+            finally:
+                self._task_done(session_id)
+
+        def body():
             if task.status == "cancelled":  # cancelled before a worker was free
                 self._notify(session_id, task)
                 return
@@ -207,7 +240,13 @@ class TaskQueue:
                 task.completed_at = time.time()
                 self._notify(session_id, task)
 
-        self._executor.submit(wrapper)
+        with self._in_flight_guard:
+            self._in_flight[session_id] = self._in_flight.get(session_id, 0) + 1
+        try:
+            self._executor.submit(wrapper)
+        except BaseException:
+            self._task_done(session_id)
+            raise
         return task_id
 
     def _run_on_gpu(self, task: TaskInfo, run: Callable):

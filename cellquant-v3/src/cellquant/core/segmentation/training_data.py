@@ -16,7 +16,8 @@ class TrainingDataCollector:
 
     def __init__(self, session_dir: Path):
         self._dir = session_dir / "training_data"
-        self._dir.mkdir(parents=True, exist_ok=True)
+        # Created on first write: listing pairs must not write anything, so a
+        # read-only window can list them without touching the project.
         self._manifest_path = self._dir / "manifest.json"
         self._manifest = self._load_manifest()
 
@@ -27,6 +28,7 @@ class TrainingDataCollector:
         return {"pairs": [], "created_at": time.time()}
 
     def _save_manifest(self):
+        self._dir.mkdir(parents=True, exist_ok=True)
         with open(self._manifest_path, "w") as f:
             json.dump(self._manifest, f, indent=2)
 

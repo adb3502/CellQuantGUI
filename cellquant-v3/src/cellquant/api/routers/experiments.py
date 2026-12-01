@@ -326,6 +326,10 @@ async def scan_experiment(req: ScanRequest):
             objective=_agg.objective,
         )
 
+    # This engine's window now shows this project: let go of the others so
+    # their folders are free for other people (busy ones close when done).
+    manager.close_others(session.id)
+
     return ScanResponse(
         session_id=session.id,
         conditions=conditions,
@@ -368,21 +372,20 @@ async def get_experiment(session_id: str):
 async def set_output_path(session_id: str, req: SetOutputRequest):
     """Change the session output directory, moving existing data.
 
-    The new folder's project lock is claimed first. If another engine holds
-    it (or it cannot be written) the session becomes read-only on it and the
-    existing data stays where it was.
+    All or nothing: if the new folder is in use by another engine or cannot
+    be written (423), or the session has tasks running (409), the session is
+    left exactly as it was, still holding its current folder.
     """
     import shutil
 
-    from cellquant.sessions.manager import LOCK_FILES
+    from cellquant.sessions.manager import LOCK_FILES, ProjectUnavailable, SessionBusy
 
     session = get_session(session_id)
     old_dir = session.directory
     new_dir = _resolve_container_path(req.output_path)
 
     if old_dir == new_dir:
-        return {"status": "ok", "output_path": str(new_dir),
-                "read_only": session.read_only, "locked_by": session.locked_by}
+        return {"status": "ok", "output_path": str(new_dir)}
 
     def carry(old_dir: Path, new_dir: Path) -> None:
         if not old_dir.exists():
@@ -398,19 +401,46 @@ async def set_output_path(session_id: str, req: SetOutputRequest):
                     dest.unlink()
             shutil.move(str(item), str(dest))
 
-    writable = get_session_manager().move_session(
-        session, new_dir, login=get_current_login(), carry=carry,
-    )
-    if writable:
-        # Clean up the old directory if nothing is left (its lock files go
-        # when the lock is released, unless another session here still uses it).
-        try:
-            old_dir.rmdir()
-        except OSError:
-            pass
-        session.save_state()
-    return {"status": "ok", "output_path": str(new_dir),
-            "read_only": session.read_only, "locked_by": session.locked_by}
+    try:
+        get_session_manager().move_session(
+            session, new_dir, login=get_current_login(), carry=carry,
+        )
+    except SessionBusy:
+        raise HTTPException(409, SET_OUTPUT_BUSY)
+    except ProjectUnavailable as exc:
+        raise HTTPException(423, output_unavailable_detail(exc.locked_by))
+
+    # Clean up the old directory if nothing is left (its lock files went
+    # when the lock was released, unless another session here still uses it).
+    try:
+        old_dir.rmdir()
+    except OSError:
+        pass
+    session.save_state()
+    return {"status": "ok", "output_path": str(new_dir)}
+
+
+SET_OUTPUT_BUSY = "Wait for running tasks to finish before changing the output folder"
+CLOSE_BUSY = "Wait for running tasks to finish before closing this project"
+
+
+def output_unavailable_detail(locked_by: str | None) -> str:
+    if locked_by:
+        return f"That output folder is in use by {locked_by}"
+    return "That output folder is not writable"
+
+
+@router.post("/{session_id}/close")
+async def close_session(session_id: str):
+    """Close this project in this engine: free its folder for other people.
+
+    Deletes nothing. Allowed for read-only sessions; refused (409) while the
+    session still has tasks queued or running. The session id is gone after.
+    """
+    get_session(session_id)  # 404 if unknown
+    if not get_session_manager().close_session(session_id):
+        raise HTTPException(409, CLOSE_BUSY)
+    return {"status": "ok"}
 
 
 @router.post("/{session_id}/open-folder")

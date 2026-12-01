@@ -2,11 +2,16 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, Optional
+import hashlib
+import os
 import numpy as np
 import pandas as pd
 import json
 import time
+
+if TYPE_CHECKING:
+    from cellquant.sessions.project_lock import ProjectLock
 
 
 @dataclass
@@ -24,7 +29,7 @@ class Session:
     locked_by: Optional[str] = None
     # The ProjectLock this session shares while it may write (owned by the
     # SessionManager, which releases it when the last session lets go).
-    _project_lock: Optional[any] = field(default=None, repr=False)
+    _project_lock: Optional["ProjectLock"] = field(default=None, repr=False)
 
     # Experiment state
     experiment_path: Optional[Path] = None
@@ -81,49 +86,64 @@ class Session:
             self._training_collector = TrainingDataCollector(self.directory)
         return self._training_collector
 
+    @property
+    def cache_root(self) -> Path:
+        """Where derived files (renders, tiles, thumbnails) go.
+
+        The output folder while this session may write it; otherwise this
+        Windows account's own cache, one folder per output folder, so a
+        read-only window never writes into someone else's project.
+        """
+        if not self.read_only:
+            return self.directory
+        from cellquant import paths
+        key = os.path.normcase(os.path.abspath(str(self.directory)))
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        return paths.cache_dir() / digest
+
+    def _output_subdir(self, *parts: str) -> Path:
+        """A folder inside the output folder, created only if we may write."""
+        p = self.directory.joinpath(*parts)
+        if not self.read_only:
+            p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def get_render_dir(self, condition: str, base_name: str) -> Path:
+        p = self.cache_root / "renders" / condition / base_name
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     def get_tile_dir(self, condition: str, base_name: str, channel: str) -> Path:
-        p = self.directory / "tiles" / condition / base_name / channel
+        p = self.cache_root / "tiles" / condition / base_name / channel
         p.mkdir(parents=True, exist_ok=True)
         return p
 
     def get_mask_path(self, condition: str, base_name: str) -> Path:
-        p = self.directory / "masks" / condition
-        p.mkdir(parents=True, exist_ok=True)
-        return p / f"{base_name}_masks.npy"
+        return self._output_subdir("masks", condition) / f"{base_name}_masks.npy"
 
     def get_video_mask_path(self, condition: str, base_name: str) -> Path:
         """ROIs from a video run. Distinct from get_mask_path so the two
         analyses can coexist for the same image set."""
-        p = self.directory / "masks" / condition
-        p.mkdir(parents=True, exist_ok=True)
-        return p / f"{base_name}_video_masks.npy"
+        return self._output_subdir("masks", condition) / f"{base_name}_video_masks.npy"
 
     def get_video_projection_path(self, condition: str, base_name: str) -> Path:
         """The projection the ROIs were segmented from - needed to render an
         overlay the user can check."""
-        p = self.directory / "projections" / condition
-        p.mkdir(parents=True, exist_ok=True)
-        return p / f"{base_name}_projection.npy"
+        return self._output_subdir("projections", condition) / f"{base_name}_projection.npy"
 
     def get_nuclear_mask_path(self, condition: str, base_name: str) -> Path:
-        p = self.directory / "masks" / condition
-        p.mkdir(parents=True, exist_ok=True)
-        return p / f"{base_name}_nuclear_masks.npy"
+        return self._output_subdir("masks", condition) / f"{base_name}_nuclear_masks.npy"
 
     def get_thumbnail_path(self, condition: str, base_name: str, channel: str) -> Path:
-        p = self.directory / "thumbnails" / condition
+        p = self.cache_root / "thumbnails" / condition
         p.mkdir(parents=True, exist_ok=True)
         return p / f"{base_name}_{channel}.jpg"
 
     def get_results_path(self) -> Path:
-        p = self.directory / "results"
-        p.mkdir(parents=True, exist_ok=True)
-        return p / "ctcf_results.parquet"
+        return self._output_subdir("results") / "ctcf_results.parquet"
 
     def get_export_dir(self) -> Path:
-        p = self.directory / "exports"
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+        return self._output_subdir("exports")
 
     def save_state(self):
         """Persist session metadata to JSON for recovery."""
