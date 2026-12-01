@@ -338,7 +338,7 @@ def test_rescan_same_folder_same_engine_stays_writable(client, tmp_project):
     assert not child_can_lock(out)
 
     assert client.post(f"{API}/experiments/{second}/close").status_code == 200
-    assert child_can_lock(out)
+    assert wait_until(lambda: child_can_lock(out), timeout=20)
     assert (out / "session.json").exists()
 
 
@@ -477,7 +477,7 @@ def test_scanning_another_project_frees_the_first(client, tmp_path):
     sid_a = scan(client, a)["session_id"]
     assert not child_can_lock(output_of(a))
     sid_b = scan(client, b)["session_id"]
-    assert child_can_lock(output_of(a))
+    assert wait_until(lambda: child_can_lock(output_of(a)), timeout=20)
     assert not child_can_lock(output_of(b))
     assert client.get(f"{API}/experiments/{sid_a}").status_code == 404
     assert client.get(f"{API}/experiments/{sid_b}").status_code == 200
@@ -629,3 +629,150 @@ def test_uncreatable_output_folder_opens_read_only(client, tmp_project, tmp_path
     blocker.write_text("not a folder", encoding="utf-8")
     r = scan(client, tmp_project, output=blocker / "output")
     assert r["read_only"] is True and r["locked_by"] is None
+
+
+# ── The guard checks every place a session id can be ──────────────────────
+
+
+@pytest.fixture
+def two_sessions(client, tmp_project, tmp_path, holder):
+    """A read-only session (held by alice) and a writable one, in one engine."""
+    out = output_of(tmp_project)
+    save_masks(out)
+    holder(out, "alice")
+    read_only = scan(client, tmp_project)["session_id"]
+    assert session_of(read_only).read_only
+    mine = tmp_path / "my plate_output"
+    save_masks(mine)
+    writable = get_session_manager().create_session(output_dir=mine, login=ME)
+    assert not writable.read_only
+    return read_only, writable.id, mine
+
+
+def test_body_naming_read_only_session_is_refused_whatever_the_path(client, two_sessions):
+    ro, rw, _ = two_sessions
+    expected = {"detail": "Project is open read-only — in use by alice"}
+    # Path names the writable session, body the read-only one.
+    r = client.post(f"{API}/experiments/{rw}/configure", json={"session_id": ro})
+    assert r.status_code == 423 and r.json() == expected
+    # Query names the writable session, body the read-only one.
+    r = client.post(f"{API}/segmentation/run?session_id={rw}", json={"session_id": ro})
+    assert r.status_code == 423 and r.json() == expected
+    # Same without a content type (FastAPI still parses it as JSON).
+    r = client.post(f"{API}/experiments/{rw}/configure",
+                    content=json.dumps({"session_id": ro}))
+    assert r.status_code == 423
+    # Path names the read-only session, body the writable one.
+    r = client.post(f"{API}/experiments/{ro}/configure", json={"session_id": rw})
+    assert r.status_code == 423 and r.json() == expected
+    # Nothing names the read-only one: passes, body intact.
+    r = client.post(f"{API}/experiments/{rw}/configure",
+                    json={"session_id": rw, "nuclear_suffix": "C9"})
+    assert r.status_code == 200
+    assert session_of(rw).channel_config["nuclear_suffix"] == "C9"
+
+
+def test_large_upload_to_writable_session_passes_untouched(client, two_sessions):
+    from cellquant.api import read_only
+
+    _, rw, mine = two_sessions
+    base = BASES[0]
+    assert client.get(f"{API}/masks/{rw}/{COND}/{base}/stats").status_code == 200
+    side = 2400  # int32: ~23 MB, larger than the guard's JSON cap
+    big = np.zeros((side, side), np.int32)
+    big[10:20, 10:20] = 1
+    big[100:120, 100:120] = 2
+    import io
+    buf = io.BytesIO()
+    tifffile.imwrite(buf, big)
+    payload = buf.getvalue()
+    assert len(payload) > read_only.MAX_JSON_BODY
+    for headers in ({"content-type": "image/tiff"}, {}):  # with and without a type
+        r = client.put(f"{API}/masks/{rw}/{COND}/{base}/tiff", content=payload,
+                       headers=headers)
+        assert r.status_code == 200, r.text
+        assert r.json()["n_cells"] == 2
+        saved = np.load(mine / "masks" / COND / f"{base}_masks.npy")
+        assert np.array_equal(saved, big)
+
+
+def test_oversized_json_body_is_refused(client, two_sessions):
+    from cellquant.api import read_only
+
+    _, rw, _ = two_sessions
+    filler = "x" * (read_only.MAX_JSON_BODY + 10)
+    r = client.post(f"{API}/experiments/{rw}/configure",
+                    content=json.dumps({"session_id": rw, "pad": filler}),
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413
+
+
+# ── Closing waits for background previews and refuses new tasks ───────────
+
+
+def test_folder_released_only_after_previews_stop(client, tmp_path, monkeypatch):
+    from cellquant.tiles import thumbnail
+
+    gate = threading.Event()
+    rendering = threading.Event()
+    real = thumbnail._render_one
+
+    def slow_render(*args):
+        rendering.set()
+        gate.wait(30)
+        real(*args)
+
+    monkeypatch.setattr(thumbnail, "_render_one", slow_render)
+    a = make_project(tmp_path / "Saini Lab" / "plate A")
+    b = make_project(tmp_path / "Saini Lab" / "plate B")
+    try:
+        sid_a = scan(client, a)["session_id"]
+        assert rendering.wait(10)
+        assert get_task_queue().session_active(sid_a)
+        monkeypatch.setattr(thumbnail, "_render_one", real)
+        scan(client, b)
+        # A is closed (404) but a preview is still being written into it.
+        assert client.get(f"{API}/experiments/{sid_a}").status_code == 404
+        assert not child_can_lock(output_of(a))
+    finally:
+        gate.set()
+    assert wait_until(lambda: child_can_lock(output_of(a)), timeout=20)
+    assert wait_until(lambda: not get_task_queue().session_active(sid_a))
+
+
+def test_closed_or_closing_session_takes_no_tasks(client, tmp_path, busy):
+    from cellquant.tasks.queue import SessionClosed
+
+    a = make_project(tmp_path / "Saini Lab" / "plate A")
+    b = make_project(tmp_path / "Saini Lab" / "plate B")
+    sid_a = scan(client, a)["session_id"]
+    gate = busy(sid_a)
+    scan(client, b)  # A is now closing, kept open only by its running task
+    queue = get_task_queue()
+    with pytest.raises(SessionClosed):
+        queue.submit(sid_a, "late", lambda task: None)
+    # Routes no longer serve it, so they cannot submit to it either.
+    r = client.post(f"{API}/segmentation/run", json={"session_id": sid_a, "use_gpu": False})
+    assert r.status_code == 404
+    gate.set()
+    assert wait_until(lambda: session_of(sid_a) is None)
+    with pytest.raises(SessionClosed):
+        queue.submit(sid_a, "later", lambda task: None)
+    assert wait_until(lambda: child_can_lock(output_of(a)), timeout=20)
+
+
+def test_submit_and_close_cannot_interleave(client, tmp_project):
+    """Admission and the busy check share one lock: whichever comes first wins."""
+    sid = scan(client, tmp_project)["session_id"]
+    manager, queue = get_session_manager(), get_task_queue()
+    assert manager._sessions_guard is queue._in_flight_guard
+    gate = threading.Event()
+    with manager._sessions_guard:
+        queue.submit(sid, "first", lambda task: gate.wait(30))
+        assert manager.close_session(sid) is False  # sees the task: stays open
+    gate.set()
+    assert wait_until(lambda: not queue.session_busy(sid))
+    assert manager.close_session(sid) is True
+    from cellquant.tasks.queue import SessionClosed
+    with pytest.raises(SessionClosed):
+        queue.submit(sid, "after close", lambda task: None)

@@ -103,7 +103,13 @@ def _render_one(src_path: str, dst_path: str, max_size: int, quality: int):
         print(f"Pre-render failed {src_path}: {e}")
 
 
-def prerender_all(session, max_size: int = 800, quality: int = 95) -> None:
+def prerender_all(
+    session,
+    max_size: int = 800,
+    quality: int = 95,
+    cancelled: "threading.Event | None" = None,
+    on_done=None,
+) -> None:
     """
     Kick off background pre-rendering of all images in a session.
 
@@ -123,12 +129,40 @@ def prerender_all(session, max_size: int = 800, quality: int = 95) -> None:
                     tasks.append((str(file_path), str(cache_path)))
 
     if not tasks:
+        if on_done is not None:
+            on_done()
         return
 
     print(f"Pre-rendering {len(tasks)} images in background (4 workers)...")
 
+    # ``on_done`` runs once every job has finished or been skipped, so the
+    # caller knows nothing is writing into the folder any more. Jobs not yet
+    # started are skipped once ``cancelled`` is set.
+    remaining = [len(tasks)]
+    remaining_guard = threading.Lock()
+
+    def _finished(n: int = 1):
+        with remaining_guard:
+            remaining[0] -= n
+            last = remaining[0] == 0
+        if last and on_done is not None:
+            on_done()
+
+    def _job(src, dst):
+        try:
+            if cancelled is None or not cancelled.is_set():
+                _render_one(src, dst, max_size, quality)
+        finally:
+            _finished()
+
     def _run():
-        for src, dst in tasks:
-            _prerender_executor.submit(_render_one, src, dst, max_size, quality)
+        submitted = 0
+        try:
+            for src, dst in tasks:
+                _prerender_executor.submit(_job, src, dst)
+                submitted += 1
+        finally:
+            if submitted < len(tasks):
+                _finished(len(tasks) - submitted)
 
     threading.Thread(target=_run, daemon=True).start()

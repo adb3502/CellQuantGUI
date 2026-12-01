@@ -1,5 +1,7 @@
 """FastAPI dependency injection."""
 
+import threading
+
 from fastapi import Request, HTTPException
 
 from cellquant.sessions.manager import SessionManager
@@ -13,10 +15,20 @@ _task_queue: TaskQueue | None = None
 
 def init_dependencies():
     global _session_manager, _task_queue
-    _task_queue = TaskQueue(max_workers=2)
-    _session_manager = SessionManager(is_busy=_task_queue.session_busy)
-    # A session closed while busy finishes closing when its last task ends.
+    # One lock for both, so a task is either admitted before its session
+    # closes (and keeps it open) or refused.
+    lock = threading.RLock()
+    _task_queue = TaskQueue(max_workers=2, lock=lock)
+    _session_manager = SessionManager(
+        is_busy=_task_queue.session_busy,
+        is_active=_task_queue.session_active,
+        cancel_background=_task_queue.cancel_background,
+        lock=lock,
+    )
+    # A session closed while busy finishes closing when its last work ends,
+    # and a session being closed takes no new tasks.
     _task_queue.on_session_idle = _session_manager.session_idle
+    _task_queue.admit = _session_manager.admits
 
 
 def get_session_manager() -> SessionManager:

@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 
-from cellquant.api.dependencies import get_session_manager, get_session
+from cellquant.api.dependencies import get_session_manager, get_session, get_task_queue
 from cellquant.auth.current import get_current_login
 from cellquant.auth.middleware import CurrentUser, get_current_user
 from cellquant.api.schemas.experiments import (
@@ -275,9 +275,12 @@ async def scan_experiment(req: ScanRequest):
         # or race it writing the preview cache.
         session.save_state()
 
-        # Pre-render all images in background for instant browsing
+        # Pre-render all images in background for instant browsing. Counted
+        # as the session's work, so its folder is not let go while previews
+        # are still being written into it.
         from cellquant.tiles.thumbnail import prerender_all
-        prerender_all(session)
+        cancelled, done = get_task_queue().start_background(session.id)
+        prerender_all(session, cancelled=cancelled, on_done=done)
 
     # Build detection summary from first condition with data
     det_response = None
@@ -386,6 +389,15 @@ async def set_output_path(session_id: str, req: SetOutputRequest):
 
     if old_dir == new_dir:
         return {"status": "ok", "output_path": str(new_dir)}
+
+    queue = get_task_queue()
+    if queue.session_busy(session_id):
+        raise HTTPException(409, SET_OUTPUT_BUSY)
+    if queue.session_active(session_id):
+        # Only previews are still being written: stop them before moving.
+        queue.cancel_background(session_id)
+        if not await asyncio.to_thread(queue.wait_idle, session_id, 30.0):
+            raise HTTPException(409, SET_OUTPUT_BUSY)
 
     def carry(old_dir: Path, new_dir: Path) -> None:
         if not old_dir.exists():

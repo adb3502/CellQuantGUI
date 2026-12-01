@@ -75,6 +75,16 @@ def create_app() -> FastAPI:
     app.include_router(ws.router, prefix=prefix)
     app.include_router(training.router, prefix=prefix)
 
+    from fastapi.responses import JSONResponse
+    from cellquant.tasks.queue import SessionClosed
+
+    @app.exception_handler(SessionClosed)
+    async def _session_closed(request, exc):
+        # The window moved on to another project while this request was in
+        # flight; the session takes no new tasks.
+        return JSONResponse(status_code=409, content={
+            "detail": "This project was closed in this window; open it again"})
+
     # Health check
     @app.get("/api/health")
     async def health():

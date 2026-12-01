@@ -16,6 +16,10 @@ from cellquant.auth.current import get_current_login
 from cellquant.core import gpu_lock
 
 
+class SessionClosed(Exception):
+    """The session was closed in this engine and takes no new tasks."""
+
+
 @dataclass
 class TaskInfo:
     id: str
@@ -153,31 +157,85 @@ class _TaskLogHandler(logging.Handler):
 class TaskQueue:
     """In-process background task queue using ThreadPoolExecutor."""
 
-    def __init__(self, max_workers: int = 2):
+    def __init__(self, max_workers: int = 2, lock: Optional[threading.RLock] = None):
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
         self._tasks: Dict[str, TaskInfo] = {}
         self._ws_callbacks: Dict[str, List[Callable]] = {}  # session_id -> callbacks
-        # Submitted tasks whose worker has not finished, per session. Counted
-        # by the worker itself, not by status: a cancelled task keeps running
-        # until its own loop notices, and may still be writing.
+        # Work not yet finished, per session: submitted tasks, and background
+        # jobs such as preview pre-rendering. Counted by the workers
+        # themselves, not by status: a cancelled task keeps running until its
+        # own loop notices, and may still be writing. ``lock`` may be shared
+        # with the SessionManager so that admitting a task and closing its
+        # session cannot interleave.
         self._in_flight: Dict[str, int] = {}
-        self._in_flight_guard = threading.Lock()
-        # Called with a session id once its last in-flight task has finished.
+        self._background: Dict[str, int] = {}
+        self._background_cancel: Dict[str, threading.Event] = {}
+        self._in_flight_guard = lock or threading.RLock()
+        # Called with a session id once all its work has finished.
         self.on_session_idle: Optional[Callable[[str], None]] = None
+        # Whether a session still accepts new tasks (the SessionManager's).
+        self.admit: Optional[Callable[[str], bool]] = None
 
     def session_busy(self, session_id: str) -> bool:
         """Whether a task for this session is queued or still running."""
         with self._in_flight_guard:
             return self._in_flight.get(session_id, 0) > 0
 
-    def _task_done(self, session_id: str) -> None:
+    def session_active(self, session_id: str) -> bool:
+        """Whether any task or background job for this session is unfinished."""
         with self._in_flight_guard:
-            left = self._in_flight.get(session_id, 0) - 1
+            return bool(self._in_flight.get(session_id) or self._background.get(session_id))
+
+    def wait_idle(self, session_id: str, timeout: float) -> bool:
+        """Block until the session has no unfinished work; False on timeout."""
+        deadline = time.monotonic() + timeout
+        while self.session_active(session_id):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def start_background(self, session_id: str):
+        """Count a background job for the session until it calls ``done()``.
+
+        Returns ``(cancelled, done)``: an Event set by ``cancel_background``,
+        which the job should check between steps, and the callback to call
+        exactly once when it has finished (later calls are ignored).
+        """
+        with self._in_flight_guard:
+            if not self._background.get(session_id):
+                self._background_cancel[session_id] = threading.Event()
+            self._background[session_id] = self._background.get(session_id, 0) + 1
+            cancelled = self._background_cancel[session_id]
+        finished = threading.Event()
+
+        def done():
+            if not finished.is_set():
+                finished.set()
+                self._work_done(session_id, self._background)
+
+        return cancelled, done
+
+    def cancel_background(self, session_id: str) -> None:
+        with self._in_flight_guard:
+            event = self._background_cancel.get(session_id)
+        if event is not None:
+            event.set()
+
+    def _task_done(self, session_id: str) -> None:
+        self._work_done(session_id, self._in_flight)
+
+    def _work_done(self, session_id: str, counts: Dict[str, int]) -> None:
+        with self._in_flight_guard:
+            left = counts.get(session_id, 0) - 1
             if left > 0:
-                self._in_flight[session_id] = left
+                counts[session_id] = left
             else:
-                self._in_flight.pop(session_id, None)
-        if left <= 0 and self.on_session_idle is not None:
+                counts.pop(session_id, None)
+            idle = not self._in_flight.get(session_id) and not self._background.get(session_id)
+            if idle:
+                self._background_cancel.pop(session_id, None)
+        if idle and self.on_session_idle is not None:
             try:
                 self.on_session_idle(session_id)
             except Exception:
@@ -200,7 +258,6 @@ class TaskQueue:
         """
         task_id = uuid.uuid4().hex[:12]
         task = TaskInfo(id=task_id, session_id=session_id, task_type=task_type)
-        self._tasks[task_id] = task
 
         def run():
             with LogCapture(task, self._notify):
@@ -241,7 +298,12 @@ class TaskQueue:
                 self._notify(session_id, task)
 
         with self._in_flight_guard:
+            # Checked and counted under one lock: a session being closed
+            # either sees this task as busy or refuses it here.
+            if self.admit is not None and not self.admit(session_id):
+                raise SessionClosed(session_id)
             self._in_flight[session_id] = self._in_flight.get(session_id, 0) + 1
+            self._tasks[task_id] = task
         try:
             self._executor.submit(wrapper)
         except BaseException:

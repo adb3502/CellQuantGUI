@@ -6,8 +6,10 @@ request that is not GET/HEAD/OPTIONS and names a read-only session is refused
 with 423. The session is found wherever a route takes it: any path segment
 (``/masks/{session_id}/...``, ``/export/csv/{session_id}``,
 ``/training/data/{session_id}/collect``), a ``session_id`` query parameter, or
-a ``session_id`` field in a JSON body (the ``/run`` endpoints).
-WebSockets are reads and pass through.
+a ``session_id`` field in a JSON body (the ``/run`` endpoints). All of them
+are checked: any one naming a read-only session gets the 423. Only bodies
+that are, or may be, JSON are read, up to ``MAX_JSON_BODY``; uploads such as
+mask TIFFs stream through untouched. WebSockets are reads and pass through.
 """
 
 from __future__ import annotations
@@ -53,19 +55,36 @@ def _read_only_session(candidates):
     return None
 
 
-def _names_a_session(candidates) -> bool:
-    from cellquant.api.dependencies import get_session_manager
+# Largest body the guard reads to look for a ``session_id``. Every JSON body
+# a route takes is far smaller; anything bigger that claims (or looks) to be
+# JSON is refused rather than passed on uninspected.
+MAX_JSON_BODY = 16 * 1024 * 1024
+TOO_LARGE = 413
+_WHITESPACE = b" \t\r\n"
 
-    manager = get_session_manager()
-    return any(manager.find_session(sid) is not None for sid in candidates if sid)
 
-
-def _may_be_json(scope) -> bool:
-    """FastAPI reads a body without a content type as JSON too."""
+def _content_type(scope) -> bytes | None:
     for name, value in scope.get("headers", []):
         if name == b"content-type":
-            return b"json" in value.lower()
-    return True
+            return value.lower()
+    return None
+
+
+async def _send_json(send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+    })
+    await send({"type": "http.response.body", "body": body})
+
+
+class _BodyTooLarge(Exception):
+    pass
 
 
 class ReadOnlyGuard:
@@ -88,61 +107,78 @@ class ReadOnlyGuard:
             return
 
         query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-        candidates = parts[1:] + query.get("session_id", [])
-        session = _read_only_session(candidates)
+        session = _read_only_session(parts[1:] + query.get("session_id", []))
 
-        # The body is read only when the path and query name no session at
-        # all (the /run endpoints): a request on a known writable session
-        # passes straight through.
-        if session is None and not _names_a_session(candidates) and _may_be_json(scope):
-            body, receive = await _buffer_body(receive)
-            try:
-                payload = json.loads(body) if body else None
-            except ValueError:
-                payload = None
-            if isinstance(payload, dict):
-                session = _read_only_session([payload.get("session_id")])
+        # Every candidate counts: a JSON body naming a read-only session is
+        # refused even when the path or query names a writable one.
+        if session is None:
+            ctype = _content_type(scope)
+            if ctype is None or b"json" in ctype:
+                # FastAPI parses a body without a content type as JSON too;
+                # only one that starts like a JSON object can carry an id.
+                try:
+                    body, receive = await _read_json_body(receive, sniff=ctype is None)
+                except _BodyTooLarge:
+                    await _send_json(send, TOO_LARGE, "Request body too large")
+                    return
+                if body is not None:
+                    try:
+                        payload = json.loads(body) if body else None
+                    except ValueError:
+                        payload = None
+                    if isinstance(payload, dict):
+                        session = _read_only_session([payload.get("session_id")])
 
         if session is None:
             await self.app(scope, receive, send)
             return
-
-        body = json.dumps({"detail": detail_for(session.locked_by)}).encode("utf-8")
-        await send({
-            "type": "http.response.start",
-            "status": STATUS,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode()),
-            ],
-        })
-        await send({"type": "http.response.body", "body": body})
+        await _send_json(send, STATUS, detail_for(session.locked_by))
 
 
-async def _buffer_body(receive):
-    """Read the whole request body; return it and a receive that replays it."""
-    chunks = []
+async def _read_json_body(receive, sniff: bool):
+    """Read a JSON body for inspection; return it and a receive replaying it.
+
+    With ``sniff`` (no content type) reading stops at the first byte that is
+    not whitespace unless it is ``{``: such a body (e.g. a TIFF) cannot be a
+    JSON object, is returned as None and streams on to the route untouched.
+    Raises ``_BodyTooLarge`` past ``MAX_JSON_BODY``.
+    """
+    held = []          # messages read so far, replayed in order
+    size = 0
+    looks_json = not sniff
     while True:
         message = await receive()
+        held.append(message)
         if message["type"] != "http.request":
-            # Client went away before sending everything: replay that too.
-            async def gone():
-                return message
-            return b"", gone
-        chunks.append(message.get("body", b""))
+            break  # client went away; replay that as well
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if not looks_json:
+            stripped = chunk.lstrip(_WHITESPACE)
+            if stripped:
+                if stripped[:1] != b"{":
+                    return None, _replay(held, receive)
+                looks_json = True
+        if size > MAX_JSON_BODY:
+            raise _BodyTooLarge()
         if not message.get("more_body", False):
             break
-    body = b"".join(chunks)
-    replayed = False
+    body = b"".join(m.get("body", b"") for m in held if m["type"] == "http.request")
+    if not looks_json:
+        body = b""  # all whitespace (or empty)
+    return body, _replay(held, receive)
+
+
+def _replay(held, receive):
+    """A receive that hands back ``held`` in order, then reads on."""
+    pending = list(held)
 
     async def replay():
-        nonlocal replayed
-        if not replayed:
-            replayed = True
-            return {"type": "http.request", "body": body, "more_body": False}
+        if pending:
+            return pending.pop(0)
         return await receive()
 
-    return body, replay
+    return replay
 
 
 def install_read_only_guard(app: FastAPI) -> None:

@@ -65,16 +65,29 @@ class SessionManager:
         self,
         base_dir: Optional[Path] = None,
         is_busy: Optional[Callable[[str], bool]] = None,
+        is_active: Optional[Callable[[str], bool]] = None,
+        cancel_background: Optional[Callable[[str], None]] = None,
+        lock: Optional[threading.RLock] = None,
     ):
         self.base_dir = base_dir or (Path.home() / ".cellquant" / "sessions")
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        # Whether a session has tasks queued or running (the task queue's).
+        # From the task queue: whether a session has tasks queued or running;
+        # whether it has any unfinished work at all (tasks or background jobs
+        # such as preview pre-rendering); and how to stop its background jobs.
         self.is_busy: Callable[[str], bool] = is_busy or (lambda session_id: False)
+        self.is_active: Callable[[str], bool] = is_active or self.is_busy
+        self.cancel_background: Callable[[str], None] = (
+            cancel_background or (lambda session_id: None))
         self._sessions: Dict[str, Session] = {}
         self._last_access: Dict[str, float] = {}
         # Sessions to close as soon as their last task finishes.
         self._closing: Set[str] = set()
-        self._sessions_guard = threading.RLock()
+        # Closed sessions whose background jobs have not stopped yet: their
+        # project lock is let go when the last one finishes.
+        self._pending_release: Dict[str, Session] = {}
+        # Shared with the task queue (see TaskQueue.submit), so admitting a
+        # task and closing its session cannot interleave.
+        self._sessions_guard = lock or threading.RLock()
         # One ProjectLock per output folder this engine may write, shared by
         # every session of this engine that has that folder open.
         self._project_locks: Dict[str, Tuple[ProjectLock, Set[str]]] = {}
@@ -216,9 +229,21 @@ class SessionManager:
             self._closing.discard(session_id)
             session = self._sessions.pop(session_id, None)
             self._last_access.pop(session_id, None)
-            if session is not None:
+            if session is None:
+                return True
+            if self.is_active(session_id):
+                # Only background jobs left (previews): stop them, and let go
+                # of the folder once nothing writes into it any more.
+                self.cancel_background(session_id)
+                self._pending_release[session_id] = session
+            else:
                 self._unclaim(session)
         return True
+
+    def admits(self, session_id: str) -> bool:
+        """Whether a session still takes new tasks (open and not closing)."""
+        with self._sessions_guard:
+            return session_id in self._sessions and session_id not in self._closing
 
     def close_others(self, keep_session_id: str) -> None:
         """Close every session but one; a busy one closes when its tasks end.
@@ -239,6 +264,10 @@ class SessionManager:
         with self._sessions_guard:
             if session_id in self._closing:
                 self.close_session(session_id)
+            pending = self._pending_release.get(session_id)
+            if pending is not None and not self.is_active(session_id):
+                del self._pending_release[session_id]
+                self._unclaim(pending)
 
     def shares_directory(self, session: Session) -> bool:
         """Whether another session of this engine has the same folder open."""
@@ -299,6 +328,9 @@ class SessionManager:
         return self._sessions.get(session_id)
 
     def get_session(self, session_id: str) -> Optional[Session]:
+        """An open session; one being closed is no longer served."""
+        if session_id in self._closing:
+            return None
         session = self._sessions.get(session_id)
         if session is not None:
             self._last_access[session_id] = time.time()
