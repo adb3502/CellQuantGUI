@@ -9,7 +9,6 @@ from pydantic import BaseModel, EmailStr, Field
 
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.auth.auth import (
-    REMEMBER_TOKEN_EXPIRE_MINUTES,
     create_access_token,
     hash_password,
     verify_password,
@@ -95,15 +94,8 @@ async def login(body: LoginRequest, request: Request, response: Response):
 async def _sign_in(user, request: Request, response: Response, remember: bool = False) -> TokenResponse:
     token = create_access_token(user.id, user.username, user.role, remember=remember)
 
-    # Set httpOnly cookie for browser clients (SvelteKit SSR)
-    response.set_cookie(
-        key="cellquant_token",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=REMEMBER_TOKEN_EXPIRE_MINUTES * 60 if remember else 8 * 3600,
-    )
-
+    # No cookie: several people share one Windows account, and a persisted
+    # cookie would keep the previous person signed in. Clients send the bearer token.
     ip = request.headers.get("X-Forwarded-For", "")
     if not ip and request.client:
         ip = request.client.host

@@ -296,10 +296,22 @@ def test_remember_extends_expiry(client, old_db):
     assert long["exp"] - short["exp"] < 30 * 86400
 
 
-def test_remember_sets_long_cookie(client, old_db):
+def test_login_sets_no_cookie_even_when_remembered(client, old_db):
+    # A persisted cookie would outlive the app on a shared Windows account.
     client.post(f"{BASE}/import-db", json={"path": str(old_db)})
-    assert "Max-Age=2592000" in _login(client, remember=True).headers["set-cookie"]
-    assert "Max-Age=28800" in _login(client).headers["set-cookie"]
+    assert "set-cookie" not in _login(client, remember=True).headers
+    assert "set-cookie" not in _login(client).headers
+
+
+def test_setup_sets_no_cookie(client):
+    assert "set-cookie" not in client.post(f"{BASE}/setup", json=ADMIN).headers
+
+
+def test_a_cookie_alone_does_not_authenticate(client):
+    token = client.post(f"{BASE}/setup", json=ADMIN).json()["access_token"]
+    client.cookies.clear()
+    assert client.get(f"{BASE}/me", cookies={"cellquant_token": token}).status_code == 401
+    assert client.get(f"{BASE}/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
 
 
 # ── current login ──────────────────────────────────────────────────

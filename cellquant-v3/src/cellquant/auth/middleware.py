@@ -31,10 +31,7 @@ async def get_current_user(
     if credentials:
         token = credentials.credentials
 
-    # 2. Fallback: cookie (for browser navigation)
-    if token is None:
-        token = request.cookies.get("cellquant_token")
-
+    # Header only: a cookie would persist across people sharing a Windows account.
     if token is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

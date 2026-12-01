@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
-const { client } = vi.hoisted(() => ({
-	client: { closeExperiment: vi.fn(), logout: vi.fn() }
+const { client, invokeMock } = vi.hoisted(() => ({
+	client: { closeExperiment: vi.fn(), logout: vi.fn() },
+	invokeMock: vi.fn()
 }));
 vi.mock('$api/client', async () => {
 	const real = await vi.importActual<typeof import('$api/client')>('$api/client');
 	return { ...real, closeExperiment: client.closeExperiment, logout: client.logout };
 });
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 import { ApiError } from '$api/client';
@@ -19,6 +20,8 @@ import { signOut } from './signout';
 beforeEach(() => {
 	client.closeExperiment.mockReset().mockResolvedValue(undefined);
 	client.logout.mockReset().mockResolvedValue(undefined);
+	invokeMock.mockReset().mockResolvedValue(null);
+	(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 	authToken.set('jwt');
 	authUser.set({ id: 1, username: 'ana', email: '', role: 'user', is_active: true });
 	sessionId.set('sess 1');
@@ -54,5 +57,20 @@ describe('signOut', () => {
 		client.logout.mockRejectedValue(new ApiError(503, 'down'));
 		expect(await signOut()).toEqual({ ok: true });
 		expect(get(authToken)).toBeNull();
+	});
+
+	it('stays signed in and says so when the saved login cannot be removed', async () => {
+		invokeMock.mockImplementation(async (cmd: string) => {
+			if (cmd === 'cred_clear') throw 'locked';
+			if (cmd === 'cred_load') return { token: 'A', username: 'a' };
+			return undefined;
+		});
+		const result = await signOut();
+		expect(result).toEqual({
+			ok: false,
+			message: 'Could not remove the saved sign-in from this Windows account. Try again.'
+		});
+		expect(get(authToken)).toBe('jwt');
+		expect(client.logout).not.toHaveBeenCalled();
 	});
 });

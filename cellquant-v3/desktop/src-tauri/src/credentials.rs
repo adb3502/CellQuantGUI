@@ -57,11 +57,11 @@ pub fn cred_save(token: String, username: String) -> Result<(), String> {
     save(&service_name(), &SavedLogin { token, username })
 }
 
-/// The remembered login, if any. An unreadable store counts as "none": the
-/// person simply signs in again.
+/// The remembered login, if any. An unreadable store is an error (not "none"),
+/// so a caller verifying that a login was removed cannot mistake it for empty.
 #[tauri::command]
-pub fn cred_load() -> Option<SavedLogin> {
-    load(&service_name()).ok().flatten()
+pub fn cred_load() -> Result<Option<SavedLogin>, String> {
+    load(&service_name())
 }
 
 #[tauri::command]

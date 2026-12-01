@@ -18,11 +18,14 @@
 	let notice = $state('');
 	let submitting = $state(false);
 	let importing = $state(false);
+	// Signed in, but "Stay signed in" could not be saved: tell the person before continuing.
+	let notRemembered = $state(false);
 
 	// Asked once the engine is Ready; until then the sign-in form is shown with
 	// its button disabled.
 	let needsSetup = $state(false);
 	let statusChecked = $state(false);
+	let statusFailed = $state(false);
 	let asked = false;
 
 	const desktop = isDesktop();
@@ -35,22 +38,28 @@
 	});
 
 	async function refreshSetupStatus() {
+		statusFailed = false;
 		try {
 			needsSetup = (await getSetupStatus()).needs_setup;
+			statusChecked = true;
 		} catch {
-			needsSetup = false; // cannot tell: offer sign-in, the server decides
+			// Cannot tell whether accounts exist: keep Sign in disabled and offer a retry.
+			statusFailed = true;
 		}
-		statusChecked = true;
 	}
 
 	/** Signed in as the person the token belongs to, then into the app. */
 	async function enter(token: string, name: string, keep: boolean) {
-		await setToken(token, { remember: keep, username: name });
+		const remembered = await setToken(token, { remember: keep, username: name });
 		try {
 			authUser.set(await getMe());
 		} catch (err) {
 			await clearAuth();
 			throw err;
+		}
+		if (keep && !remembered) {
+			notRemembered = true;
+			return;
 		}
 		goto('/experiment');
 	}
@@ -91,6 +100,8 @@
 			await enter(result.access_token, result.username ?? username, false);
 		} catch (err: unknown) {
 			error = apiErrorMessage(err, 'Could not create the account');
+			// The account may exist now (e.g. sign-in after it failed): show the right form.
+			void refreshSetupStatus();
 		} finally {
 			submitting = false;
 		}
@@ -217,6 +228,17 @@
 				{/if}
 			</form>
 		{:else}
+			{#if notRemembered}
+				<div class="login-form">
+					<div class="login-error font-ui" role="alert">
+						You are signed in, but this sign-in could not be remembered on this Windows account.
+						You will need to sign in again next time.
+					</div>
+					<button class="login-btn font-ui" type="button" onclick={() => goto('/experiment')}>
+						Continue
+					</button>
+				</div>
+			{:else}
 			<form class="login-form" onsubmit={handleSignIn}>
 				{#if notice}
 					<div class="login-notice font-ui" role="status">{notice}</div>
@@ -263,6 +285,13 @@
 					</div>
 				{/if}
 
+				{#if statusFailed}
+					<div class="login-error font-ui" role="alert">
+						Could not check this installation.
+						<button class="link-btn font-ui" type="button" onclick={refreshSetupStatus}>Try again</button>
+					</div>
+				{/if}
+
 				<button
 					class="login-btn font-ui"
 					type="submit"
@@ -271,6 +300,7 @@
 					{submitting ? 'Signing in…' : 'Sign in'}
 				</button>
 			</form>
+			{/if}
 		{/if}
 
 		<div class="login-footer font-mono">v3.0.0</div>

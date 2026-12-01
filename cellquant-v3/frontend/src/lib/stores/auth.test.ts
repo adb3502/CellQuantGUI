@@ -5,7 +5,17 @@ const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { authToken, authUser, clearAuth, restoreSession, setToken, LEGACY_TOKEN_KEY } from './auth';
+import {
+	authToken,
+	authUser,
+	clearAuth,
+	forgetSavedLogin,
+	restoreSession,
+	setToken,
+	CredentialClearError,
+	LEGACY_TOKEN_KEY,
+	SIGNED_OUT_MARKER
+} from './auth';
 
 const profile = { id: 1, username: 'ana', email: 'a@b.c', role: 'user', is_active: true };
 
@@ -13,6 +23,23 @@ function inDesktop(on: boolean) {
 	const w = window as unknown as Record<string, unknown>;
 	if (on) w.__TAURI_INTERNALS__ = {};
 	else delete w.__TAURI_INTERNALS__;
+}
+
+/** A fake credential store behind the Tauri commands; `failClear` makes cred_clear reject and leave it. */
+function fakeStore(initial: { token: string; username: string } | null, opts: { failClear?: boolean; failLoad?: boolean } = {}) {
+	const state = { saved: initial };
+	invokeMock.mockImplementation(async (cmd: string, args?: { token: string; username: string }) => {
+		if (cmd === 'cred_save') state.saved = { token: args!.token, username: args!.username };
+		else if (cmd === 'cred_clear') {
+			if (opts.failClear) throw 'locked';
+			state.saved = null;
+		} else if (cmd === 'cred_load') {
+			if (opts.failLoad) throw 'unreadable';
+			return state.saved;
+		}
+		return undefined;
+	});
+	return state;
 }
 
 beforeEach(() => {
@@ -57,6 +84,64 @@ describe('setToken', () => {
 	});
 });
 
+describe('a sign-in supersedes whatever is stored', () => {
+	it('without remember, removes an existing credential and verifies it is gone', async () => {
+		const store = fakeStore({ token: 'A-old', username: 'a' });
+		await setToken('B', { remember: false, username: 'b' });
+		expect(store.saved).toBeNull();
+		expect(invokeMock).toHaveBeenCalledWith('cred_clear');
+		expect(invokeMock).toHaveBeenCalledWith('cred_load');
+		expect(invokeMock).not.toHaveBeenCalledWith('cred_save', expect.anything());
+	});
+
+	it('with remember, overwrites the stored credential', async () => {
+		const store = fakeStore({ token: 'A-old', username: 'a' });
+		await expect(setToken('B', { remember: true, username: 'b' })).resolves.toBe(true);
+		expect(store.saved).toEqual({ token: 'B', username: 'b' });
+	});
+
+	it('without remember, fails the sign-in when the old credential cannot be removed', async () => {
+		fakeStore({ token: 'A-old', username: 'a' }, { failClear: true });
+		await expect(setToken('B', { remember: false, username: 'b' })).rejects.toBeInstanceOf(CredentialClearError);
+	});
+
+	it('is fine when the delete errors but the credential is in fact gone', async () => {
+		fakeStore(null, { failClear: true });
+		await expect(setToken('B', { remember: false, username: 'b' })).resolves.toBe(false);
+	});
+
+	it('remember that cannot be saved removes the old credential rather than leaving it', async () => {
+		const store = fakeStore({ token: 'A-old', username: 'a' });
+		const base = invokeMock.getMockImplementation()!;
+		invokeMock.mockImplementation(async (cmd: string, a?: never) => {
+			if (cmd === 'cred_save') throw 'full';
+			return base(cmd, a);
+		});
+		await expect(setToken('B', { remember: true, username: 'b' })).resolves.toBe(false);
+		expect(store.saved).toBeNull();
+	});
+});
+
+describe('forgetSavedLogin', () => {
+	it('throws and leaves a signed-out marker when the credential is still there', async () => {
+		fakeStore({ token: 'A', username: 'a' }, { failClear: true });
+		await expect(forgetSavedLogin()).rejects.toBeInstanceOf(CredentialClearError);
+		expect(sessionStorage.getItem(SIGNED_OUT_MARKER)).toBe('1');
+	});
+
+	it('throws when it cannot even check the store', async () => {
+		fakeStore(null, { failLoad: true });
+		await expect(forgetSavedLogin()).rejects.toBeInstanceOf(CredentialClearError);
+	});
+
+	it('succeeds quietly once the credential is gone, and drops the marker', async () => {
+		sessionStorage.setItem(SIGNED_OUT_MARKER, '1');
+		fakeStore({ token: 'A', username: 'a' });
+		await forgetSavedLogin();
+		expect(sessionStorage.getItem(SIGNED_OUT_MARKER)).toBeNull();
+	});
+});
+
 describe('clearAuth', () => {
 	it('always clears the credential, even if nothing was remembered', async () => {
 		await setToken('t', { remember: false, username: 'a' });
@@ -66,10 +151,10 @@ describe('clearAuth', () => {
 		expect(get(authUser)).toBeNull();
 	});
 
-	it('signs out in memory even when the credential store fails', async () => {
+	it('signs out in memory even when the credential store fails, and reports it', async () => {
 		authToken.set('t');
-		invokeMock.mockRejectedValueOnce('boom');
-		await clearAuth();
+		fakeStore({ token: 't', username: 'a' }, { failClear: true });
+		await expect(clearAuth()).rejects.toBeInstanceOf(CredentialClearError);
 		expect(get(authToken)).toBeNull();
 	});
 });
@@ -110,6 +195,21 @@ describe('restoreSession', () => {
 		);
 		await restoreSession(vi.fn().mockRejectedValue({ status: 503 }));
 		expect(invokeMock).not.toHaveBeenCalledWith('cred_clear');
+		expect(get(authToken)).toBeNull();
+	});
+
+	it('skips auto sign-in after a failed sign-out, even though the credential is still stored', async () => {
+		sessionStorage.setItem(SIGNED_OUT_MARKER, '1');
+		fakeStore({ token: 'A', username: 'a' }, { failClear: true });
+		const validate = vi.fn();
+		await restoreSession(validate);
+		expect(validate).not.toHaveBeenCalled();
+		expect(get(authToken)).toBeNull();
+	});
+
+	it('a rejected credential that also cannot be cleared still leaves the person signed out', async () => {
+		fakeStore({ token: 'stale', username: 'a' }, { failClear: true });
+		await restoreSession(vi.fn().mockRejectedValue({ status: 401 }));
 		expect(get(authToken)).toBeNull();
 	});
 

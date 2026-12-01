@@ -30,40 +30,96 @@ export const authUser = writable<AuthUser | null>(null);
 export const isAdmin = derived(authUser, ($u) => $u?.role === 'admin');
 export const isLoggedIn = derived(authToken, ($t) => $t !== null);
 
+/** Shown when the saved sign-in could not be removed from the Windows account. */
+export class CredentialClearError extends Error {
+	constructor() {
+		super('Could not remove the saved sign-in from this Windows account. Try again.');
+		this.name = 'CredentialClearError';
+	}
+}
+
 /**
- * Sign in with `t`. With `remember` the token is also saved for this Windows
- * account; resolves to whether that happened (never in browser dev, where there
- * is no credential store). A failed save still leaves the person signed in for
- * this run.
+ * Set for the rest of this window's life when a saved login could not be
+ * removed, so the reload that follows Switch user does not sign the previous
+ * person straight back in. Not a secret; web storage is fine for it.
+ */
+export const SIGNED_OUT_MARKER = 'cellquant_signed_out';
+
+function setMarker(on: boolean): void {
+	try {
+		if (on) sessionStorage.setItem(SIGNED_OUT_MARKER, '1');
+		else sessionStorage.removeItem(SIGNED_OUT_MARKER);
+	} catch {
+		// storage blocked: the failure is still reported to the caller
+	}
+}
+
+type Remembered = { token: string; username: string } | null;
+
+/**
+ * Remove the saved login and confirm it is gone (a delete that errors is fine
+ * if a read then finds nothing). Throws {@link CredentialClearError} otherwise.
+ * Browser dev has no store: nothing to do.
+ */
+export async function forgetSavedLogin(): Promise<void> {
+	if (!isDesktop()) return;
+	try {
+		await invoke('cred_clear');
+	} catch {
+		// judged by the read below
+	}
+	let left: Remembered = null;
+	try {
+		left = await invoke<Remembered>('cred_load');
+	} catch {
+		setMarker(true);
+		throw new CredentialClearError();
+	}
+	if (left?.token) {
+		setMarker(true);
+		throw new CredentialClearError();
+	}
+	setMarker(false);
+}
+
+/**
+ * Sign in with `t`, superseding whatever login is stored for this Windows
+ * account. With `remember` the token replaces it; without, it is removed (and
+ * verified gone), so a leftover login cannot sign the earlier person in at the
+ * next launch. Resolves to whether the token was remembered (never in browser
+ * dev). Rejects with {@link CredentialClearError}, leaving the person signed
+ * out, if an old login could not be removed.
  */
 export async function setToken(
 	t: string,
 	opts: { remember?: boolean; username?: string } = {}
 ): Promise<boolean> {
-	authToken.set(t);
-	if (!opts.remember || !isDesktop()) return false;
-	try {
-		await invoke('cred_save', { token: t, username: opts.username ?? '' });
-		return true;
-	} catch {
+	if (!isDesktop()) {
+		authToken.set(t);
 		return false;
 	}
+	let saved = false;
+	if (opts.remember) {
+		try {
+			await invoke('cred_save', { token: t, username: opts.username ?? '' });
+			saved = true;
+			setMarker(false);
+		} catch {
+			// fall through: an unsaved request must not leave the old login behind
+		}
+	}
+	if (!saved) await forgetSavedLogin();
+	authToken.set(t);
+	return saved;
 }
 
-/** Sign out and forget any remembered login, whether or not there was one. */
+/** Sign out in memory, then forget any saved login (see {@link forgetSavedLogin}). */
 export async function clearAuth(): Promise<void> {
 	authToken.set(null);
 	authUser.set(null);
-	if (!isDesktop()) return;
-	try {
-		await invoke('cred_clear');
-	} catch {
-		// Signed out in memory regardless; a store that cannot be cleared
-		// holds nothing the next person can use without the engine accepting it.
-	}
+	await forgetSavedLogin();
 }
 
-type Remembered = { token: string; username: string } | null;
 
 /**
  * Startup, once the engine is Ready. Drops any token left in `localStorage` by
@@ -80,6 +136,19 @@ export async function restoreSession(validate: () => Promise<AuthUser>): Promise
 	}
 	if (!isDesktop()) return;
 
+	// A sign-out earlier in this window could not remove the saved login: do
+	// not use it, and try again to remove it.
+	let markerSet = false;
+	try {
+		markerSet = sessionStorage.getItem(SIGNED_OUT_MARKER) !== null;
+	} catch {
+		// treated as not set
+	}
+	if (markerSet) {
+		await forgetSavedLogin().catch(() => {});
+		return;
+	}
+
 	let saved: Remembered = null;
 	try {
 		saved = await invoke<Remembered>('cred_load');
@@ -94,7 +163,7 @@ export async function restoreSession(validate: () => Promise<AuthUser>): Promise
 	} catch (e) {
 		const status = (e as { status?: number } | null)?.status;
 		if (status === 401) {
-			await clearAuth();
+			await clearAuth().catch(() => {});
 		} else {
 			authToken.set(null);
 		}

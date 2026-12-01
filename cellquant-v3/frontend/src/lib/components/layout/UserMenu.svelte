@@ -47,7 +47,8 @@
 		if (open && !(e.target as Element).closest?.('.user-menu')) closeMenu(false);
 	}
 
-	// Switch user and Sign out do the same in this phase: the app and engine
+	// Phase 1: Switch user and Sign out are the same action (a later phase may
+	// keep the project open for Switch user). Switch user and Sign out do the same in this phase: the app and engine
 	// keep running and the next person signs in.
 	async function leave() {
 		busy = true;

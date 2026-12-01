@@ -172,4 +172,52 @@ describe('login page', () => {
 		await settle();
 		expect(find('[role="alert"]').textContent).toBe('That file is not a CellQuant database.');
 	});
+
+	it('tells the person when "Stay signed in" could not be saved, before continuing', async () => {
+		api.getSetupStatus.mockResolvedValue({ needs_setup: false });
+		api.login.mockResolvedValue({ access_token: 'tok', username: 'ana' });
+		api.getMe.mockResolvedValue({ id: 1, username: 'ana', email: '', role: 'user', is_active: true });
+		invokeMock.mockImplementation(async (cmd: string) => {
+			if (cmd === 'cred_save') throw 'store full';
+			return null;
+		});
+		await render();
+		type('#username', 'ana');
+		type('#password', 'secret-pw');
+		find<HTMLInputElement>('#remember').click();
+		submit();
+		await settle();
+		expect(gotoMock).not.toHaveBeenCalled();
+		expect(find('[role="alert"]').textContent).toContain('could not be remembered');
+		find<HTMLButtonElement>('.login-btn').click();
+		expect(gotoMock).toHaveBeenCalledWith('/experiment');
+	});
+
+	it('refuses the sign-in when an earlier saved login cannot be removed', async () => {
+		api.getSetupStatus.mockResolvedValue({ needs_setup: false });
+		api.login.mockResolvedValue({ access_token: 'tok', username: 'ana' });
+		invokeMock.mockImplementation(async (cmd: string) => {
+			if (cmd === 'cred_clear') throw 'locked';
+			if (cmd === 'cred_load') return { token: 'A-old', username: 'a' };
+			return undefined;
+		});
+		await render();
+		type('#username', 'ana');
+		type('#password', 'secret-pw');
+		submit();
+		await settle();
+		expect(gotoMock).not.toHaveBeenCalled();
+		expect(find('[role="alert"]').textContent).toContain('Could not remove the saved sign-in');
+		expect(find<HTMLButtonElement>('.login-btn')).not.toBeNull();
+	});
+
+	it('keeps Sign in disabled and offers a retry when the setup check fails', async () => {
+		api.getSetupStatus.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ needs_setup: false });
+		await render();
+		expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(true);
+		expect(find('[role="alert"]').textContent).toContain('Could not check');
+		find<HTMLButtonElement>('.login-error .link-btn').click();
+		await settle();
+		expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(false);
+	});
 });
