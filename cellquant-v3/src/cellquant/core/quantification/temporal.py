@@ -43,6 +43,35 @@ class TraceSummary:
     event_frames: List[int] = field(default_factory=list)
     baseline_is_fallback: bool = False  # f0 taken from first observed
                                         # frames, not a true pre-stimulus baseline
+    response: Optional["ResponseMetrics"] = None
+
+
+@dataclass
+class ResponseMetrics:
+    """How one cell answered the stimulus. Times count FROM the stimulus.
+
+    Latency, duration and oscillation fields are None for a non-responder:
+    a silent cell has no latency, and a 0 would drag averages down.
+    """
+    stimulus_frame: Optional[int] = None
+    threshold: float = float("nan")      # dF/F0 a response must exceed
+    is_responder: bool = False
+    onset_frame: Optional[int] = None
+    latency_frames: Optional[int] = None
+    latency_s: Optional[float] = None
+    amplitude: float = float("nan")      # peak dF/F0 after the stimulus
+    peak_frame: Optional[int] = None
+    time_to_peak_frames: Optional[int] = None
+    time_to_peak_s: Optional[float] = None
+    fwhm_frames: Optional[float] = None  # width of the main peak at half height
+    fwhm_s: Optional[float] = None
+    duration_truncated: bool = False     # still above half-max at an edge
+    time_above_frames: Optional[int] = None
+    time_above_s: Optional[float] = None
+    n_oscillations: int = 0
+    oscillation_freq_per_min: Optional[float] = None
+    mean_interpeak_frames: Optional[float] = None
+    mean_interpeak_s: Optional[float] = None
 
 
 def _baseline_window(trace: np.ndarray, config: TemporalConfig) -> np.ndarray:
@@ -237,9 +266,156 @@ def _rise_time_10_90(dff: np.ndarray, peak_idx: int) -> Optional[float]:
     return rise if rise > 0 else None
 
 
+def _mad_sigma(x: np.ndarray) -> float:
+    x = x[np.isfinite(x)]
+    if x.size < 2:
+        return 0.0
+    return float(np.median(np.abs(x - np.median(x)))) * 1.4826
+
+
+def response_noise(dff: np.ndarray, start: int) -> float:
+    """Noise in dF/F0 units, robust to the response itself.
+
+    The larger of two robust estimates:
+    - frame-to-frame noise from first differences (MAD / sqrt 2), which a
+      slow response or a long plateau cannot inflate;
+    - the spread of the pre-stimulus baseline, which catches slow wander
+      that differences alone would miss.
+    """
+    s_diff = _mad_sigma(np.diff(dff)) / np.sqrt(2.0)
+    s_base = _mad_sigma(dff[:start]) if start >= 3 else 0.0
+    return max(s_diff, s_base)
+
+
+def _stimulus_index(n: int, trace: np.ndarray, config: TemporalConfig):
+    """(first frame searched for a response, stimulus frame or None).
+
+    An explicit stimulus frame always wins. Without one, the end of a fixed
+    baseline window stands in for it. Auto mode puts the window at each
+    cell's own onset, so a latency from it would always be ~0: None.
+    """
+    if config.stim_frame is not None:
+        stim = max(0, min(int(config.stim_frame), n - 1))
+        return stim, stim
+    start = len(_baseline_window(trace, config))
+    if config.baseline_mode == "auto":
+        return start, None
+    return start, start
+
+
+def _runs_above(x: np.ndarray, thresh: float, min_run: int):
+    """[start, end) of every run of >= min_run consecutive frames above."""
+    above = np.isfinite(x) & (x > thresh)
+    runs, i, n = [], 0, len(x)
+    while i < n:
+        if above[i]:
+            j = i
+            while j < n and above[j]:
+                j += 1
+            if j - i >= min_run:
+                runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    return runs
+
+
+def _half_max_width(dff: np.ndarray, peak: int, lo: int):
+    """FWHM of the peak at `peak`, linearly interpolated: (width, truncated)."""
+    half = dff[peak] / 2.0
+    n = len(dff)
+    trunc = False
+    i = peak
+    while i > lo and np.isfinite(dff[i - 1]) and dff[i - 1] >= half:
+        i -= 1
+    if i > lo and np.isfinite(dff[i - 1]):
+        a, b = dff[i - 1], dff[i]
+        left = (i - 1) + (half - a) / (b - a)
+    else:
+        left, trunc = float(i), True
+    j = peak
+    while j < n - 1 and np.isfinite(dff[j + 1]) and dff[j + 1] >= half:
+        j += 1
+    if j < n - 1 and np.isfinite(dff[j + 1]):
+        a, b = dff[j], dff[j + 1]
+        right = j + (a - half) / (a - b)
+    else:
+        right, trunc = float(j), True
+    return float(right - left), trunc
+
+
+def response_metrics(trace: np.ndarray, config: TemporalConfig) -> ResponseMetrics:
+    """Did this cell respond to the stimulus, and how?
+
+    A responder stays above k*sigma (config.event_threshold_sigma) for at
+    least config.event_min_frames consecutive frames AFTER the stimulus.
+    Activity before the stimulus is spontaneous and does not count.
+    Each separate suprathreshold run (gaps shorter than the refractory
+    period are merged) is one oscillation.
+    """
+    trace = np.asarray(trace, dtype=np.float64)
+    if config.detrend:
+        trace = detrend_trace(trace, config)
+    n = len(trace)
+    out = ResponseMetrics()
+    if n == 0:
+        return out
+    start, stim = _stimulus_index(n, trace, config)
+    out.stimulus_frame = stim
+    dff = compute_dff(trace, compute_baseline(trace, config))
+    post = dff[start:]
+    if post.size == 0 or not np.any(np.isfinite(post)):
+        return out
+
+    thresh = max(config.event_threshold_sigma * response_noise(dff, start), 1e-6)
+    out.threshold = float(thresh)
+    peak = start + int(np.nanargmax(post))
+    out.amplitude = float(dff[peak])
+
+    merged = []
+    for a, b in _runs_above(post, thresh, max(1, int(config.event_min_frames))):
+        if merged and a - merged[-1][1] < config.event_refractory_frames:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    if not merged:
+        return out
+
+    dt = config.interval_s if config.interval_s else None
+
+    def ts(f):
+        return f * dt if dt is not None and f is not None else None
+
+    out.is_responder = True
+    out.onset_frame = start + merged[0][0]
+    out.peak_frame = peak
+    if stim is not None:
+        out.latency_frames = out.onset_frame - stim
+        out.time_to_peak_frames = peak - stim
+    out.latency_s = ts(out.latency_frames)
+    out.time_to_peak_s = ts(out.time_to_peak_frames)
+
+    # lo=0: the rising half-max crossing of a response that starts ON the
+    # stimulus frame lies just before it, in the baseline.
+    width, trunc = _half_max_width(dff, peak, 0)
+    out.fwhm_frames, out.duration_truncated, out.fwhm_s = width, trunc, ts(width)
+    above = int(np.sum(np.isfinite(post) & (post > thresh)))
+    out.time_above_frames, out.time_above_s = above, ts(above)
+
+    peaks = [start + a + int(np.nanargmax(post[a:b])) for a, b in merged]
+    out.n_oscillations = len(peaks)
+    if len(peaks) > 1:
+        ipi = float(np.mean(np.diff(peaks)))
+        out.mean_interpeak_frames, out.mean_interpeak_s = ipi, ts(ipi)
+    if dt is not None:
+        out.oscillation_freq_per_min = len(peaks) / (len(post) * dt) * 60.0
+    return out
+
+
 def summarize_trace(trace: np.ndarray, config: TemporalConfig,
                     cell_id: int = 0) -> TraceSummary:
     trace = np.asarray(trace, dtype=np.float64)
+    response = response_metrics(trace, config)
     if config.detrend:
         trace = detrend_trace(trace, config)
 
@@ -253,7 +429,7 @@ def summarize_trace(trace: np.ndarray, config: TemporalConfig,
     # returning a confident zero.
     if not np.any(np.isfinite(dff)):
         return TraceSummary(cell_id=cell_id, baseline_f0=f0,
-                            baseline_is_fallback=fallback)
+                            baseline_is_fallback=fallback, response=response)
 
     peak_idx = int(np.nanargmax(dff))
     peak = float(dff[peak_idx])
@@ -281,6 +457,7 @@ def summarize_trace(trace: np.ndarray, config: TemporalConfig,
         event_freq_hz=(len(events) / (n * interval)) if interval else None,
         event_frames=events,
         baseline_is_fallback=fallback,
+        response=response,
     )
 
 

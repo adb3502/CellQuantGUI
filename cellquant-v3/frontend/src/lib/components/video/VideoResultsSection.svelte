@@ -1,24 +1,39 @@
 <script lang="ts">
 	/**
-	 * Video results on the Results page: one row per recording.
+	 * Video results on the Results page: response metrics by condition and
+	 * by recording, and the population mean trace.
 	 *
 	 * Renders nothing when the session has no video results, so image-only
 	 * experiments see the Results page exactly as before.
 	 */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { Film, FileText } from 'lucide-svelte';
-	import { getVideoPerVideo, videoExportUrl, type PerVideoRow } from '$lib/api/client';
+	import { Film } from 'lucide-svelte';
+	import {
+		getVideoPerVideo, getVideoPerCondition,
+		type PerVideoRow, type PerConditionRow
+	} from '$lib/api/client';
 	import { sessionId } from '$lib/stores/session';
 	import { videoFocus } from '$lib/stores/video';
+	import ResponseStatsTable from './ResponseStatsTable.svelte';
+	import MeanTraceChart from './MeanTraceChart.svelte';
+	import VideoExportButtons from './VideoExportButtons.svelte';
 
 	let rows = $state<PerVideoRow[]>([]);
+	let conds = $state<PerConditionRow[]>([]);
 	let loaded = $state(false);
+	let groupBy = $state<'condition' | 'recording'>('condition');
+	// Mean trace target: a condition, optionally narrowed to one recording.
+	let traceCond = $state('');
+	let traceVideo = $state('');
 
 	onMount(async () => {
 		if (!$sessionId) return;
 		try {
-			rows = (await getVideoPerVideo($sessionId)).videos;
+			const [v, c] = await Promise.all([getVideoPerVideo($sessionId), getVideoPerCondition($sessionId)]);
+			rows = v.videos;
+			conds = c.conditions;
+			traceCond = conds[0]?.condition ?? '';
 		} catch {
 			rows = [];
 		}
@@ -27,13 +42,18 @@
 
 	let totalCells = $derived(rows.reduce((s, r) => s + r.n_cells, 0));
 	let totalResponders = $derived(rows.reduce((s, r) => s + r.n_responders, 0));
+	let videosOfCond = $derived(rows.filter((r) => r.condition === traceCond));
 
 	function open(r: PerVideoRow) {
 		videoFocus.set({ condition: r.condition, baseName: r.image_set });
 		goto('/video');
 	}
 
-	const fmt = (v: number | null, d = 3) => (v === null || v === undefined ? '–' : v.toFixed(d));
+	let tableRows = $derived(
+		groupBy === 'condition'
+			? conds.map((c) => ({ label: c.condition, sub: `${c.n_videos} recording${c.n_videos === 1 ? '' : 's'}`, stats: c }))
+			: rows.map((r) => ({ label: r.image_set, sub: r.condition, stats: r, onOpen: () => open(r) }))
+	);
 </script>
 
 {#if loaded && rows.length > 0}
@@ -42,50 +62,37 @@
 			<Film size={14} /> Video results
 			<span class="sub font-ui">
 				{rows.length} recordings · {totalCells.toLocaleString()} cells ·
-				{totalResponders.toLocaleString()} with events
+				{totalResponders.toLocaleString()} responding
 			</span>
 		</h2>
 
 		<div class="toolbar font-ui">
-			<span class="label">Export:</span>
-			<a class="toolbar-btn" href={videoExportUrl($sessionId!, 'summary')} download>
-				<FileText size={14} /> Per-cell CSV
-			</a>
-			<a class="toolbar-btn" href={videoExportUrl($sessionId!, 'traces')} download>
-				<FileText size={14} /> Traces CSV (every frame)
-			</a>
+			<span class="style-toggle">
+				<button class="style-btn" class:active={groupBy === 'condition'} onclick={() => (groupBy = 'condition')}>By condition</button>
+				<button class="style-btn" class:active={groupBy === 'recording'} onclick={() => (groupBy = 'recording')}>By recording</button>
+			</span>
+		</div>
+		<div class="toolbar">
+			<VideoExportButtons sessionId={$sessionId!} />
 		</div>
 
-		<div class="table-wrap">
-			<table class="data-table font-ui">
-				<thead>
-					<tr>
-						<th>Condition</th>
-						<th>Recording</th>
-						<th class="r">Cells</th>
-						<th class="r">With events</th>
-						<th class="r">Median peak ΔF/F₀</th>
-						<th class="r">Median peak frame</th>
-						<th class="r">Median AUC</th>
-						<th></th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each rows as r}
-						<tr>
-							<td>{r.condition}</td>
-							<td class="font-mono name">{r.image_set}</td>
-							<td class="r font-mono">{r.n_cells}</td>
-							<td class="r font-mono">{r.n_responders} <span class="pct">({r.pct_responders.toFixed(0)}%)</span></td>
-							<td class="r font-mono">{fmt(r.median_peak_dF_F0)}</td>
-							<td class="r font-mono">{fmt(r.median_peak_frame, 0)}</td>
-							<td class="r font-mono">{fmt(r.median_auc, 2)}</td>
-							<td class="r"><button class="link-btn" onclick={() => open(r)}>View →</button></td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
+		<ResponseStatsTable rows={tableRows} />
+
+		<h3 class="sub-header font-ui">Mean response</h3>
+		<div class="toolbar font-ui">
+			<label class="label" for="mt-cond">Condition</label>
+			<select id="mt-cond" class="field-input" bind:value={traceCond} onchange={() => (traceVideo = '')}>
+				{#each conds as c}<option value={c.condition}>{c.condition}</option>{/each}
+			</select>
+			<label class="label" for="mt-vid">Recording</label>
+			<select id="mt-vid" class="field-input" bind:value={traceVideo}>
+				<option value="">All recordings (pooled)</option>
+				{#each videosOfCond as v}<option value={v.image_set}>{v.image_set}</option>{/each}
+			</select>
 		</div>
+		{#if traceCond}
+			<MeanTraceChart sessionId={$sessionId!} condition={traceCond} baseName={traceVideo || null} />
+		{/if}
 	</section>
 {/if}
 
@@ -111,70 +118,36 @@
 	.label {
 		color: var(--text-muted);
 	}
-	.toolbar-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 6px 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		text-decoration: none;
-		background: var(--bg-elevated);
-	}
-	.toolbar-btn:hover {
-		background: var(--bg-hover);
-		border-color: var(--accent);
-	}
-	.table-wrap {
-		max-height: 420px;
-		overflow: auto;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-	}
-	.data-table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 12px;
-	}
-	.data-table th {
-		position: sticky;
-		top: 0;
-		background: var(--bg-elevated);
-		text-align: left;
+	.sub-header {
+		font-size: 13px;
 		font-weight: 600;
-		padding: 8px 10px;
-		border-bottom: 1px solid var(--border);
-		color: var(--text-muted);
+		margin: 20px 0 8px;
 	}
-	.data-table td {
-		padding: 6px 10px;
-		border-bottom: 1px solid var(--border);
-	}
-	.data-table tr:hover td {
-		background: var(--bg-hover);
-	}
-	.r {
-		text-align: right;
-	}
-	.name {
-		max-width: 340px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.pct {
-		color: var(--text-muted);
-	}
-	.link-btn {
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		color: var(--accent);
+	.field-input {
 		font-size: 12px;
+		padding: 4px 8px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-md);
+		background: var(--bg-elevated);
+		color: var(--text);
+		max-width: 320px;
 	}
-	.link-btn:hover {
-		text-decoration: underline;
+	.style-toggle {
+		display: inline-flex;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-md);
+		overflow: hidden;
+	}
+	.style-btn {
+		background: var(--bg-elevated);
+		border: none;
+		padding: 6px 12px;
+		font-size: 12px;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.style-btn.active {
+		background: var(--accent);
+		color: #fff;
 	}
 </style>

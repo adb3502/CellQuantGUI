@@ -899,23 +899,82 @@ export function videoOverlayUrl(
 	return `${BASE}/video/overlay/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}?style=${style}&v=${bust}`;
 }
 
-export interface PerVideoRow {
-	condition: string;
-	image_set: string;
+/** mean / SEM / median of one response metric over RESPONDING cells. */
+export interface MetricStat {
+	n: number;
+	mean: number | null;
+	sem: number | null;
+	median: number | null;
+}
+
+export type ResponseMetricKey =
+	| 'latency_s' | 'latency_frames'
+	| 'amplitude_dF_F0'
+	| 'time_to_peak_from_stim_s' | 'time_to_peak_from_stim_frames'
+	| 'fwhm_s' | 'fwhm_frames'
+	| 'time_above_threshold_s' | 'time_above_threshold_frames'
+	| 'n_oscillations' | 'oscillation_freq_per_min'
+	| 'mean_interpeak_s' | 'mean_interpeak_frames';
+
+export interface PopulationStats {
 	n_cells: number;
 	n_responders: number;
 	pct_responders: number;
+	response: Record<ResponseMetricKey, MetricStat>;
+}
+
+export interface PerVideoRow extends PopulationStats {
+	condition: string;
+	image_set: string;
 	median_peak_dF_F0: number | null;
 	median_peak_frame: number | null;
 	median_auc: number | null;
+}
+
+export interface PerConditionRow extends PopulationStats {
+	condition: string;
+	n_videos: number;
 }
 
 export async function getVideoPerVideo(sessionId: string): Promise<{ videos: PerVideoRow[] }> {
 	return request(`/video/per-video/${sessionId}`);
 }
 
-export function videoExportUrl(sessionId: string, kind: 'summary' | 'traces'): string {
+export async function getVideoPerCondition(
+	sessionId: string
+): Promise<{ conditions: PerConditionRow[] }> {
+	return request(`/video/per-condition/${sessionId}`);
+}
+
+export interface MeanTrace {
+	frames: number[];
+	time_s: (number | null)[] | null;
+	mean: (number | null)[];
+	sem: (number | null)[];
+	n_cells: number;
+	stimulus_frame: number | null;
+	cells: 'responders' | 'all';
+}
+
+/** Population-average dF/F0 for one video, or a whole condition when baseName is null. */
+export async function getMeanTrace(
+	sessionId: string, condition: string, baseName: string | null,
+	cells: 'responders' | 'all' = 'responders'
+): Promise<MeanTrace> {
+	const q = new URLSearchParams({ cells });
+	if (baseName) q.set('image_set', baseName);
+	return request(`/video/mean-trace/${sessionId}/${encodeURIComponent(condition)}?${q}`);
+}
+
+export type VideoExportKind = 'summary' | 'per_video' | 'per_condition' | 'traces';
+
+export function videoExportUrl(sessionId: string, kind: VideoExportKind): string {
 	return `${BASE}/video/export/${sessionId}?kind=${kind}`;
+}
+
+/** ZIP of every calculated table: per cell, per video, per condition, traces. */
+export function videoExportAllUrl(sessionId: string): string {
+	return `${BASE}/video/export-all/${sessionId}`;
 }
 
 export type VideoHeat = 'none' | 'cell' | 'pixel';

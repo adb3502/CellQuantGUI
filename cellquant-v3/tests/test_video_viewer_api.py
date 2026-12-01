@@ -235,7 +235,7 @@ class TestVideoCsvExport:
         body = _run(_body(resp)).decode()
         assert body.splitlines()[0] == "Condition,ImageSet,CellID,peak_dF_F0"
         assert "attachment" in resp.headers["content-disposition"]
-        assert "video_summary" in resp.headers["content-disposition"]
+        assert "video_per_cell" in resp.headers["content-disposition"]
 
     def test_traces_csv(self, video_session):
         from cellquant.api.routers.video import export_video_csv

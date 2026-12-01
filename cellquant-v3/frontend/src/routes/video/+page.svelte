@@ -5,8 +5,12 @@
 	import {
 		runVideo, getVideoSummary, parseDoses, getSegmentationStatus,
 		getVideoTraceMatrix, getVideoInfo, videoOverlayUrl, videoFrameUrl, getActivityRange,
-		type VideoTraceMatrix, type VideoHeat
+		getVideoPerVideo, getVideoPerCondition,
+		type VideoTraceMatrix, type VideoHeat, type PerVideoRow, type PerConditionRow
 	} from '$lib/api/client';
+	import ResponseStatsTable from '$lib/components/video/ResponseStatsTable.svelte';
+	import MeanTraceChart from '$lib/components/video/MeanTraceChart.svelte';
+	import VideoExportButtons from '$lib/components/video/VideoExportButtons.svelte';
 	import { sessionId } from '$lib/stores/session';
 	import { conditions } from '$lib/stores/experiment';
 	import { videoTaskId, videoMode, videoSummary, frameIntervalS, doseTable, videoFocus } from '$lib/stores/video';
@@ -533,6 +537,9 @@
 		try {
 			const data = await getVideoSummary($sessionId);
 			videoSummary.set(data.rows ?? []);
+			const [v, c] = await Promise.all([getVideoPerVideo($sessionId), getVideoPerCondition($sessionId)]);
+			perVideo = v.videos;
+			perCondition = c.conditions;
 		} catch {
 			// No results yet for this session.
 		}
@@ -600,7 +607,22 @@
 				: a.CellID - b.CellID
 		)
 	);
-	let responders = $derived(currentSummary.filter((r) => (r.n_events ?? 0) > 0).length);
+	// Stimulus-locked responders; results from before that existed fall back to "has events".
+	let responders = $derived(currentSummary.filter((r) =>
+		r.is_responder !== undefined ? !!r.is_responder : (r.n_events ?? 0) > 0).length);
+	let perVideo = $state<PerVideoRow[]>([]);
+	let perCondition = $state<PerConditionRow[]>([]);
+	let responseRows = $derived.by(() => {
+		if (!current) return [];
+		const out: { label: string; sub?: string; stats: any }[] = [];
+		const v = perVideo.find((r) => r.condition === current!.condition && r.image_set === current!.baseName);
+		if (v) out.push({ label: 'This recording', sub: v.image_set, stats: v });
+		const c = perCondition.find((r) => r.condition === current!.condition);
+		if (c && c.n_videos > 1) out.push({ label: `All ${c.condition}`, sub: `${c.n_videos} recordings`, stats: c });
+		return out;
+	});
+	let tUnit = $derived(currentSummary.some((r) => r.latency_s !== null && r.latency_s !== undefined) ? 's' : 'frames');
+	const num = (v: any, d: number) => (v === null || v === undefined || Number.isNaN(v) ? '–' : Number(v).toFixed(d));
 	let timeLabel = $derived(intervalS ? `${(frame * intervalS).toFixed(2)} s` : '');
 </script>
 
@@ -682,15 +704,29 @@
 								</span>
 							{/if}
 						</div>
-					{:else if baselineMode === 'stim_frame'}
-						<div class="form-field">
-							<label class="field-label font-ui" for="v-stim">Stimulus frame</label>
-							<input id="v-stim" type="number" class="field-input font-mono" bind:value={stimFrame} min="1" />
-							<button class="btn-link font-ui" type="button" onclick={() => (stimFrame = frame)}>
-								Use frame shown in preview ({frame})
-							</button>
-						</div>
 					{/if}
+
+					<div class="form-field">
+						<label class="field-label font-ui" for="v-stim">
+							Stimulus frame{baselineMode === 'stim_frame' ? '' : ' (optional)'}
+						</label>
+						<input id="v-stim" type="number" class="field-input font-mono" bind:value={stimFrame} min="1"
+							placeholder="Not set" />
+						<button class="btn-link font-ui" type="button" onclick={() => (stimFrame = frame)}>
+							Use frame shown in preview ({frame})
+						</button>
+						<span class="field-hint font-ui" class:warn={stimFrame === null && baselineMode !== 'fraction'}>
+							{#if stimFrame !== null}
+								When the agonist / stimulus was added. Response time is measured from here; activity
+								before it is spontaneous and doesn't count as a response.
+							{:else if baselineMode === 'auto'}
+								Not set: response time can't be measured with auto-detected baselines.
+							{:else}
+								Not set: the end of the baseline window is treated as the stimulus. Scrub the preview
+								to the frame where the agonist went in and set it here.
+							{/if}
+						</span>
+					</div>
 
 					<div class="form-field">
 						<label class="field-label font-ui" for="v-int">Frame interval (s)</label>
@@ -702,11 +738,14 @@
 					</div>
 
 					<div class="form-field">
-						<label class="field-label font-ui" for="v-sig">Event threshold</label>
+						<label class="field-label font-ui" for="v-sig">Response threshold</label>
 						<div class="range-row">
 							<input id="v-sig" type="range" class="field-range" bind:value={thresholdSigma} min="1" max="8" step="0.5" />
 							<span class="field-value font-mono">{thresholdSigma.toFixed(1)}σ</span>
 						</div>
+						<span class="field-hint font-ui">
+							A cell responds when ΔF/F₀ stays above this many noise SDs for 3+ frames after the stimulus.
+						</span>
 					</div>
 				</div>
 
@@ -919,13 +958,29 @@
 			{/if}
 		</section>
 
+		<!-- ── Population response ───────────────────────────── -->
+		{#if current && responseRows.length > 0}
+			<section class="panel">
+				<h2 class="section-header">
+					Response summary
+					<span class="muted font-ui header-sub">
+						<a href="/results">all conditions in Results</a>
+					</span>
+				</h2>
+				<div class="export-row"><VideoExportButtons sessionId={$sessionId!} /></div>
+				<ResponseStatsTable rows={responseRows} />
+				<h3 class="sub-header font-ui">Mean response</h3>
+				<MeanTraceChart sessionId={$sessionId!} condition={current.condition} baseName={current.baseName} refresh={runStamp} />
+			</section>
+		{/if}
+
 		<!-- ── Per-cell results ───────────────────────────────── -->
 		{#if currentSummary.length > 0}
 			<section class="panel">
 				<h2 class="section-header">
 					Per-cell results
 					<span class="muted font-ui header-sub">
-						{currentSummary.length} cells · {responders} with events ·
+						{currentSummary.length} cells · {responders} responding ·
 						<a href="/results">all videos in Results</a>
 					</span>
 				</h2>
@@ -939,8 +994,13 @@
 					<table class="data-table font-ui">
 						<thead>
 							<tr>
-								<th>Cell</th><th class="r">Peak ΔF/F₀</th><th class="r">Peak frame</th>
-								<th class="r">AUC</th><th class="r">Events</th><th class="r">SNR</th>
+								<th>Cell</th><th>Responds</th>
+								<th class="r" title="Stimulus to response onset">Response time ({tUnit})</th>
+								<th class="r" title="Peak ΔF/F₀ after the stimulus">Amplitude</th>
+								<th class="r" title="Width of the main peak at half height">Duration ({tUnit})</th>
+								<th class="r" title="Separate peaks after the stimulus">Oscillations</th>
+								<th class="r">Peak frame</th>
+								<th class="r">AUC</th><th class="r">SNR</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -952,16 +1012,21 @@
 										{r.CellID}
 									</button>
 								</td>
-									<td class="r font-mono">{r.peak_dF_F0?.toFixed(3) ?? '–'}</td>
+									<td>{r.is_responder ? 'Yes' : r.is_responder === false ? '–' : ''}</td>
+									<td class="r font-mono">{num(tUnit === 's' ? r.latency_s : r.latency_frames, 1)}</td>
+									<td class="r font-mono">{num(r.amplitude_dF_F0 ?? r.peak_dF_F0, 3)}</td>
+									<td class="r font-mono" title={r.duration_truncated ? 'Still above half-height at the end of the recording: a lower bound' : ''}>
+										{num(tUnit === 's' ? r.fwhm_s : r.fwhm_frames, 1)}{r.duration_truncated ? '+' : ''}
+									</td>
+									<td class="r font-mono">{r.is_responder ? r.n_oscillations : '–'}</td>
 									<td class="r font-mono">
 										<button class="btn-link font-mono" title="Show this frame"
 											onclick={() => { frame = r.peak_frame ?? 0; playing = false; viewMode = 'frames'; }}>
 											{r.peak_frame ?? '–'}
 										</button>
 									</td>
-									<td class="r font-mono">{r.auc?.toFixed(2) ?? '–'}</td>
-									<td class="r font-mono">{r.n_events ?? 0}</td>
-									<td class="r font-mono">{r.snr?.toFixed(1) ?? '–'}</td>
+									<td class="r font-mono">{num(r.auc, 2)}</td>
+									<td class="r font-mono">{num(r.snr, 1)}</td>
 								</tr>
 							{/each}
 						</tbody>
@@ -1348,6 +1413,14 @@
 	}
 	.field-hint.warn {
 		color: #c98a2b;
+	}
+	.export-row {
+		margin-bottom: 12px;
+	}
+	.sub-header {
+		font-size: 13px;
+		font-weight: 600;
+		margin: 20px 0 8px;
 	}
 	.caption {
 		font-size: 12px;

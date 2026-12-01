@@ -987,6 +987,41 @@ def _persist_video_artifacts(session, condition, base_name, masks, projection):
               f"for {condition}/{base_name}: {exc}")
 
 
+def _response_columns(r) -> dict:
+    """Stimulus-locked response metrics as summary-table columns.
+
+    Times here count from the stimulus. The older time_to_peak_s column
+    counts from frame 0, hence the explicit _from_stim names.
+    """
+    nan = float("nan")
+
+    def v(x):
+        return nan if x is None else x
+
+    if r is None:
+        return {"is_responder": False}
+    return {
+        "stimulus_frame": v(r.stimulus_frame),
+        "response_threshold_dF_F0": r.threshold,
+        "is_responder": bool(r.is_responder),
+        "onset_frame": v(r.onset_frame),
+        "latency_frames": v(r.latency_frames),
+        "latency_s": v(r.latency_s),
+        "amplitude_dF_F0": r.amplitude,
+        "time_to_peak_from_stim_frames": v(r.time_to_peak_frames),
+        "time_to_peak_from_stim_s": v(r.time_to_peak_s),
+        "fwhm_frames": v(r.fwhm_frames),
+        "fwhm_s": v(r.fwhm_s),
+        "duration_truncated": bool(r.duration_truncated),
+        "time_above_threshold_frames": v(r.time_above_frames),
+        "time_above_threshold_s": v(r.time_above_s),
+        "n_oscillations": int(r.n_oscillations),
+        "oscillation_freq_per_min": v(r.oscillation_freq_per_min),
+        "mean_interpeak_frames": v(r.mean_interpeak_frames),
+        "mean_interpeak_s": v(r.mean_interpeak_s),
+    }
+
+
 def _build_trace_tables(stack, masks, condition, image_set, config,
                         subtract_background=True):
     """Build the long traces table and the per-cell summary table."""
@@ -1043,6 +1078,7 @@ def _build_trace_tables(stack, masks, condition, image_set, config,
             "snr": summary.snr,
             "n_events": summary.n_events,
             "event_freq_hz": summary.event_freq_hz,
+            **_response_columns(summary.response),
         })
 
     return pd.DataFrame(trace_rows), pd.DataFrame(summary_rows)

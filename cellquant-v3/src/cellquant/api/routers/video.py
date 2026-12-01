@@ -1,4 +1,6 @@
 """Video analytics endpoints."""
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException
 
 from cellquant.api.dependencies import get_session, get_task_queue
@@ -11,6 +13,17 @@ from cellquant.api.schemas.video import (
 from cellquant.tasks.worker import run_video_task
 
 router = APIRouter(prefix="/video", tags=["video"])
+
+
+def _records(df):
+    """DataFrame rows as JSON-safe dicts: NaN becomes null.
+
+    Starlette refuses NaN outright, and NaN is normal here (a silent cell
+    has no latency, a cell without events no decay fit).
+    """
+    import pandas as pd
+
+    return df.astype(object).where(pd.notna(df), None).to_dict(orient="records")
 
 
 @router.post("/run", response_model=VideoRunResponse)
@@ -35,7 +48,7 @@ async def get_video_summary(session_id: str):
     df = session.trace_summary_df
     if df is None or df.empty:
         raise HTTPException(404, "No video results for this session")
-    return {"rows": df.to_dict(orient="records"), "n_cells": len(df)}
+    return {"rows": _records(df), "n_cells": len(df)}
 
 
 @router.get("/traces/{session_id}/{condition}")
@@ -47,7 +60,7 @@ async def get_traces(session_id: str, condition: str):
     subset = df[df["Condition"] == condition]
     if subset.empty:
         raise HTTPException(404, f"No traces for condition {condition}")
-    return {"rows": subset.to_dict(orient="records")}
+    return {"rows": _records(subset)}
 
 
 @router.get("/parse-doses/{session_id}", response_model=DoseTableResponse)
@@ -336,6 +349,175 @@ async def get_trace_matrix(session_id: str, condition: str, base_name: str):
     }
 
 
+def _num(v):
+    import math
+
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(v) else v
+
+
+# Per-cell response metrics summarised across a population. Each is
+# averaged over RESPONDING cells only: a silent cell has no latency or
+# duration, and its near-zero amplitude would only dilute the response.
+RESPONSE_METRICS = [
+    "latency_s", "latency_frames",
+    "amplitude_dF_F0",
+    "time_to_peak_from_stim_s", "time_to_peak_from_stim_frames",
+    "fwhm_s", "fwhm_frames",
+    "time_above_threshold_s", "time_above_threshold_frames",
+    "n_oscillations", "oscillation_freq_per_min",
+    "mean_interpeak_s", "mean_interpeak_frames",
+]
+
+
+def _responder_mask(g):
+    if "is_responder" in g:
+        return g["is_responder"].fillna(False).astype(bool)
+    # Results from before stimulus-locked metrics existed.
+    if "n_events" in g:
+        return g["n_events"].fillna(0) > 0
+    return g["CellID"] != g["CellID"]
+
+
+def _population_stats(g) -> dict:
+    """Counts plus mean / SEM / median of each response metric (responders)."""
+    import numpy as np
+
+    n = int(len(g))
+    resp = _responder_mask(g)
+    n_resp = int(resp.sum())
+    r = g[resp]
+    stats = {}
+    for col in RESPONSE_METRICS:
+        vals = (r[col].astype(float).dropna().to_numpy()
+                if col in r else np.array([]))
+        k = int(vals.size)
+        stats[col] = {
+            "n": k,
+            "mean": _num(vals.mean()) if k else None,
+            "sem": _num(vals.std(ddof=1) / np.sqrt(k)) if k > 1 else None,
+            "median": _num(np.median(vals)) if k else None,
+        }
+    return {
+        "n_cells": n,
+        "n_responders": n_resp,
+        "pct_responders": round(100.0 * n_resp / n, 2) if n else 0.0,
+        "response": stats,
+    }
+
+
+@router.get("/per-condition/{session_id}")
+async def get_per_condition_summary(session_id: str):
+    """Cells pooled across every recording of a condition."""
+    session = get_session(session_id)
+    df = session.trace_summary_df
+    if df is None or df.empty:
+        raise HTTPException(404, "No video results for this session")
+    return {"conditions": _per_condition_rows(df)}
+
+
+def _per_condition_rows(df) -> list:
+    rows = []
+    for cond, g in df.groupby("Condition", sort=True):
+        rows.append({
+            "condition": cond,
+            "n_videos": int(g["ImageSet"].nunique()),
+            **_population_stats(g),
+        })
+    return rows
+
+
+def _per_video_rows(df) -> list:
+    rows = []
+    for (cond, image_set), g in df.groupby(["Condition", "ImageSet"], sort=True):
+        rows.append({
+            "condition": cond,
+            "image_set": image_set,
+            **_population_stats(g),
+            # Median, ignoring NaN: one cell with no detectable peak must not
+            # drag a recording's value to zero.
+            "median_peak_dF_F0": _num(g["peak_dF_F0"].median()) if "peak_dF_F0" in g else None,
+            "median_peak_frame": _num(g["peak_frame"].median()) if "peak_frame" in g else None,
+            "median_auc": _num(g["auc"].median()) if "auc" in g else None,
+        })
+    return rows
+
+
+def _flatten_stats(rows: list):
+    """Population rows as a flat table: latency_s_mean, latency_s_sem, ..."""
+    import pandas as pd
+
+    flat = []
+    for r in rows:
+        out = {k: v for k, v in r.items() if k != "response"}
+        for metric, st in r["response"].items():
+            for stat in ("mean", "sem", "median", "n"):
+                out[f"{metric}_{stat}"] = st[stat]
+        flat.append(out)
+    return pd.DataFrame(flat)
+
+
+@router.get("/mean-trace/{session_id}/{condition}")
+async def get_mean_trace(session_id: str, condition: str,
+                         image_set: Optional[str] = None,
+                         cells: str = "responders"):
+    """Population-average dF/F0 over time, with SEM, for one video or a
+    whole condition. Videos are aligned frame by frame, so pooling assumes
+    the same acquisition timing (and stimulus frame) in every recording.
+    """
+    import numpy as np
+
+    if cells not in ("responders", "all"):
+        raise HTTPException(400, "cells must be 'responders' or 'all'")
+    session = get_session(session_id)
+    tdf, sdf = session.traces_df, session.trace_summary_df
+    if tdf is None or tdf.empty or sdf is None or sdf.empty:
+        raise HTTPException(404, "No video results for this session")
+
+    sub = tdf[tdf["Condition"] == condition]
+    summ = sdf[sdf["Condition"] == condition]
+    if image_set is not None:
+        sub = sub[sub["ImageSet"] == image_set]
+        summ = summ[summ["ImageSet"] == image_set]
+    if sub.empty:
+        raise HTTPException(404, f"No traces for {condition}/{image_set or '*'}")
+
+    if cells == "responders":
+        keep = summ[_responder_mask(summ)][["ImageSet", "CellID"]]
+        sub = sub.merge(keep, on=["ImageSet", "CellID"], how="inner")
+
+    stim = (session.video_params or {}).get("stim_frame")
+    if sub.empty:
+        return {"frames": [], "time_s": None, "mean": [], "sem": [],
+                "n_cells": 0, "stimulus_frame": stim, "cells": cells}
+
+    wide = sub.pivot_table(index="Frame", columns=["ImageSet", "CellID"],
+                           values="dF_F0").sort_index()
+    arr = wide.to_numpy(dtype=float)
+    k = np.sum(np.isfinite(arr), axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.nanmean(arr, axis=1)
+        sem = np.where(k > 1, np.nanstd(arr, axis=1, ddof=1) / np.sqrt(k), np.nan)
+
+    time_s = None
+    if "Time_s" in sub.columns and sub["Time_s"].notna().any():
+        t = sub.groupby("Frame")["Time_s"].first().reindex(wide.index)
+        time_s = [_num(v) for v in t]
+
+    return {
+        "frames": [int(f) for f in wide.index],
+        "time_s": time_s,
+        "mean": [_num(v) for v in mean],
+        "sem": [_num(v) for v in sem],
+        "n_cells": int(arr.shape[1]),
+        "stimulus_frame": stim,
+        "cells": cells,
+    }
+
+
 @router.get("/per-video/{session_id}")
 async def get_per_video_summary(session_id: str):
     """One row per recording: how many cells, how many responded, how strongly.
@@ -343,53 +525,51 @@ async def get_per_video_summary(session_id: str):
     Backs the Results page, where comparing recordings across a dose series
     matters more than any single cell.
     """
-    import math
 
     session = get_session(session_id)
     df = session.trace_summary_df
     if df is None or df.empty:
         raise HTTPException(404, "No video results for this session")
 
-    def _num(v):
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
-            return None
-        return None if math.isnan(v) else v
+    return {"videos": _per_video_rows(df)}
 
-    rows = []
-    for (cond, image_set), g in df.groupby(["Condition", "ImageSet"], sort=True):
-        n = int(len(g))
-        responders = int((g["n_events"].fillna(0) > 0).sum()) if "n_events" in g else 0
-        rows.append({
-            "condition": cond,
-            "image_set": image_set,
-            "n_cells": n,
-            "n_responders": responders,
-            "pct_responders": round(100.0 * responders / n, 2) if n else 0.0,
-            # Median, ignoring NaN: one cell with no detectable peak must not
-            # drag a recording's value to zero.
-            "median_peak_dF_F0": _num(g["peak_dF_F0"].median()) if "peak_dF_F0" in g else None,
-            "median_peak_frame": _num(g["peak_frame"].median()) if "peak_frame" in g else None,
-            "median_auc": _num(g["auc"].median()) if "auc" in g else None,
-        })
-    return {"videos": rows}
+
+def _export_tables(session) -> dict:
+    """Every calculated table that exists, by file name. 404 if none do."""
+    summ, traces = session.trace_summary_df, session.traces_df
+    tables = {}
+    if summ is not None and not summ.empty:
+        tables["video_per_cell.csv"] = summ
+        tables["video_per_video.csv"] = _flatten_stats(_per_video_rows(summ))
+        tables["video_per_condition.csv"] = _flatten_stats(_per_condition_rows(summ))
+    if traces is not None and not traces.empty:
+        tables["video_traces.csv"] = traces
+    if not tables:
+        raise HTTPException(404, "No video results for this session")
+    return tables
+
+
+EXPORT_KINDS = {
+    "summary": "video_per_cell.csv",
+    "per_video": "video_per_video.csv",
+    "per_condition": "video_per_condition.csv",
+    "traces": "video_traces.csv",
+}
 
 
 @router.get("/export/{session_id}")
 async def export_video_csv(session_id: str, kind: str = "summary"):
-    """Download per-cell summaries or the full per-frame traces as CSV."""
+    """One results table as CSV: per cell, per video, per condition, or the
+    full per-frame traces."""
     import io as _io
 
     from fastapi.responses import StreamingResponse
 
+    if kind not in EXPORT_KINDS:
+        raise HTTPException(400, f"kind must be one of {', '.join(EXPORT_KINDS)}")
     session = get_session(session_id)
-    if kind == "summary":
-        df, name = session.trace_summary_df, "video_summary.csv"
-    elif kind == "traces":
-        df, name = session.traces_df, "video_traces.csv"
-    else:
-        raise HTTPException(400, "kind must be 'summary' or 'traces'")
+    name = EXPORT_KINDS[kind]
+    df = _export_tables(session).get(name)
     if df is None or df.empty:
         raise HTTPException(404, "No video results for this session")
 
@@ -399,4 +579,25 @@ async def export_video_csv(session_id: str, kind: str = "summary"):
         iter([buf.getvalue()]),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get("/export-all/{session_id}")
+async def export_video_all(session_id: str):
+    """Every calculated table in one ZIP of CSVs."""
+    import io as _io
+    import zipfile
+
+    from fastapi.responses import StreamingResponse
+
+    session = get_session(session_id)
+    tables = _export_tables(session)
+    buf = _io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, df in tables.items():
+            z.writestr(name, df.to_csv(index=False))
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="video_results.zip"'},
     )
