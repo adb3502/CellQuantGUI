@@ -22,7 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -37,14 +37,9 @@ use windows::Win32::System::Threading::{
     OpenThread, ResumeThread, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED,
     THREAD_SUSPEND_RESUME,
 };
-use windows::Win32::System::WindowsProgramming::GetUserNameW;
 
 /// How often readiness and liveness are checked.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
-/// How long a starting engine has to answer `/api/health`.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A second crash within this long of the first one is not restarted.
-const RESTART_WINDOW: Duration = Duration::from_secs(60);
 /// Per-request limit for a health check.
 const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long to wait for the engine's processes to disappear after a kill.
@@ -60,6 +55,59 @@ pub struct EngineSpec {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// Where this Windows user's engine logs go (see [`engine_log_dir`]).
+    pub log_dir: PathBuf,
+    /// Built-in model weights shipped next to the app, which ordinary users
+    /// cannot write. `None` (development) means `<data_dir>\models`.
+    pub models_dir: Option<PathBuf>,
+}
+
+/// Timings the supervisor works to; tests shorten them.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// How long a starting engine has to answer `/api/health`.
+    pub ready: Duration,
+    /// A second crash within this long of the first one is not restarted.
+    pub restart_window: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts { ready: Duration::from_secs(60), restart_window: Duration::from_secs(60) }
+    }
+}
+
+/// This Windows user's engine log directory: `CELLQUANT_LOG_DIR`, else
+/// `%LOCALAPPDATA%\CellQuant\logs`. Per user, so other users of the
+/// machine cannot read what the engine logs.
+pub fn engine_log_dir() -> PathBuf {
+    log_dir_from(std::env::var_os("CELLQUANT_LOG_DIR"), std::env::var_os("LOCALAPPDATA"))
+}
+
+fn log_dir_from(override_dir: Option<OsString>, local_app_data: Option<OsString>) -> PathBuf {
+    if let Some(dir) = override_dir.filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let base = local_app_data.filter(|d| !d.is_empty()).map(PathBuf::from);
+    base.unwrap_or_else(std::env::temp_dir).join("CellQuant").join("logs")
+}
+
+/// Today's engine log in `log_dir`: `engine-<YYYYMMDD>.log`.
+pub fn engine_log_path(log_dir: &Path) -> PathBuf {
+    let day = chrono::Local::now().format("%Y%m%d");
+    log_dir.join(format!("engine-{day}.log"))
+}
+
+/// The installed `<exe_dir>\models`, if there is one.
+fn installed_models_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let models = exe_dir.join("models");
+    models.is_dir().then_some(models)
+}
+
+/// The engine's `CELLPOSE_LOCAL_MODELS_PATH`.
+fn models_path(spec: &EngineSpec, data_dir: &Path) -> PathBuf {
+    spec.models_dir.clone().unwrap_or_else(|| data_dir.join("models"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +131,7 @@ impl std::error::Error for EngineError {}
 /// named by `CELLQUANT_DEV_PYTHON` (with `PYTHONPATH` from `CELLQUANT_DEV_SRC`).
 pub fn resolve_engine(exe_dir: &Path) -> Result<EngineSpec, EngineError> {
     let serve_args = || ["-m", "cellquant.cli", "serve"].map(String::from).to_vec();
+    let models_dir = installed_models_dir(exe_dir);
 
     let engine_dir = exe_dir.join("engine");
     let installed = engine_dir.join("python.exe");
@@ -92,6 +141,8 @@ pub fn resolve_engine(exe_dir: &Path) -> Result<EngineSpec, EngineError> {
             args: serve_args(),
             cwd: Some(engine_dir),
             env: Vec::new(),
+            log_dir: engine_log_dir(),
+            models_dir,
         });
     }
 
@@ -101,7 +152,14 @@ pub fn resolve_engine(exe_dir: &Path) -> Result<EngineSpec, EngineError> {
             .map(|src| ("PYTHONPATH".to_string(), src.to_string_lossy().into_owned()))
             .into_iter()
             .collect();
-        return Ok(EngineSpec { python: PathBuf::from(python), args: serve_args(), cwd: None, env });
+        return Ok(EngineSpec {
+            python: PathBuf::from(python),
+            args: serve_args(),
+            cwd: None,
+            env,
+            log_dir: engine_log_dir(),
+            models_dir,
+        });
     }
 
     Err(EngineError::NotFound(format!(
@@ -152,6 +210,17 @@ impl Supervisor {
         data_dir: PathBuf,
         on_change: impl Fn(EngineInfo) + Send + Sync + 'static,
     ) -> Arc<Supervisor> {
+        Self::start_with_timeouts(spec, data_dir, Timeouts::default(), on_change)
+    }
+
+    /// [`Supervisor::start`] with non-default timings, for tests.
+    #[doc(hidden)]
+    pub fn start_with_timeouts(
+        spec: EngineSpec,
+        data_dir: PathBuf,
+        timeouts: Timeouts,
+        on_change: impl Fn(EngineInfo) + Send + Sync + 'static,
+    ) -> Arc<Supervisor> {
         let token = new_token();
         let shared = Arc::new(Shared {
             info: Mutex::new(EngineInfo {
@@ -159,7 +228,7 @@ impl Supervisor {
                 base_url: String::new(),
                 token: token.clone(),
                 error: None,
-                log_path: engine_log_path(&data_dir).display().to_string(),
+                log_path: engine_log_path(&spec.log_dir).display().to_string(),
             }),
             on_change: Box::new(on_change),
             requests: Mutex::new(Requests::default()),
@@ -176,6 +245,7 @@ impl Supervisor {
             spec,
             data_dir,
             token,
+            timeouts,
         };
         let handle = thread::Builder::new()
             .name("engine-supervisor".into())
@@ -194,8 +264,9 @@ impl Supervisor {
         self.shared.request(|r| r.restart = true);
     }
 
-    /// Kill the engine and stop supervising. Blocks until the engine's
-    /// processes are gone. Idempotent.
+    /// Kill the engine and stop supervising. Idempotent. The first call
+    /// blocks until the engine's processes are gone and the worker has
+    /// finished; a concurrent second call returns without waiting.
     pub fn shutdown(&self) {
         self.shared.request(|r| r.stop = true);
         self.kill_engine_processes();
@@ -282,6 +353,11 @@ impl Shared {
         }
     }
 
+    /// Whether a stop is pending (without consuming a pending restart).
+    fn stop_requested(&self) -> bool {
+        lock(&self.requests).stop
+    }
+
     /// Update the info and report the new value (outside the lock).
     fn publish(&self, update: impl FnOnce(&mut EngineInfo)) {
         let snapshot = {
@@ -296,6 +372,7 @@ impl Shared {
 /// A launched engine process.
 struct Engine {
     child: Child,
+    port: u16,
     base_url: String,
     log: EngineLog,
 }
@@ -317,6 +394,7 @@ struct Worker {
     spec: EngineSpec,
     data_dir: PathBuf,
     token: String,
+    timeouts: Timeouts,
 }
 
 impl Worker {
@@ -335,17 +413,25 @@ impl Worker {
 
         // When the engine last crashed and was restarted automatically.
         let mut auto_restarted_at: Option<Instant> = None;
+        // The previous engine's port; a relaunch always gets a different one.
+        let mut last_port: Option<u16> = None;
         loop {
-            let end = match self.launch() {
+            let end = match self.launch(last_port) {
                 Ok(mut engine) => {
+                    last_port = Some(engine.port);
                     let end = self.supervise(&mut engine, &http);
                     self.kill(&mut engine);
+                    let window = self.timeouts.restart_window;
                     let crashed_recently =
-                        auto_restarted_at.is_some_and(|at| at.elapsed() < RESTART_WINDOW);
+                        auto_restarted_at.is_some_and(|at| at.elapsed() < window);
                     match end {
-                        End::Exited if crashed_recently => End::Failed(
-                            engine.log.fail("engine exited again within 60 s; not restarting"),
-                        ),
+                        // A shutdown can kill the engine just before `watch`
+                        // sees the request: that is not a crash.
+                        End::Exited if self.shared.stop_requested() => End::Request(Request::Stop),
+                        End::Exited if crashed_recently => End::Failed(engine.log.fail(&format!(
+                            "engine exited again within {} s; not restarting",
+                            window.as_secs()
+                        ))),
                         End::Exited => {
                             engine.log.note("engine exited unexpectedly; restarting it");
                             auto_restarted_at = Some(Instant::now());
@@ -389,10 +475,15 @@ impl Worker {
         });
     }
 
-    /// Start a new engine process on a free port, inside the job.
-    fn launch(&self) -> Result<Engine, End> {
-        let log = EngineLog::open(&self.data_dir).map_err(End::Failed)?;
-        let port = free_port().map_err(|e| End::Failed(log.fail(&format!("no free port: {e}"))))?;
+    /// Start a new engine process on a free port other than `previous_port`,
+    /// inside a fresh job.
+    fn launch(&self, previous_port: Option<u16>) -> Result<Engine, End> {
+        if self.shared.stop_requested() {
+            return Err(End::Request(Request::Stop));
+        }
+        let log = EngineLog::open(&self.spec.log_dir).map_err(End::Failed)?;
+        let port = free_port_except(previous_port)
+            .map_err(|e| End::Failed(log.fail(&format!("no free port: {e}"))))?;
         let base_url = format!("http://127.0.0.1:{port}");
         self.shared.publish(|info| {
             info.state = EngineState::Starting;
@@ -408,7 +499,8 @@ impl Worker {
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
             .env("CELLQUANT_LAUNCH_TOKEN", &self.token)
             .env("CELLQUANT_DATA_DIR", &self.data_dir)
-            .env("CELLPOSE_LOCAL_MODELS_PATH", self.data_dir.join("models"))
+            .env("CELLQUANT_LOG_DIR", &self.spec.log_dir)
+            .env("CELLPOSE_LOCAL_MODELS_PATH", models_path(&self.spec, &self.data_dir))
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::null());
@@ -427,7 +519,7 @@ impl Worker {
         let child = spawn_in_job(&mut command, &job).map_err(|e| End::Failed(log.fail(&e)))?;
         // The previous engine's job, if any, was emptied and closed by `kill`.
         *lock(&supervisor.job) = Some(job);
-        Ok(Engine { child, base_url, log })
+        Ok(Engine { child, port, base_url, log })
     }
 
     /// Poll `/api/health` until it answers 200, the process exits, or time runs out.
@@ -436,7 +528,7 @@ impl Worker {
         engine: &mut Engine,
         http: &reqwest::blocking::Client,
     ) -> Result<(), End> {
-        let deadline = Instant::now() + READY_TIMEOUT;
+        let deadline = Instant::now() + self.timeouts.ready;
         let health = format!("{}/api/health", engine.base_url);
         loop {
             if let Some(request) = self.shared.wait(Some(Duration::ZERO)) {
@@ -452,7 +544,7 @@ impl Worker {
             if Instant::now() >= deadline {
                 let message = format!(
                     "engine did not answer /api/health within {} s",
-                    READY_TIMEOUT.as_secs()
+                    self.timeouts.ready.as_secs()
                 );
                 return Err(End::Failed(engine.log.fail(&message)));
             }
@@ -495,10 +587,10 @@ struct EngineLog {
 }
 
 impl EngineLog {
-    fn open(data_dir: &Path) -> Result<Self, String> {
-        let path = engine_log_path(data_dir);
-        let dir = path.parent().expect("log path has a parent");
-        fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    fn open(log_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(log_dir)
+            .map_err(|e| format!("could not create {}: {e}", log_dir.display()))?;
+        let path = engine_log_path(log_dir);
         let file =
             Self::append(&path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
         let start = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -549,31 +641,25 @@ impl EngineLog {
     }
 }
 
-/// `<data_dir>\logs\engine-<windows user>-<YYYYMMDD>.log`
-fn engine_log_path(data_dir: &Path) -> PathBuf {
-    let day = chrono::Local::now().format("%Y%m%d");
-    data_dir.join("logs").join(format!("engine-{}-{day}.log", windows_user()))
-}
-
-fn windows_user() -> String {
-    let mut buffer = [0u16; 257]; // UNLEN + 1
-    let mut len = buffer.len() as u32;
-    // SAFETY: `buffer` is valid for `len` UTF-16 units.
-    let ok = unsafe { GetUserNameW(Some(PWSTR(buffer.as_mut_ptr())), &mut len) }.is_ok();
-    if ok && len > 1 {
-        // `len` counts the terminating NUL.
-        return String::from_utf16_lossy(&buffer[..len as usize - 1]);
-    }
-    std::env::var("USERNAME").unwrap_or_else(|_| "unknown".into())
-}
-
 /// 32 random bytes as lowercase hex.
 fn new_token() -> String {
     let bytes: [u8; 32] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A loopback port nothing listens on right now.
+/// A loopback port nothing listens on right now, other than `previous`
+/// (the OS could hand back the port a just-killed engine released).
+fn free_port_except(previous: Option<u16>) -> std::io::Result<u16> {
+    let mut port = free_port()?;
+    for _ in 0..16 {
+        if Some(port) != previous {
+            break;
+        }
+        port = free_port()?;
+    }
+    Ok(port)
+}
+
 fn free_port() -> std::io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(listener.local_addr()?.port())
@@ -727,18 +813,83 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn installed_engine_wins_and_runs_the_cli() {
-        let exe_dir = std::env::temp_dir().join(format!("cq resolve {}", std::process::id()));
+    /// A fake installed layout: `<dir>\engine\python.exe`, plus `<dir>\models` if asked.
+    fn installed_layout(name: &str, with_models: bool) -> PathBuf {
+        let exe_dir =
+            std::env::temp_dir().join(format!("cq resolve {name} {}", std::process::id()));
+        let _ = fs::remove_dir_all(&exe_dir);
         fs::create_dir_all(exe_dir.join("engine")).unwrap();
         fs::write(exe_dir.join("engine").join("python.exe"), b"").unwrap();
+        if with_models {
+            fs::create_dir_all(exe_dir.join("models")).unwrap();
+        }
+        exe_dir
+    }
 
+    #[test]
+    fn installed_engine_wins_and_runs_the_cli() {
+        let exe_dir = installed_layout("cli", false);
         let spec = resolve_engine(&exe_dir).unwrap();
         fs::remove_dir_all(&exe_dir).unwrap();
 
         assert_eq!(spec.python, exe_dir.join("engine").join("python.exe"));
         assert_eq!(spec.args, ["-m", "cellquant.cli", "serve"]);
         assert_eq!(spec.cwd, Some(exe_dir.join("engine")));
+        assert_eq!(spec.log_dir, engine_log_dir());
+    }
+
+    #[test]
+    fn models_come_from_the_install_dir_when_it_has_them() {
+        let exe_dir = installed_layout("models", true);
+        let spec = resolve_engine(&exe_dir).unwrap();
+        fs::remove_dir_all(&exe_dir).unwrap();
+
+        let data_dir = Path::new(r"C:\ProgramData\CellQuant");
+        assert_eq!(spec.models_dir, Some(exe_dir.join("models")));
+        assert_eq!(models_path(&spec, data_dir), exe_dir.join("models"));
+    }
+
+    #[test]
+    fn models_fall_back_to_the_data_dir_without_an_installed_models_dir() {
+        let exe_dir = installed_layout("no models", false);
+        let spec = resolve_engine(&exe_dir).unwrap();
+        fs::remove_dir_all(&exe_dir).unwrap();
+
+        let data_dir = Path::new(r"C:\ProgramData\CellQuant");
+        assert_eq!(spec.models_dir, None);
+        assert_eq!(models_path(&spec, data_dir), data_dir.join("models"));
+    }
+
+    #[test]
+    fn log_dir_is_per_user_unless_overridden() {
+        let local = Some(OsString::from(r"C:\Users\Saini Lab\AppData\Local"));
+        assert_eq!(
+            log_dir_from(None, local.clone()),
+            PathBuf::from(r"C:\Users\Saini Lab\AppData\Local\CellQuant\logs")
+        );
+        assert_eq!(
+            log_dir_from(Some(OsString::from(r"D:\cq logs")), local.clone()),
+            PathBuf::from(r"D:\cq logs")
+        );
+        assert_eq!(
+            log_dir_from(Some(OsString::new()), local),
+            PathBuf::from(r"C:\Users\Saini Lab\AppData\Local\CellQuant\logs")
+        );
+    }
+
+    #[test]
+    fn log_file_is_named_by_day_only() {
+        let day = chrono::Local::now().format("%Y%m%d").to_string();
+        let path = engine_log_path(Path::new(r"C:\logs"));
+        assert_eq!(path, PathBuf::from(format!(r"C:\logs\engine-{day}.log")));
+    }
+
+    #[test]
+    fn free_port_avoids_the_previous_port() {
+        let previous = free_port().unwrap();
+        for _ in 0..20 {
+            assert_ne!(free_port_except(Some(previous)).unwrap(), previous);
+        }
     }
 
     #[test]

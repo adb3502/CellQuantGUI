@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 ECHOED_ENV = (
     "CELLQUANT_LAUNCH_TOKEN",
     "CELLQUANT_DATA_DIR",
+    "CELLQUANT_LOG_DIR",
     "CELLPOSE_LOCAL_MODELS_PATH",
     "PYTHONUNBUFFERED",
     "PYTHONIOENCODING",

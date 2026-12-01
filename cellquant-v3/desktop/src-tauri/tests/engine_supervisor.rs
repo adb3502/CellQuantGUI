@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use cellquant_desktop_lib::engine::{
-    resolve_engine, EngineError, EngineInfo, EngineSpec, EngineState, Supervisor,
+    resolve_engine, EngineError, EngineInfo, EngineSpec, EngineState, Supervisor, Timeouts,
 };
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
@@ -33,12 +33,17 @@ fn fake_engine() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("fake_engine.py")
 }
 
-fn spec_for(script: &Path, env: &[(&str, &str)]) -> EngineSpec {
+/// A spec running `script`, logging to `<test_dir>\User Logs`. That is the
+/// per-test equivalent of `CELLQUANT_LOG_DIR` (tests run in parallel, so
+/// they cannot share one process environment variable).
+fn spec_for(script: &Path, env: &[(&str, &str)], test_dir: &Path) -> EngineSpec {
     EngineSpec {
         python: test_python(),
         args: vec![script.to_string_lossy().into_owned()],
         cwd: None,
         env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        log_dir: test_dir.join("User Logs"),
+        models_dir: None,
     }
 }
 
@@ -194,7 +199,7 @@ fn becomes_ready_and_health_answers() {
     let recorder = Arc::new(Recorder::default());
     // A delay makes the supervisor poll while nothing listens yet.
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[("FAKE_DELAY", "1")]),
+        spec_for(&fake_engine(), &[("FAKE_DELAY", "1")], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -215,7 +220,7 @@ fn failed_start_reports_log_tail() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[("FAKE_EXIT_CODE", "3")]),
+        spec_for(&fake_engine(), &[("FAKE_EXIT_CODE", "3")], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -245,7 +250,7 @@ fn unexpected_exit_restarts_once() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[("FAKE_DIE_AFTER", "1")]),
+        spec_for(&fake_engine(), &[("FAKE_DIE_AFTER", "1")], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -271,7 +276,7 @@ fn shutdown_kills_child() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[]),
+        spec_for(&fake_engine(), &[], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -289,7 +294,7 @@ fn dropping_job_handle_kills_child() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[]),
+        spec_for(&fake_engine(), &[], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -312,14 +317,22 @@ fn works_from_path_with_spaces() {
     std::fs::copy(fake_engine(), &script).unwrap();
     let data = root.path().join("Shared Data");
 
+    let models = install.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+
     let recorder = Arc::new(Recorder::default());
-    let mut spec = spec_for(&script, &[]);
+    let mut spec = spec_for(&script, &[], root.path());
     spec.cwd = Some(install.clone());
+    spec.models_dir = Some(models.clone());
     let sup = Supervisor::start(spec, data.clone(), recorder.callback());
 
     let (_, ready) = recorder.wait_for(0, "Ready", is_ready);
     assert_eq!(health_status(&ready.base_url), 200);
-    assert!(Path::new(&ready.log_path).starts_with(data.join("logs")), "{}", ready.log_path);
+    let log_dir = root.path().join("User Logs");
+    assert!(Path::new(&ready.log_path).starts_with(&log_dir), "{}", ready.log_path);
+    // Installed model weights are used in place of `<data>\models`.
+    let env = &echo(&ready.base_url)["env"];
+    assert_eq!(env["CELLPOSE_LOCAL_MODELS_PATH"], models.to_string_lossy().as_ref());
 
     sup.shutdown();
 }
@@ -329,7 +342,7 @@ fn token_is_64_hex_and_passed_to_child() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[]),
+        spec_for(&fake_engine(), &[], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -346,13 +359,13 @@ fn token_is_64_hex_and_passed_to_child() {
     assert_eq!(env["CELLPOSE_LOCAL_MODELS_PATH"], models.as_str());
     assert_eq!(env["PYTHONUNBUFFERED"], "1");
     assert_eq!(env["PYTHONIOENCODING"], "utf-8");
+    let log_dir = data.path().join("User Logs");
+    assert_eq!(env["CELLQUANT_LOG_DIR"], log_dir.to_string_lossy().as_ref());
 
-    // The engine log is per user and day, and never holds the token.
+    // The engine log is in the user's log dir, named by day, and never holds the token.
     let log_path = PathBuf::from(&ready.log_path);
-    assert_eq!(log_path.parent(), Some(data.path().join("logs").as_path()));
-    let name = log_path.file_name().unwrap().to_string_lossy().into_owned();
     let date = chrono::Local::now().format("%Y%m%d").to_string();
-    assert!(name.starts_with("engine-") && name.ends_with(&format!("-{date}.log")), "{name}");
+    assert_eq!(log_path, log_dir.join(format!("engine-{date}.log")));
     sup.shutdown();
     let log = std::fs::read_to_string(&log_path).expect("engine log exists");
     assert!(log.contains("fake engine listening"), "{log}");
@@ -364,7 +377,7 @@ fn restart_gives_new_port_and_keeps_token() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let sup = Supervisor::start(
-        spec_for(&fake_engine(), &[]),
+        spec_for(&fake_engine(), &[], data.path()),
         data.path().to_path_buf(),
         recorder.callback(),
     );
@@ -379,6 +392,49 @@ fn restart_gives_new_port_and_keeps_token() {
     assert_eq!(second.token, first.token);
     assert_eq!(health_status(&second.base_url), 200);
     assert_gone_within(&old_pids, Duration::from_secs(2));
+
+    sup.shutdown();
+}
+
+#[test]
+fn slow_start_fails_after_ready_timeout() {
+    let data = spaced_temp_dir("cq engine data ");
+    let recorder = Arc::new(Recorder::default());
+    let timeouts = Timeouts { ready: Duration::from_secs(1), ..Timeouts::default() };
+    let sup = Supervisor::start_with_timeouts(
+        spec_for(&fake_engine(), &[("FAKE_DELAY", "30")], data.path()),
+        data.path().to_path_buf(),
+        timeouts,
+        recorder.callback(),
+    );
+
+    let (_, failed) = recorder.wait_for(0, "Failed after the ready timeout", is_failed);
+    let error = failed.error.expect("Failed carries an error");
+    assert!(error.contains("did not answer /api/health within 1 s"), "{error}");
+    assert!(!recorder.states().contains(&EngineState::Ready));
+
+    sup.shutdown();
+}
+
+#[test]
+fn crash_after_restart_window_restarts_again() {
+    let data = spaced_temp_dir("cq engine data ");
+    let recorder = Arc::new(Recorder::default());
+    // With an empty window every crash counts as the first one.
+    let timeouts = Timeouts { restart_window: Duration::ZERO, ..Timeouts::default() };
+    let sup = Supervisor::start_with_timeouts(
+        spec_for(&fake_engine(), &[("FAKE_DIE_AFTER", "1")], data.path()),
+        data.path().to_path_buf(),
+        timeouts,
+        recorder.callback(),
+    );
+
+    let mut from = 0;
+    for n in 1..=3 {
+        let (i, _) = recorder.wait_for(from, &format!("Ready #{n}"), is_ready);
+        from = i + 1;
+    }
+    assert!(!recorder.states().contains(&EngineState::Failed));
 
     sup.shutdown();
 }

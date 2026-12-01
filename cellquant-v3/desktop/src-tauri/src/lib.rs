@@ -3,7 +3,10 @@ pub mod engine;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use engine::{resolve_engine, EngineError, EngineInfo, EngineState, Supervisor};
+use engine::{
+    engine_log_dir, engine_log_path, resolve_engine, EngineError, EngineInfo, EngineState,
+    Supervisor,
+};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -47,8 +50,14 @@ impl EngineHost {
         }
     }
 
-    fn set(&self, engine: Engine) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine);
+    /// Restart the supervised engine. If there is none yet (first start) or
+    /// it was not found, (re)launch it with `launch`.
+    fn restart_or_launch(&self, launch: impl FnOnce() -> Engine) {
+        let mut engine = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match &*engine {
+            Some(Engine::Supervised(supervisor)) => supervisor.restart(),
+            Some(Engine::Unavailable(_)) | None => *engine = Some(launch()),
+        }
     }
 }
 
@@ -58,10 +67,8 @@ fn engine_info(host: State<'_, EngineHost>) -> EngineInfo {
 }
 
 #[tauri::command]
-fn engine_restart(host: State<'_, EngineHost>) {
-    if let Some(supervisor) = host.supervisor() {
-        supervisor.restart();
-    }
+fn engine_restart(app: AppHandle, host: State<'_, EngineHost>) {
+    host.restart_or_launch(|| launch_engine(&app));
 }
 
 /// Open the engine log in the user's default viewer for `.log` files.
@@ -112,8 +119,9 @@ fn exe_dir() -> Result<PathBuf, EngineError> {
 }
 
 /// Find the engine and start supervising it, reporting state as events.
-fn start_engine(app: &AppHandle) {
-    let engine = match exe_dir().and_then(|dir| resolve_engine(&dir)) {
+/// When it cannot be found, report `Failed` with the reason.
+fn launch_engine(app: &AppHandle) -> Engine {
+    match exe_dir().and_then(|dir| resolve_engine(&dir)) {
         Ok(spec) => {
             let events = app.clone();
             Engine::Supervised(Supervisor::start(spec, data_dir(), move |info| {
@@ -126,13 +134,12 @@ fn start_engine(app: &AppHandle) {
                 base_url: String::new(),
                 token: String::new(),
                 error: Some(err.to_string()),
-                log_path: String::new(),
+                log_path: engine_log_path(&engine_log_dir()).display().to_string(),
             };
             let _ = app.emit(ENGINE_STATE_EVENT, info.clone());
             Engine::Unavailable(info)
         }
-    };
-    app.state::<EngineHost>().set(engine);
+    }
 }
 
 /// Build and run the Tauri application.
@@ -153,7 +160,8 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.show()?;
             }
-            start_engine(app.handle());
+            let handle = app.handle();
+            app.state::<EngineHost>().restart_or_launch(|| launch_engine(handle));
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -169,6 +177,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn config_points_at_frontend_build() {
         let raw = include_str!("../tauri.conf.json");
@@ -185,5 +195,59 @@ mod tests {
         for command in ["allow-engine-info", "allow-engine-restart", "allow-open-engine-log"] {
             assert!(permissions.iter().any(|p| p == command), "missing {command}");
         }
+    }
+
+    fn not_found(message: &str) -> Engine {
+        Engine::Unavailable(EngineInfo {
+            state: EngineState::Failed,
+            base_url: String::new(),
+            token: String::new(),
+            error: Some(message.into()),
+            log_path: String::new(),
+        })
+    }
+
+    #[test]
+    fn restart_without_an_engine_looks_for_it_again() {
+        let host = EngineHost::default();
+        host.restart_or_launch(|| not_found("not found"));
+        assert_eq!(host.info().state, EngineState::Failed);
+
+        // Still missing: a new search runs and the state stays Failed.
+        let mut searched = false;
+        host.restart_or_launch(|| {
+            searched = true;
+            not_found("not found")
+        });
+        assert!(searched);
+        assert_eq!(host.info().error.as_deref(), Some("not found"));
+        assert!(host.supervisor().is_none());
+    }
+
+    #[test]
+    fn restart_starts_the_engine_once_it_resolves() {
+        let host = EngineHost::default();
+        host.restart_or_launch(|| not_found("not found"));
+
+        // The engine appeared (here: a python that does not exist, so the
+        // new supervisor fails on its own; what matters is that it exists).
+        let dir = std::env::temp_dir().join(format!("cq lib restart {}", std::process::id()));
+        let spec = engine::EngineSpec {
+            python: dir.join("missing python.exe"),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            log_dir: dir.join("logs"),
+            models_dir: None,
+        };
+        host.restart_or_launch(|| {
+            Engine::Supervised(Supervisor::start(spec, dir.join("data"), |_| {}))
+        });
+        let supervisor = host.supervisor().expect("a supervisor after the engine resolves");
+
+        // A further restart goes to the supervisor, not to a new search.
+        host.restart_or_launch(|| panic!("must not search again"));
+        supervisor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
