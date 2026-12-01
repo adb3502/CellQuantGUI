@@ -1,6 +1,7 @@
 """Experiment scanning and condition management."""
 
 import asyncio
+import logging
 import re
 import threading
 import xml.etree.ElementTree as ET
@@ -280,7 +281,14 @@ async def scan_experiment(req: ScanRequest):
         # are still being written into it.
         from cellquant.tiles.thumbnail import prerender_all
         cancelled, done = get_task_queue().start_background(session.id)
-        prerender_all(session, cancelled=cancelled, on_done=done)
+        try:
+            prerender_all(session, cancelled=cancelled, on_done=done)
+        except Exception:
+            # Never started: it must not keep the session busy for good. The
+            # previews are a convenience (rendered on demand otherwise), so
+            # the scan itself still succeeds.
+            done()
+            logging.getLogger(__name__).exception("Preview pre-rendering failed to start")
 
     # Build detection summary from first condition with data
     det_response = None

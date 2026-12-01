@@ -17,12 +17,12 @@ class NapariLaunchRequest(BaseModel):
 @router.post("/launch")
 async def launch_napari(req: NapariLaunchRequest):
     """Launch Napari editor for a specific image set (desktop only)."""
+    session = get_session(req.session_id)  # first: 404 / read-only refusal
+
     try:
         from cellquant.core.napari_bridge import NapariBridge
     except ImportError:
         raise HTTPException(501, "Napari not available. Install with: pip install napari[all]")
-
-    session = get_session(req.session_id)
 
     # Load image and masks
     cond_data = session.conditions.get(req.condition, {})

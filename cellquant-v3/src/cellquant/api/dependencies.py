@@ -44,8 +44,13 @@ def get_task_queue() -> TaskQueue:
 
 
 def get_session(session_id: str) -> Session:
+    """The session a request addresses. The one place a route turns an id
+    into a Session, and so where a change to a read-only project is refused."""
+    from cellquant.api.read_only import enforce_writable
+
     manager = get_session_manager()
     session = manager.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+    enforce_writable(session)
     return session

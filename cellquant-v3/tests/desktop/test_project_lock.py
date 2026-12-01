@@ -267,14 +267,13 @@ def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, mon
     # Session id in the JSON body (task-submitting endpoints), also without
     # a content type, which FastAPI still parses as JSON.
     for router in ("segmentation", "quantification", "nellie", "sabetagal", "tracking", "video"):
-        r = client.post(f"{API}/{router}/run", json={"session_id": sid})
+        r = client.post(f"{API}/{router}/run", json={"session_id": sid, "condition": COND})
         assert r.status_code == 423, router
         assert r.json()["detail"] == expected
     assert client.post(f"{API}/training/finetune", json={"session_id": sid}).status_code == 423
     assert client.post(f"{API}/napari/launch", content=json.dumps(
         {"session_id": sid, "condition": COND, "base_name": base})).status_code == 423
     # Session id as a query parameter.
-    assert client.post(f"{API}/segmentation/run?session_id={sid}", json={}).status_code == 423
 
     # Reads still work.
     r = client.get(f"{API}/experiments/{sid}")
@@ -631,7 +630,7 @@ def test_uncreatable_output_folder_opens_read_only(client, tmp_project, tmp_path
     assert r["read_only"] is True and r["locked_by"] is None
 
 
-# ── The guard checks every place a session id can be ──────────────────────
+# ── The check follows the session the route acts on ─────────────────────
 
 
 @pytest.fixture
@@ -649,32 +648,217 @@ def two_sessions(client, tmp_project, tmp_path, holder):
     return read_only, writable.id, mine
 
 
-def test_body_naming_read_only_session_is_refused_whatever_the_path(client, two_sessions):
+def test_whichever_session_the_route_acts_on_is_checked(client, two_sessions):
+    """The refusal follows the id the route actually uses, wherever it is."""
     ro, rw, _ = two_sessions
     expected = {"detail": "Project is open read-only — in use by alice"}
-    # Path names the writable session, body the read-only one.
-    r = client.post(f"{API}/experiments/{rw}/configure", json={"session_id": ro})
+    # /run takes its session from the body: a read-only one there is refused,
+    # whatever a query string says.
+    r = client.post(f"{API}/segmentation/run?session_id={rw}",
+                    json={"session_id": ro, "use_gpu": False})
     assert r.status_code == 423 and r.json() == expected
-    # Query names the writable session, body the read-only one.
-    r = client.post(f"{API}/segmentation/run?session_id={rw}", json={"session_id": ro})
-    assert r.status_code == 423 and r.json() == expected
-    # Same without a content type (FastAPI still parses it as JSON).
-    r = client.post(f"{API}/experiments/{rw}/configure",
-                    content=json.dumps({"session_id": ro}))
-    assert r.status_code == 423
-    # Path names the read-only session, body the writable one.
+    # /configure acts on the path's session: a read-only one there is refused...
     r = client.post(f"{API}/experiments/{ro}/configure", json={"session_id": rw})
     assert r.status_code == 423 and r.json() == expected
-    # Nothing names the read-only one: passes, body intact.
+    # ... and a stray body field naming the read-only one changes only the
+    # writable session the route acts on.
     r = client.post(f"{API}/experiments/{rw}/configure",
-                    json={"session_id": rw, "nuclear_suffix": "C9"})
+                    json={"session_id": ro, "nuclear_suffix": "C9"})
     assert r.status_code == 200
     assert session_of(rw).channel_config["nuclear_suffix"] == "C9"
+    assert session_of(ro).channel_config == {}
+
+
+@pytest.mark.parametrize("encode", ["empty content type", "utf-8 bom", "utf-16"])
+def test_body_encodings_cannot_bypass_read_only(client, tmp_project, holder, encode):
+    """Re-review probes: bodies FastAPI parses but a byte sniffer would not."""
+    out = output_of(tmp_project)
+    holder(out, "alice")
+    sid = scan(client, tmp_project)["session_id"]
+    before = snapshot(out)
+    text = json.dumps({"session_id": sid, "use_gpu": False})
+    if encode == "empty content type":
+        kwargs = {"content": text.encode(), "headers": {"content-type": ""}}
+    elif encode == "utf-8 bom":
+        kwargs = {"content": b"\xef\xbb\xbf" + text.encode()}
+    else:
+        kwargs = {"content": text.encode("utf-16")}
+    r = client.post(f"{API}/segmentation/run", **kwargs)
+    assert r.status_code == 423, r.text
+    assert r.json() == {"detail": "Project is open read-only — in use by alice"}
+    assert not get_task_queue().session_busy(sid)
+    assert snapshot(out) == before
+
+
+def test_check_reaches_sync_handlers_and_dependencies():
+    """Starlette runs sync handlers and dependencies in a threadpool; the
+    request kind must reach them there too."""
+    from fastapi import Depends, FastAPI
+
+    from cellquant.api.read_only import enforce_writable, install_read_only_guard
+
+    class Locked:
+        read_only = True
+        locked_by = "alice"
+
+    def dep():
+        enforce_writable(Locked())
+        return "ok"
+
+    app = FastAPI()
+    install_read_only_guard(app)
+
+    @app.post("/api/v1/x/sync")
+    def sync_handler():
+        enforce_writable(Locked())
+        return {"ok": True}
+
+    @app.post("/api/v1/x/dep")
+    def sync_dep(v: str = Depends(dep)):
+        return {"ok": v}
+
+    @app.get("/api/v1/x/sync")
+    def sync_read():
+        enforce_writable(Locked())
+        return {"ok": True}
+
+    @app.post("/api/v1/experiments/abc/close")
+    def exempt():
+        enforce_writable(Locked())
+        return {"ok": True}
+
+    c = TestClient(app)
+    for url in ("/api/v1/x/sync", "/api/v1/x/dep"):
+        r = c.post(url)
+        assert r.status_code == 423
+        assert r.json() == {"detail": "Project is open read-only — in use by alice"}
+    assert c.get("/api/v1/x/sync").status_code == 200
+    assert c.post("/api/v1/experiments/abc/close").status_code == 200
+    # Outside any request (task workers, preview threads): never refused.
+    enforce_writable(Locked())
+
+
+# ── Every mutating route refuses a read-only session ─────────────────────
+
+# Non-GET routes that never address a session.
+NO_SESSION_ROUTES = {
+    ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/setup"),
+    ("POST", "/api/v1/auth/import-db"), ("POST", "/api/v1/auth/logout"),
+    ("POST", "/api/v1/auth/register"),
+    ("PATCH", "/api/v1/admin/users/{user_id}"), ("DELETE", "/api/v1/admin/users/{user_id}"),
+    ("POST", "/api/v1/projects"), ("PUT", "/api/v1/projects/{project_id}"),
+    ("DELETE", "/api/v1/projects/{project_id}"),
+    ("POST", "/api/v1/experiments/list-dir"), ("POST", "/api/v1/experiments/scan"),
+    ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
+}
+# Routes allowed on a read-only session.
+EXEMPT_ROUTES = {
+    ("POST", "/api/v1/experiments/{session_id}/open-folder"),
+    ("POST", "/api/v1/experiments/{session_id}/close"),
+}
+# Requests whose shape cannot be derived from the signature.
+RAW_BODIES = {
+    ("PUT", "/api/v1/masks/{session_id}/{condition}/{base_name}/tiff"): b"II*\x00",
+}
+PATH_VALUES = {"condition": COND, "base_name": BASES[0], "channel": "C0"}
+
+
+def _dummy(annotation, scratch: str):
+    """A value that passes validation for a field of this type. Strings are
+    a scratch path, so a route that wrongly proceeds writes nowhere real."""
+    import typing
+    from pydantic import BaseModel
+
+    origin = typing.get_origin(annotation)
+    args = [a for a in typing.get_args(annotation) if a is not type(None)]
+    if origin is typing.Union and args:
+        return _dummy(args[0], scratch)
+    if origin is list or annotation is list:
+        return []
+    if origin is dict or annotation is dict:
+        return {}
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _body_for(annotation, None, scratch)
+    return {str: scratch, int: 1, float: 1.0, bool: False}.get(annotation, scratch)
+
+
+def _body_for(model, sid, scratch: str):
+    body = {}
+    for name, field in model.model_fields.items():
+        if name == "session_id":
+            body[name] = sid
+        elif field.is_required():
+            body[name] = _dummy(field.annotation, scratch)
+    return body
+
+
+def _mutating_routes():
+    from fastapi.routing import APIRoute
+
+    for route in create_app().routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for method in sorted(route.methods - {"GET", "HEAD", "OPTIONS"}):
+            yield method, route
+
+
+ROUTES = list(_mutating_routes())
+
+
+@pytest.mark.parametrize("item", ROUTES, ids=[f"{m} {r.path}" for m, r in ROUTES])
+def test_every_mutating_route_refuses_read_only_session(
+        client, tmp_project, tmp_path, holder, item):
+    """Keeps future routes honest: a mutating route that resolves a read-only
+    session and goes on fails here."""
+    from pydantic import BaseModel
+
+    method, route = item
+    key = (method, route.path)
+    if key in NO_SESSION_ROUTES:
+        return
+    dependant = route.dependant
+    path_names = {p.name for p in dependant.path_params}
+    query_names = {p.name for p in dependant.query_params}
+    body_params = dependant.body_params
+
+    out = output_of(tmp_project)
+    save_masks(out)
+    holder(out, "alice")
+    sid = scan(client, tmp_project)["session_id"]
+    assert session_of(sid).read_only
+
+    url = route.path
+    for name in path_names:
+        value = sid if name == "session_id" else PATH_VALUES.get(name, "1")
+        url = url.replace("{" + name + "}", str(value))
+    params = {"session_id": sid} if "session_id" in query_names else None
+
+    kwargs = {}
+    addressed = "session_id" in path_names or "session_id" in query_names
+    if key in RAW_BODIES:
+        kwargs["content"] = RAW_BODIES[key]
+    elif body_params:
+        model = body_params[0].type_ if len(body_params) == 1 else None
+        if isinstance(model, type) and issubclass(model, BaseModel):
+            kwargs["json"] = _body_for(model, sid, str(tmp_path / "scratch"))
+            addressed = addressed or "session_id" in model.model_fields
+        else:
+            kwargs["json"] = {}
+    assert addressed or key in EXEMPT_ROUTES, (
+        f"{method} {route.path} addresses no session in a way this test knows: "
+        "add it to NO_SESSION_ROUTES or RAW_BODIES")
+    if key in EXEMPT_ROUTES:
+        return
+
+    before = snapshot(out)
+    r = client.request(method, url, params=params, **kwargs)
+    assert r.status_code == 423, f"{method} {url}: {r.status_code} {r.text[:200]}"
+    assert r.json() == {"detail": "Project is open read-only — in use by alice"}
+    assert not get_task_queue().session_busy(sid)
+    assert snapshot(out) == before
 
 
 def test_large_upload_to_writable_session_passes_untouched(client, two_sessions):
-    from cellquant.api import read_only
-
     _, rw, mine = two_sessions
     base = BASES[0]
     assert client.get(f"{API}/masks/{rw}/{COND}/{base}/stats").status_code == 200
@@ -686,7 +870,7 @@ def test_large_upload_to_writable_session_passes_untouched(client, two_sessions)
     buf = io.BytesIO()
     tifffile.imwrite(buf, big)
     payload = buf.getvalue()
-    assert len(payload) > read_only.MAX_JSON_BODY
+    assert len(payload) > 16 * 1024 * 1024
     for headers in ({"content-type": "image/tiff"}, {}):  # with and without a type
         r = client.put(f"{API}/masks/{rw}/{COND}/{base}/tiff", content=payload,
                        headers=headers)
@@ -694,17 +878,6 @@ def test_large_upload_to_writable_session_passes_untouched(client, two_sessions)
         assert r.json()["n_cells"] == 2
         saved = np.load(mine / "masks" / COND / f"{base}_masks.npy")
         assert np.array_equal(saved, big)
-
-
-def test_oversized_json_body_is_refused(client, two_sessions):
-    from cellquant.api import read_only
-
-    _, rw, _ = two_sessions
-    filler = "x" * (read_only.MAX_JSON_BODY + 10)
-    r = client.post(f"{API}/experiments/{rw}/configure",
-                    content=json.dumps({"session_id": rw, "pad": filler}),
-                    headers={"content-type": "application/json"})
-    assert r.status_code == 413
 
 
 # ── Closing waits for background previews and refuses new tasks ───────────
