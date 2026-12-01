@@ -125,3 +125,91 @@ def test_no_hardcoded_checkout_paths_in_frontend():
         and pattern.search(p.read_text(encoding="utf-8"))
     ]
     assert hits == []
+
+
+def test_malformed_cookie_before_token_still_passes(gated):
+    for cookie in (
+        f'a={{"x":1}}; cq_lt={TOKEN}',
+        f"a=b c; cq_lt={TOKEN}",
+        f"junk; other=1; cq_lt={TOKEN}",
+    ):
+        r = gated.get("/api/v1/auth/me", headers={"Cookie": cookie})
+        assert r.json() != REJECTION, cookie
+
+
+def test_token_in_second_cookie_header_passes(gated):
+    # Several Cookie headers are legal on HTTP/2; the token may be in any.
+    from cellquant.api.launch_token import _presented_tokens
+
+    scope = {
+        "headers": [(b"cookie", b"a=b"), (b"cookie", f"cq_lt={TOKEN}".encode())],
+        "query_string": b"",
+    }
+    assert _presented_tokens(scope) == [TOKEN]
+
+
+def test_gate_401_carries_cors_headers_for_allowed_origin(gated):
+    r = gated.get("/api/v1/auth/me", headers={"Origin": "http://tauri.localhost"})
+    assert r.status_code == 401
+    assert r.json() == REJECTION
+    assert r.headers["access-control-allow-origin"] == "http://tauri.localhost"
+
+
+def test_gate_401_has_no_cors_headers_for_unknown_origin(gated):
+    r = gated.get("/api/v1/auth/me", headers={"Origin": "http://evil.example"})
+    assert r.status_code == 401
+    assert "access-control-allow-origin" not in r.headers
+
+
+def _access_log_lines_for(app, path):
+    """Serve ``app`` with uvicorn's own logging and return its access log."""
+    import logging
+    import socket
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    import uvicorn
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    lines: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info"))
+    capture = Capture()
+    logging.getLogger("uvicorn.access").addHandler(capture)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 15
+        while not server.started and time.time() < deadline:
+            time.sleep(0.05)
+        assert server.started
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10)
+        except urllib.error.HTTPError:
+            pass  # the route's own 401 is fine; only the log line matters
+    finally:
+        server.should_exit = True
+        thread.join(timeout=15)
+        logging.getLogger("uvicorn.access").removeHandler(capture)
+    return lines
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")  # uvicorn -> websockets.legacy
+def test_token_never_reaches_the_access_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", TOKEN)
+    lines = _access_log_lines_for(create_app(), f"/api/v1/auth/me?lt={TOKEN}&x=1")
+    joined = "\n".join(lines)
+    assert "/api/v1/auth/me" in joined  # the access log itself is kept
+    assert "lt=***" in joined
+    assert TOKEN not in joined
+    assert "x=1" in joined

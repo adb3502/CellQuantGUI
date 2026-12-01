@@ -8,8 +8,9 @@ With the variable unset (development, tests) the gate is off.
 
 import hmac
 import json
+import logging
 import os
-from http.cookies import SimpleCookie
+import re
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI
@@ -24,26 +25,58 @@ HEALTH_PATH = "/api/health"
 _REJECTION = json.dumps({"detail": "launch token required"}).encode()
 
 
+def _cookie_values(cookie_header: str, name: str) -> list[str]:
+    """Values of cookie ``name``, tolerant of malformed siblings.
+
+    ``http.cookies.SimpleCookie`` abandons the rest of the header at the first
+    cookie it cannot parse, and other apps share the host's cookie jar.
+    """
+    values = []
+    for part in cookie_header.split(";"):
+        key, sep, value = part.partition("=")
+        if sep and key.strip() == name:
+            values.append(value.strip().strip('"'))
+    return values
+
+
 def _presented_tokens(scope) -> list[str]:
     """Every token the request carries, from header, query and cookie."""
     found: list[str] = []
-    cookie_header = None
     for name, value in scope.get("headers", []):
         if name == HEADER_NAME:
             found.append(value.decode("latin-1"))
         elif name == b"cookie":
-            cookie_header = value.decode("latin-1")
+            found.extend(_cookie_values(value.decode("latin-1"), COOKIE_NAME))
     query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
     found.extend(query.get(QUERY_PARAM, []))
-    if cookie_header:
-        jar = SimpleCookie()
-        try:
-            jar.load(cookie_header)
-        except Exception:
-            pass
-        if COOKIE_NAME in jar:
-            found.append(jar[COOKIE_NAME].value)
     return found
+
+
+_LT_PARAM = re.compile(r'([?&]' + QUERY_PARAM + r'=)[^&#\s"]*')
+
+
+class _RedactTokenFilter(logging.Filter):
+    """Keep the launch token out of uvicorn's access log.
+
+    The token rides in the URL for WebSockets and media, and the log may be
+    readable by other Windows users.
+    """
+
+    def __init__(self, token: str):
+        super().__init__()
+        self._token = token
+
+    def _clean(self, value):
+        if not isinstance(value, str):
+            return value
+        value = _LT_PARAM.sub(r"\g<1>***", value)
+        return value.replace(self._token, "***")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = self._clean(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._clean(a) for a in record.args)
+        return True
 
 
 class LaunchTokenMiddleware:
@@ -90,4 +123,7 @@ def install_launch_token(app: FastAPI) -> None:
     token = os.environ.get(TOKEN_ENV)
     if not token:
         return
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _RedactTokenFilter) for f in access_log.filters):
+        access_log.addFilter(_RedactTokenFilter(token))
     app.add_middleware(LaunchTokenMiddleware, token=token)
