@@ -1,0 +1,101 @@
+# Exact pins for the relocatable desktop engine (scripts/build-engine.ps1).
+#
+# Derived from the working reference environment (Python 3.12.10, `.venv`) as the
+# dependency closure of cellquant's runtime dependencies plus cellpose, torch
+# and nellie (the one optional extra whose code the API imports lazily).
+# Deliberately absent: cellquant itself (the build installs a wheel of this
+# checkout), napari/Qt (nellie lists napari, but only its tracking-visualisation
+# modules import it and the desktop app never loads them), trackastra (not in
+# the reference environment), and all dev tooling.
+#
+# The list is complete, so it is installed with --no-deps and then verified
+# with `uv pip check`.
+--extra-index-url https://download.pytorch.org/whl/cu130
+
+# Same commit as the reference environment's dev build (4.0.9.dev5+g6d23968d9).
+cellpose @ git+https://github.com/mouseland/cellpose.git@6d23968d924fc3b8e419a2d79349888f4b07aa29
+
+aiofiles==24.1.0
+aiosqlite==0.22.1
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.12.1
+bcrypt==5.0.0
+certifi==2026.1.4
+cffi==2.0.0
+click==8.3.1
+cloudpickle==3.1.2
+colorama==0.4.6
+contourpy==1.3.3
+cryptography==46.0.7
+cycler==0.12.1
+dask==2026.1.2
+dnspython==2.8.0
+ecdsa==0.19.2
+email-validator==2.3.0
+fastapi==0.128.2
+fastremap==1.17.7
+filelock==3.20.3
+fill-voids==2.1.1
+fonttools==4.61.1
+fsspec==2026.2.0
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.7.1
+httpx==0.28.1
+idna==3.11
+imagecodecs==2026.1.14
+imageio==2.37.2
+jinja2==3.1.6
+kiwisolver==1.4.9
+lazy-loader==0.4
+locket==1.0.0
+markupsafe==3.0.3
+matplotlib==3.10.8
+mpmath==1.3.0
+natsort==8.4.0
+nd2==0.11.3
+nellie==1.0.3
+networkx==3.6.1
+numpy==2.4.2
+ome-types==0.6.3
+opencv-python-headless==4.13.0.92
+packaging==26.0
+pandas==3.0.0
+partd==1.4.2
+pillow==12.1.0
+psutil==7.2.2
+pyarrow==23.0.0
+pyasn1==0.6.3
+pycparser==3.0
+pydantic==2.12.5
+pydantic-core==2.41.5
+pydantic-extra-types==2.11.0
+pyparsing==3.3.2
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.1
+python-jose==3.5.0
+python-multipart==0.0.22
+pyyaml==6.0.3
+resource-backed-dask-array==0.1.0
+roifile==2026.1.29
+rsa==4.9.1
+scikit-image==0.26.0
+scipy==1.17.0
+segment-anything==1.0
+setuptools==80.10.2
+six==1.17.0
+starlette==0.50.0
+sympy==1.14.0
+tifffile==2026.1.28
+toolz==1.1.0
+torch==2.10.0+cu130
+torchvision==0.25.0+cu130
+tqdm==4.67.3
+typing-extensions==4.15.0
+typing-inspection==0.4.2
+tzdata==2025.3
+uvicorn==0.40.0
+watchfiles==1.1.1
+websockets==16.0
+xsdata==26.2

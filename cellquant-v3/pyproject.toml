@@ -50,3 +50,5 @@ packages = ["src/cellquant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = ["slow: needs the built desktop engine (dist/engine); run with `-m slow`"]
+addopts = "-m 'not slow'"
