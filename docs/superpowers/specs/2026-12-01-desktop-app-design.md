@@ -350,3 +350,13 @@ Each phase leaves the lab with something better than before and can be used dail
 7. The Docker/web deployment is retired, not kept alongside.
 8. "Stay signed in" is off by default because Windows accounts are shared.
 9. Dark theme by default.
+
+## 11. Corrections made during the build (supersede the text above)
+
+- **Engine logs are per Windows user**, in `%LOCALAPPDATA%\CellQuant\logs` (override `CELLQUANT_LOG_DIR`), not under `ProgramData`. Logs contain file paths and analysis output and should not be readable by other accounts.
+- **Built-in model weights are read from the install folder** (`<install dir>\models`, writable only by an administrator), not from `ProgramData\CellQuant\models`. Loading a model file can execute code, so it must not sit where any account can replace it. The installer does not copy weights into `ProgramData`.
+- **Read-only windows cache previews per user**, in `%LOCALAPPDATA%\CellQuant\cache` (override `CELLQUANT_CACHE_DIR`); they never write inside the project's output folder.
+- **Changing the output folder is all-or-nothing.** If the target is open elsewhere, or jobs are running, the change is refused; a session is never moved onto a folder it cannot own (replaces "becoming read-only" in §9a).
+- **A window holds one project at a time.** Opening another folder releases the previous one once its jobs and previews have finished; `POST /experiments/{id}/close` releases it on request. Closing or cleaning up never deletes a project's output folder.
+- **Importing the old database over HTTP** works only from the desktop app (launch token active); the `cellquant import-db` command is the other route.
+- `ProgramData\CellQuant` therefore holds only `cellquant.db`, `jwt.secret`, and the GPU lock files.
