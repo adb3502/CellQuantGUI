@@ -3,6 +3,7 @@
 	import { login, getMe } from '$api/client';
 	import { setToken, authUser } from '$stores/auth';
 	import { theme } from '$stores/ui';
+	import { engine } from '$api/base';
 	import { Microscope } from 'lucide-svelte';
 
 	let username = $state('');
@@ -78,7 +79,7 @@
 				/>
 			</div>
 
-			<button class="login-btn font-ui" type="submit" disabled={submitting}>
+			<button class="login-btn font-ui" type="submit" disabled={submitting || $engine.state !== 'Ready'}>
 				{submitting ? 'Signing in…' : 'Sign in'}
 			</button>
 		</form>

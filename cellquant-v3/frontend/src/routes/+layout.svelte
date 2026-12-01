@@ -9,6 +9,7 @@
 	import { segRunning } from '$stores/segmentation';
 	import { authToken, authUser, setToken, clearAuth } from '$stores/auth';
 	import { getMe } from '$api/client';
+	import EngineGate from '$components/ui/EngineGate.svelte';
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
 
@@ -74,6 +75,7 @@
 
 <svelte:window onbeforeunload={handleBeforeUnload} />
 
+<EngineGate>
 {#if isPublic}
 	{@render children()}
 {:else if authReady}
@@ -87,6 +89,7 @@
 		</div>
 	</div>
 {/if}
+</EngineGate>
 
 <style>
 	.app-shell {

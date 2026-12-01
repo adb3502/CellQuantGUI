@@ -2,6 +2,7 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { Play, Pause, ChevronLeft, ChevronRight, Film, Activity, FlaskConical } from 'lucide-svelte';
 	import { ProgressSocket } from '$lib/api/websocket';
+	import { launchHeaders } from '$lib/api/base';
 	import {
 		runVideo, getVideoSummary, parseDoses, getSegmentationStatus,
 		getVideoTraceMatrix, getVideoInfo, videoOverlayUrl, videoFrameUrl, getActivityRange,
@@ -167,7 +168,7 @@
 			while (next < urls.length) {
 				const [f, url] = urls[next++];
 				try {
-					const res = await fetch(url);
+					const res = await fetch(url, { headers: launchHeaders() });
 					if (!res.ok) throw new Error(await res.text());
 					const blobUrl = URL.createObjectURL(await res.blob());
 					if (token !== loadToken) { URL.revokeObjectURL(blobUrl); return; }

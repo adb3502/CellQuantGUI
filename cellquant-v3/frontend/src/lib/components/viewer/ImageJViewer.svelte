@@ -6,6 +6,8 @@
 	 * RPC bridge doesn't reliably transfer binary data.
 	 */
 	import { onMount, onDestroy } from 'svelte';
+	import { apiUrl } from '$api/base';
+	import { engineFetch } from '$api/client';
 
 	let {
 		sessionId,
@@ -25,8 +27,6 @@
 
 	const CONTAINER_ID = 'imagej-container-' + Math.random().toString(36).slice(2, 8);
 
-	// Backend URL for direct access from ImageJ.JS iframe (bypasses Vite proxy)
-	const BACKEND = `${window.location.protocol}//${window.location.hostname}:8003/api/v1`;
 
 	let container: HTMLDivElement;
 	let ij: any = null;
@@ -100,8 +100,8 @@
 
 		statusMsg = 'Loading image...';
 		try {
-			// Build direct URL that ImageJ.JS iframe can fetch (CORS enabled)
-			const pngUrl = `${BACKEND}/images/${sessionId}/${encP(condition)}/${encP(baseName)}/${encP(channel)}/png`;
+			// Direct engine URL (token in the query) that the ImageJ.JS iframe can fetch
+			const pngUrl = apiUrl(`/images/${sessionId}/${encP(condition)}/${encP(baseName)}/${encP(channel)}/png`);
 
 			// Use ImageJ macro to open the image via URL
 			await ij.runMacro(`open("${pngUrl}");`);
@@ -122,10 +122,10 @@
 		if (!ij) return;
 
 		try {
-			const maskUrl = `${BACKEND}/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/png`;
+			const maskUrl = apiUrl(`/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/png`);
 
 			// Check if masks exist first
-			const checkResp = await fetch(`/api/v1/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/stats`);
+			const checkResp = await engineFetch(`/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/stats`);
 			if (!checkResp.ok) return;
 
 			const stats = await checkResp.json();
@@ -171,8 +171,8 @@
 		try {
 			const maskBytes = await ij.getImage({ format: 'tiff' });
 
-			const url = `/api/v1/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/tiff`;
-			const resp = await fetch(url, {
+			const path = `/masks/${sessionId}/${encP(condition)}/${encP(baseName)}/tiff`;
+			const resp = await engineFetch(path, {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/octet-stream' },
 				body: maskBytes,

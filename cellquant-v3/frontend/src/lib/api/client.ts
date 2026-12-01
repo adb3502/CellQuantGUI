@@ -3,6 +3,7 @@
  * All endpoints are prefixed with /api/v1.
  */
 
+import { apiUrl, apiRequestUrl, healthUrl, launchHeaders, refreshEngine, whenReady } from './base';
 import type {
 	ScanResponse,
 	ConditionInfo,
@@ -20,7 +21,6 @@ import type {
 	ImageMetadata
 } from './types';
 
-const BASE = '/api/v1';
 
 class ApiError extends Error {
 	constructor(
@@ -38,10 +38,40 @@ function authHeaders(): Record<string, string> {
 	return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+/**
+ * fetch against the engine: waits for it to be Ready and carries the launch
+ * token. A 401 "launch token required" means the engine restarted (or the token
+ * is stale), not that the user signed out: refresh the engine info and retry
+ * once. Any other 401 is returned untouched for the caller to handle.
+ */
+export async function engineFetch(path: string, init: RequestInit = {}): Promise<Response> {
+	const send = async () => {
+		await whenReady();
+		return fetch(apiRequestUrl(path), {
+			...init,
+			headers: { ...launchHeaders(), ...(init.headers as Record<string, string> | undefined) }
+		});
+	};
+	const res = await send();
+	if (res.status !== 401) return res;
+	const body = await res.clone().text();
+	if (!isLaunchTokenRejection(body)) return res;
+	await refreshEngine();
+	return send();
+}
+
+function isLaunchTokenRejection(body: string): boolean {
+	try {
+		return JSON.parse(body)?.detail === 'launch token required';
+	} catch {
+		return false;
+	}
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-	const res = await fetch(`${BASE}${path}`, {
-		headers: { 'Content-Type': 'application/json', ...authHeaders(), ...init?.headers },
-		...init
+	const res = await engineFetch(path, {
+		...init,
+		headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers as Record<string, string> | undefined) }
 	});
 	if (!res.ok) {
 		const body = await res.text();
@@ -293,7 +323,7 @@ export function tileUrl(
 	col: number,
 	row: number
 ): string {
-	return `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/${level}/${col}_${row}.png`;
+	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/${level}/${col}_${row}.png`);
 }
 
 export function tileUrlTemplate(
@@ -302,7 +332,7 @@ export function tileUrlTemplate(
 	baseName: string,
 	channel: string
 ): string {
-	return `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/{z}/{x}_{y}.png`;
+	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/{z}/{x}_{y}.png`);
 }
 
 export function thumbnailUrl(
@@ -310,7 +340,7 @@ export function thumbnailUrl(
 	condition: string,
 	baseName: string
 ): string {
-	return `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/thumbnail`;
+	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/thumbnail`);
 }
 
 export function renderUrl(
@@ -320,11 +350,11 @@ export function renderUrl(
 	channel: string,
 	color?: string
 ): string {
-	const base = `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/render`;
+	const base = `/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/render`;
 	if (color && color !== '#FFFFFF' && color !== '#ffffff') {
-		return `${base}?color=${encodeURIComponent(color)}`;
+		return apiUrl(`${base}?color=${encodeURIComponent(color)}`);
 	}
-	return base;
+	return apiUrl(base);
 }
 
 export function rawTiffUrl(
@@ -333,7 +363,7 @@ export function rawTiffUrl(
 	baseName: string,
 	channel: string
 ): string {
-	return `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/raw`;
+	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/raw`);
 }
 
 export function imagePngUrl(
@@ -342,7 +372,7 @@ export function imagePngUrl(
 	baseName: string,
 	channel: string
 ): string {
-	return `${BASE}/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/png`;
+	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/png`);
 }
 
 export function maskTiffUrl(
@@ -350,7 +380,7 @@ export function maskTiffUrl(
 	condition: string,
 	baseName: string
 ): string {
-	return `${BASE}/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tiff`;
+	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tiff`);
 }
 
 export function maskPngUrl(
@@ -358,7 +388,7 @@ export function maskPngUrl(
 	condition: string,
 	baseName: string
 ): string {
-	return `${BASE}/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/png`;
+	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/png`);
 }
 
 export async function getImageMetadata(
@@ -424,7 +454,7 @@ export function maskRenderUrl(
 	bg: string = '',
 	nuclear = false
 ): string {
-	return `${BASE}/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/render?size=${size}&style=${style}&bg=${encodeURIComponent(bg)}&nuclear=${nuclear}`;
+	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/render?size=${size}&style=${style}&bg=${encodeURIComponent(bg)}&nuclear=${nuclear}`);
 }
 
 export function maskTileUrl(
@@ -435,7 +465,7 @@ export function maskTileUrl(
 	x: number,
 	y: number
 ): string {
-	return `${BASE}/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/${z}/${x}_${y}.png`;
+	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/${z}/${x}_${y}.png`);
 }
 
 export function maskTileUrlTemplate(
@@ -443,7 +473,7 @@ export function maskTileUrlTemplate(
 	condition: string,
 	baseName: string
 ): string {
-	return `${BASE}/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/{z}/{x}_{y}.png`;
+	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/{z}/{x}_{y}.png`);
 }
 
 export async function getCellAt(
@@ -709,7 +739,7 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 // ── Export ────────────────────────────────────────────────
 
 async function downloadFile(path: string, filename: string): Promise<void> {
-	const res = await fetch(`${BASE}${path}`, { method: 'POST' });
+	const res = await engineFetch(path, { method: 'POST' });
 	if (!res.ok) throw new ApiError(res.status, await res.text());
 	const blob = await res.blob();
 	const url = URL.createObjectURL(blob);
@@ -820,7 +850,7 @@ export async function listCustomModels(): Promise<{
 // ── Health ───────────────────────────────────────────────
 
 export async function healthCheck(): Promise<{ status: string; version: string }> {
-	const res = await fetch('/api/health');
+	const res = await fetch(healthUrl());
 	return res.json();
 }
 
@@ -894,7 +924,7 @@ export function videoOverlayUrl(
 	sessionId: string, condition: string, baseName: string,
 	style: 'outline' | 'filled' = 'outline', bust = ''
 ): string {
-	return `${BASE}/video/overlay/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}?style=${style}&v=${bust}`;
+	return apiUrl(`/video/overlay/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}?style=${style}&v=${bust}`);
 }
 
 /** mean / SEM / median of one response metric over RESPONDING cells. */
@@ -967,12 +997,12 @@ export async function getMeanTrace(
 export type VideoExportKind = 'summary' | 'per_video' | 'per_condition' | 'traces';
 
 export function videoExportUrl(sessionId: string, kind: VideoExportKind): string {
-	return `${BASE}/video/export/${sessionId}?kind=${kind}`;
+	return apiUrl(`/video/export/${sessionId}?kind=${kind}`);
 }
 
 /** ZIP of every calculated table: per cell, per video, per condition, traces. */
 export function videoExportAllUrl(sessionId: string): string {
-	return `${BASE}/video/export-all/${sessionId}`;
+	return apiUrl(`/video/export-all/${sessionId}`);
 }
 
 export type VideoHeat = 'none' | 'cell' | 'pixel';
@@ -981,7 +1011,7 @@ export function videoFrameUrl(
 	sessionId: string, condition: string, baseName: string,
 	frame: number, overlay = true, bust = '', heat: VideoHeat = 'none'
 ): string {
-	return `${BASE}/video/frame/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${frame}?overlay=${overlay}&heat=${heat}&v=${bust}`;
+	return apiUrl(`/video/frame/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${frame}?overlay=${overlay}&heat=${heat}&v=${bust}`);
 }
 
 export async function getActivityRange(

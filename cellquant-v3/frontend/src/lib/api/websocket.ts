@@ -1,8 +1,9 @@
 /**
  * WebSocket client for real-time progress updates.
- * Connects to WS /api/v1/ws/{session_id}.
+ * Connects to the engine's session WebSocket (see base.ts for the address).
  */
 
+import { wsUrl } from './base';
 import type { ProgressMessage } from './types';
 
 type MessageHandler = (msg: ProgressMessage) => void;
@@ -24,8 +25,7 @@ export class ProgressSocket {
 	connect(): void {
 		if (this.ws?.readyState === WebSocket.OPEN) return;
 
-		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		const url = `${protocol}//${window.location.host}/api/v1/ws/${this.sessionId}`;
+		const url = wsUrl(`/ws/${this.sessionId}`);
 
 		this.ws = new WebSocket(url);
 

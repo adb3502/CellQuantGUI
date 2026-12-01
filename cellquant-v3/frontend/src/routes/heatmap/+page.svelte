@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { sessionId } from '$stores/session';
+	import { apiUrl, launchHeaders } from '$api/base';
+	import { engineFetch } from '$api/client';
 	import { conditions as conditionsStore } from '$stores/experiment';
 	import { Download, RefreshCw, Info, ChevronLeft, ChevronRight } from 'lucide-svelte';
-
-	const BASE = '/api/v1';
 
 	// ── Selectors ─────────────────────────────────────────────────
 	let conditionNames = $derived($conditionsStore.map(c => c.name));
@@ -60,13 +60,13 @@
 				condition: selectedCondition, image_set: selectedImageSet,
 				channel: selectedChannel, v: String(version),
 			});
-			return `${BASE}/quantification/background-regions/${$sessionId}?${p}`;
+			return apiUrl(`/quantification/background-regions/${$sessionId}?${p}`);
 		}
 		const p = new URLSearchParams({
 			condition: selectedCondition, image_set: selectedImageSet,
 			channel: selectedChannel, metric, v: String(version),
 		});
-		return `${BASE}/quantification/heatmap-image/${$sessionId}?${p}`;
+		return apiUrl(`/quantification/heatmap-image/${$sessionId}?${p}`);
 	}
 
 	function idMapUrl() {
@@ -74,7 +74,7 @@
 		const p = new URLSearchParams({
 			condition: selectedCondition, image_set: selectedImageSet, v: String(version),
 		});
-		return `${BASE}/quantification/mask-id-map/${$sessionId}?${p}`;
+		return apiUrl(`/quantification/mask-id-map/${$sessionId}?${p}`);
 	}
 
 	// ── Cell data (fetched once per image-set) ────────────────────
@@ -91,7 +91,7 @@
 		quantifiedChannels = [];
 		try {
 			const p = new URLSearchParams({ condition: selectedCondition, image_set: selectedImageSet });
-			const res = await fetch(`${BASE}/quantification/cell-data/${$sessionId}?${p}`);
+			const res = await engineFetch(`/quantification/cell-data/${$sessionId}?${p}`);
 			if (res.ok) {
 				const json = await res.json();
 				cellData = json.cells ?? {};
@@ -128,6 +128,9 @@
 		idMapCtx = null;
 		try {
 			const img = new Image();
+			// The engine is a different origin from the app; without this the canvas
+			// below is tainted and getImageData throws.
+			img.crossOrigin = 'anonymous';
 			img.src = url;
 			await new Promise<void>((resolve, reject) => {
 				img.onload = () => resolve();
@@ -204,7 +207,7 @@
 		if (metric === 'background') loadingBg = true;
 		if (metric === 'ctcf') loadingCtcf = true;
 		try {
-			const res = await fetch(url);
+			const res = await fetch(url, { headers: launchHeaders() });
 			if (res.ok) {
 				const vmin = res.headers.get('X-Vmin');
 				const vmax = res.headers.get('X-Vmax');
