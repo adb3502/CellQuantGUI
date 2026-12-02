@@ -10,7 +10,7 @@ variable names, working folder and its contents, the system prompt file) to
 printed in the probe (``tests/ai/fixtures/cli``).
 
 A step: ``{"reply", "tool_calls", "stop", "usage", "delay_s", "error":
-{"code", "retry_after"}, "failure_usage", "invalid", "spawn_grandchild"}``.
+{"code", "retry_after"}, "failure_usage", "invalid", "spawn_grandchild", "break"}``.
 """
 import json
 import os
@@ -80,6 +80,8 @@ def main():
               "usage": usage(step.get("failure_usage"))})
         return 1
     emit({"type": "assistant"})
+    if step.get("break"):  # dies mid-reply: no result line
+        return 1
     if step.get("stop") == "max_tokens":
         emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "max_tokens",
               "result": step.get("reply", ""), "usage": usage(step.get("usage"))})

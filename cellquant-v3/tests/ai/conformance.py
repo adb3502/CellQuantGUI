@@ -43,7 +43,7 @@ from cellquant.ai.providers.base import (
     ToolSpec,
     UserTurn,
 )
-from cellquant.ai.providers.fake import FakeProvider, FakeStep
+from cellquant.ai.providers.fake import FakeProvider, FakeStep, RawJson
 from cellquant.ai.types import Usage
 
 # ── Backends ───────────────────────────────────────────────────────
@@ -150,7 +150,8 @@ class FakeCliBackend:
         out = []
         for s in steps:
             d = {"reply": s.text, "tool_calls": [[n, i] for n, i in s.tool_calls], "stop": s.stop,
-                 "usage": u(s.usage), "delay_s": s.delay_s, "failure_usage": u(s.failure_usage)}
+                 "usage": u(s.usage), "delay_s": s.delay_s, "failure_usage": u(s.failure_usage),
+                 "break": s.break_stream}
             if s.error is not None:
                 d["error"] = {"code": s.error.code, "retry_after": s.error.retry_after}
             out.append(d)
@@ -270,6 +271,8 @@ PROVIDERS: dict[str, Callable[[Path], tuple[Provider, Backend]]] = {
 }
 
 # Scenarios a provider cannot meaningfully run, with the reason (its declared capabilities).
+_ONE_JSON_REPLY = ("the CLI's whole reply is one JSON document checked against the reply schema: a malformed "
+                   "tool input fails the reply (one repair attempt), so no single call carries invalid JSON")
 _NO_STREAMING = "the CLI returns one JSON reply per step: no text arrives before the end (caps.streaming False)"
 NOT_APPLICABLE: dict[str, dict[str, str]] = {
     "fake": {},
@@ -282,6 +285,11 @@ NOT_APPLICABLE: dict[str, dict[str, str]] = {
                                          "(caps.prompt_cache False)",
         "usage_on_cancel": "a process killed on cancel reports no usage",
         "usage_on_timeout": "a process killed on timeout reports no usage",
+        "usage_on_broken_stream": "a process that died mid-reply reports no usage",
+        "refusal_never_returns_tool_calls": "the CLI surfaces no refusal stop reason (caps.refusal False)",
+        "tolerated_bad_tool_json": _ONE_JSON_REPLY,
+        "unparseable_tool_json": _ONE_JSON_REPLY,
+        "invalid_json_answered_as_error": _ONE_JSON_REPLY,
     },
     "anthropic": {},
 }
@@ -550,6 +558,50 @@ async def images_in_tool_result(provider, backend):
     assert backend.received()[-1].images == 1
 
 
+async def refusal_never_returns_tool_calls(provider, backend):
+    """A refusal can cut a tool call off mid-input: no tool of that reply runs."""
+    backend.script([FakeStep(text="Let me", tool_calls=[("get_current_screen", {})], stop="refusal", usage=USAGE)])
+    result = await step(provider, request())
+    assert result.stop == "refusal" and result.turn.tool_calls == [] and result.usage == USAGE
+
+
+# Valid for a tolerant partial-JSON parser ({"scope": "segmentation"}), invalid as JSON.
+TOLERATED = '{"scope": "segmentation" "extra": 1}'
+# Not even a tolerant parser makes an object of it.
+UNPARSEABLE = '{"scope": }'
+
+
+async def tolerated_bad_tool_json(provider, backend):
+    """Eager input streaming: the input is checked strictly, not as a tolerant parser read it."""
+    backend.script([FakeStep(tool_calls=[("get_settings", RawJson(TOLERATED))])])
+    result = await step(provider, request())
+    [call] = result.turn.tool_calls
+    assert result.stop == "tool_use" and call.invalid_json == TOLERATED
+
+
+async def unparseable_tool_json(provider, backend):
+    backend.script([FakeStep(tool_calls=[("get_settings", RawJson(UNPARSEABLE))], failure_usage=PARTIAL,
+                             usage=PARTIAL),
+                    FakeStep(text="Retried.", usage=USAGE)])
+    result = await step(provider, request())
+    if result.turn.tool_calls:  # the provider holds the block: it is answered as invalid JSON
+        assert all(c.invalid_json == UNPARSEABLE for c in result.turn.tool_calls)
+    else:  # the SDK raised before the block was complete: re-issued once, both attempts billed
+        assert result.turn.text == "Retried." and len(backend.received()) == 2
+        assert result.usage == PARTIAL + USAGE
+
+
+async def stream_breaks(provider, backend):
+    backend.script([FakeStep(text="Half of an answer", break_stream=True, failure_usage=PARTIAL)])
+    await expect_error(step(provider, request()), "unavailable")
+
+
+async def usage_on_broken_stream(provider, backend):
+    backend.script([FakeStep(text="Half of an answer", break_stream=True, failure_usage=PARTIAL)])
+    exc = await expect_error(step(provider, request()), "unavailable")
+    assert exc.usage == PARTIAL
+
+
 SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
     f.__name__: f
     for f in (
@@ -557,6 +609,8 @@ SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
         is_error_preserved, untrusted_wrapper_verbatim, system_blocks_and_cache_marks, max_tokens, refusal,
         cancel_within_2s, cancel_already_set, cancel_mid_stream, cancel_during_tool_call, timeout, auth_failure,
         error_codes, usage_on_error, usage_on_cancel, usage_on_timeout, usage_mapped, images_in_tool_result,
+        refusal_never_returns_tool_calls, tolerated_bad_tool_json, unparseable_tool_json, stream_breaks,
+        usage_on_broken_stream,
     )
 }
 
@@ -615,6 +669,16 @@ async def step_cap(provider, backend):
     assert events[-1] == {"type": "done", "stop": "step_limit"}
 
 
+async def invalid_json_answered_as_error(provider, backend):
+    """A tool input that is not valid JSON is never run; the model gets INVALID_JSON and goes on."""
+    backend.script([FakeStep(tool_calls=[("get_settings", RawJson(TOLERATED))]), FakeStep(text="Sorry.")])
+    events, out = await run_loop(provider)
+    got = backend.received()[-1]
+    assert got.error_result_blocks == 1 and "INVALID_JSON" in got.transcript_text
+    assert out.tools == ["get_settings"] and out.outcome == "ok"
+
+
 LOOP_SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
-    f.__name__: f for f in (invalid_input_continues, proposal_captured_not_executed, step_cap)
+    f.__name__: f for f in (invalid_input_continues, proposal_captured_not_executed, step_cap,
+                            invalid_json_answered_as_error)
 }

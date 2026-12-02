@@ -10,7 +10,7 @@ import json
 
 import httpx2
 
-from cellquant.ai.providers.fake import FakeStep
+from cellquant.ai.providers.fake import FakeStep, RawJson
 from cellquant.ai.types import Usage
 
 _STATUS = {"auth": (401, "authentication_error"), "bad_request": (400, "invalid_request_error"),
@@ -28,7 +28,8 @@ def _usage(u: Usage, output: int | None = None) -> dict:
 
 
 class FakeMessagesApi:
-    def __init__(self):
+    def __init__(self, thinking: bool = False):
+        self.thinking = thinking  # start every reply with a (signed, empty) thinking block
         self.steps: list[FakeStep] = []
         self.bodies: list[dict] = []
         self.headers: list[dict] = []
@@ -71,6 +72,13 @@ class FakeMessagesApi:
             yield _sse("error", {"type": "error", "error": {"type": kind, "message": "scripted"}})
             return
         index = 0
+        if self.thinking:
+            yield _sse("content_block_start", {"type": "content_block_start", "index": index,
+                                               "content_block": {"type": "thinking", "thinking": "", "signature": ""}})
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": index,
+                                               "delta": {"type": "signature_delta", "signature": "sig-1"}})
+            yield _sse("content_block_stop", {"type": "content_block_stop", "index": index})
+            index += 1
         if step.text:
             half = len(step.text) // 2
             yield _sse("content_block_start", {"type": "content_block_start", "index": index,
@@ -81,12 +89,14 @@ class FakeMessagesApi:
                                                        "delta": {"type": "text_delta", "text": part}})
                 if i == 0 and step.stream_delay_s:
                     await asyncio.sleep(step.stream_delay_s)  # mid-stream: after the first half
+                if i == 0 and step.break_stream:
+                    raise httpx2.RemoteProtocolError("peer closed connection without sending complete message body")
             yield _sse("content_block_stop", {"type": "content_block_stop", "index": index})
             index += 1
         for i, (name, inp) in enumerate(step.tool_calls):
             yield _sse("content_block_start", {"type": "content_block_start", "index": index, "content_block": {
                 "type": "tool_use", "id": f"toolu_{n}_{i}", "name": name, "input": {}}})
-            text = json.dumps(inp)
+            text = inp.text if isinstance(inp, RawJson) else json.dumps(inp)
             yield _sse("content_block_delta", {"type": "content_block_delta", "index": index,
                                                "delta": {"type": "input_json_delta", "partial_json": text}})
             yield _sse("content_block_stop", {"type": "content_block_stop", "index": index})

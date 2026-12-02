@@ -26,18 +26,34 @@ Constraints), following the claude-api skill:
   SDK always merges) is cancelled; the SDK's own loggers are held at WARNING,
   so ``ANTHROPIC_LOG=debug`` cannot write request bodies to the engine log;
 * typed SDK errors map to ``ProviderError`` codes, most specific first, with
-  the usage seen so far.
+  the usage seen so far; so does anything else the stream raises (a broken
+  connection mid-stream is ``unavailable``), so no step ends unbilled;
+* eager input streaming leaves tool inputs unvalidated by the API (skill,
+  "Eager input streaming"): each tool input is parsed **strictly** from the
+  streamed text, and a call whose input is not one JSON object comes back
+  with ``invalid_json`` set, so the engine answers it with an
+  ``INVALID_JSON`` error result instead of running it (the engine then
+  validates every parsed input against the tool's model). When the SDK's
+  tolerant parser cannot even follow the stream it raises ``ValueError``
+  before the block is complete: there is no ``tool_use_id`` to answer, so
+  the request is re-issued once (the text of the failed attempt retracted,
+  both attempts billed), then the step fails as ``bad_request``;
+* ``stop_reason`` is checked before any tool call is returned: nothing from
+  a ``refusal`` or a cut-off (``max_tokens``) reply ever runs.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import os
+from dataclasses import replace
 from typing import Any
 
 import anthropic
+import httpx2  # the SDK's HTTP library (installed with it)
 
 from cellquant.ai.messages import MESSAGES
 from cellquant.ai.providers.base import (
@@ -51,6 +67,7 @@ from cellquant.ai.providers.base import (
     TextDelta,
     ToolCall,
     UserTurn,
+    parse_tool_input,
 )
 from cellquant.ai.secrets import read_api_key
 from cellquant.ai.types import Usage
@@ -245,7 +262,13 @@ def _error_for(exc: Exception, usage: Usage | None) -> ProviderError:
         kind = _error_kind(exc)
         code = "overloaded" if kind in ("overloaded_error", "api_error") else "bad_request"
         return ProviderError(code, f"API error {kind}", usage=usage)
-    raise exc
+    # Not typed by the SDK: transport errors raised while the stream is read, or a bug.
+    if isinstance(exc, httpx2.TimeoutException):
+        return ProviderError("timeout", "the stream stalled", usage=usage)
+    if isinstance(exc, httpx2.TransportError):
+        return ProviderError("unavailable", f"the connection broke ({type(exc).__name__})", usage=usage)
+    logger.error("unexpected failure while reading the API stream", exc_info=exc)
+    return ProviderError("unavailable", f"unexpected {type(exc).__name__}", usage=usage)
 
 
 def _error_kind(exc) -> str | None:
@@ -273,6 +296,21 @@ def _cancel_env_headers(key: str) -> dict:
         name = line[:colon].strip()
         out[name] = f"Bearer {key}" if name.lower() == "authorization" else anthropic.Omit()
     return out
+
+
+def _so_far(seen: dict) -> Usage:
+    return seen["spent"] + (seen["usage"] or Usage())
+
+
+def _tool_call(block, streamed: list[str] | None) -> ToolCall:
+    """The call with its input parsed strictly from the streamed text."""
+    if streamed is None:  # nothing streamed (a tool without inputs): the block's own input
+        value = block.input
+        return ToolCall(block.id, block.name, dict(value)) if isinstance(value, dict) else \
+            ToolCall(block.id, block.name, {}, invalid_json=json.dumps(value, default=str))
+    text = "".join(streamed)
+    value, bad = parse_tool_input(text)
+    return ToolCall(block.id, block.name, value, invalid_json=bad)
 
 
 class AnthropicApiProvider:
@@ -309,8 +347,9 @@ class AnthropicApiProvider:
         if cancel.is_set():
             raise ProviderError("cancelled", "cancelled before the step started")
         client = self._client()
-        seen: dict = {"usage": None}
-        work = asyncio.ensure_future(self._stream(client, build_params(req), on_event, seen))
+        # "spent": attempts that ended (re-issued); "usage": the attempt running now.
+        seen: dict = {"usage": None, "spent": Usage()}
+        work = asyncio.ensure_future(self._attempts(client, build_params(req), on_event, seen))
         stopper = asyncio.ensure_future(cancel.wait())
         try:
             done, _ = await asyncio.wait({work, stopper}, timeout=req.timeout_s,
@@ -319,22 +358,39 @@ class AnthropicApiProvider:
                 work.cancel()  # leaving the stream's context closes the connection
                 await asyncio.wait({work}, timeout=5)
                 code = "cancelled" if stopper in done else "timeout"
-                raise ProviderError(code, f"step stopped ({code})", usage=seen["usage"])
+                raise ProviderError(code, f"step stopped ({code})", usage=_so_far(seen))
             exc = work.exception()
             if exc is not None:
                 if isinstance(exc, ProviderError):
                     raise exc
-                raise _error_for(exc, seen["usage"]) from None
+                raise _error_for(exc, _so_far(seen)) from None
             return work.result()
         finally:
             stopper.cancel()
             await client.close()
 
+    async def _attempts(self, client, params: dict, on_event: EventSink, seen: dict) -> StepResult:
+        """The request, re-issued once if the SDK cannot parse a streamed tool input."""
+        for attempt in (1, 2):
+            try:
+                result = await self._stream(client, params, on_event, seen)
+            except ValueError:  # the SDK's JSON error only: typed API errors are not ValueErrors
+                seen["spent"] = _so_far(seen)
+                seen["usage"] = None
+                logger.warning("a streamed tool input could not be parsed (attempt %d of 2)", attempt)
+                await on_event(Retract())  # the failed attempt's text is not part of the answer
+                continue
+            return replace(result, usage=seen["spent"] + result.usage)
+        raise ProviderError("bad_request", "the model's tool input could not be parsed", usage=seen["spent"])
+
     async def _stream(self, client, params: dict, on_event: EventSink, seen: dict) -> StepResult:
+        raw_inputs: dict[int, list[str]] = {}  # content index -> tool-input text exactly as streamed
         async with client.beta.messages.stream(**params) as stream:
             async for event in stream:
                 kind = getattr(event, "type", "")
-                if kind == "text":
+                if kind == "content_block_delta" and getattr(event.delta, "type", "") == "input_json_delta":
+                    raw_inputs.setdefault(event.index, []).append(event.delta.partial_json)
+                elif kind == "text":
                     if event.text:
                         await on_event(TextDelta(event.text))
                 elif kind == "message_start":
@@ -355,9 +411,12 @@ class AnthropicApiProvider:
         if stop in ("max_tokens", "model_context_window_exceeded"):
             # Keep the text; never run a tool call cut off mid-input.
             kept = [b for b in content if _block_type(b) != "tool_use"]
+            if all(_block_type(b) in ("thinking", "redacted_thinking") for b in kept):
+                kept = []  # thinking alone is not resent as an assistant message (a trailing run may go)
             return StepResult(AssistantTurn(text, [], raw=kept), "max_tokens", usage)
-        calls = [ToolCall(b.id, b.name, dict(b.input) if isinstance(b.input, dict) else {})
-                 for b in current if _block_type(b) == "tool_use"]
+        first_current = len(content) - len(current)
+        calls = [_tool_call(b, raw_inputs.get(first_current + i))
+                 for i, b in enumerate(current) if _block_type(b) == "tool_use"]
         if stop == "pause_turn":
             logger.info("pause_turn without server tools; treated as end_turn")
         if stop == "tool_use" and calls:

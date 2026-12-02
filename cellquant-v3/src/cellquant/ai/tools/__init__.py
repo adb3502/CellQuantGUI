@@ -110,6 +110,11 @@ async def execute(ctx: ToolContext, call: ToolCall) -> tuple[ToolResult, Proposa
     tool = TOOLS.get(call.name)
     if tool is None:
         return _error(call, f"unknown tool {call.name!r}"), None, set()
+    if call.invalid_json is not None:
+        # Not one valid JSON object (eager input streaming leaves this to us): never run,
+        # sent back so the model can retry (claude-api skill, "Eager input streaming").
+        return ToolResult(call.id, wrap("error", {"INVALID_JSON": call.invalid_json[:2000]}),
+                          is_error=True), None, set()
     try:
         args = tool.input_model.model_validate(call.input if isinstance(call.input, dict) else {})
     except ValidationError as exc:

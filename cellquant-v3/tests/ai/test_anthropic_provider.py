@@ -28,7 +28,7 @@ from cellquant.ai.providers.anthropic_api import (
     strict_schema,
 )
 from cellquant.ai.providers.base import AssistantTurn, ProviderError, StepRequest, ToolCall, ToolResult, UserTurn
-from cellquant.ai.providers.fake import FakeStep
+from cellquant.ai.providers.fake import FakeStep, RawJson
 from cellquant.ai.secrets import write_api_key
 from cellquant.ai.tools import tool_specs
 from cellquant.ai.types import Usage
@@ -270,6 +270,77 @@ def test_max_tokens_drops_a_truncated_tool_call_from_history(api):
     r = step(provider)
     assert r.stop == "max_tokens" and r.turn.tool_calls == []
     assert all(b.type != "tool_use" for b in r.turn.raw)
+
+
+def test_max_tokens_with_only_thinking_left_resends_nothing(ai_env):
+    """Review batch C, Minor 5: no assistant message made of thinking blocks alone."""
+    write_api_key(KEY)
+    fake = FakeMessagesApi(thinking=True)
+    provider = AnthropicApiProvider(
+        max_retries=0, http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=fake.transport()))
+    fake.steps = [FakeStep(tool_calls=[("get_current_screen", {})], stop="max_tokens"), FakeStep(text="ok")]
+    r = step(provider)
+    assert r.stop == "max_tokens" and r.turn.raw == []
+    step(provider, real_request([UserTurn("a"), r.turn, UserTurn("b")]))
+    assert [m["role"] for m in fake.bodies[1]["messages"]] == ["user", "user"]
+
+
+def test_thinking_blocks_are_resent_unchanged(ai_env):
+    write_api_key(KEY)
+    fake = FakeMessagesApi(thinking=True)
+    provider = AnthropicApiProvider(
+        max_retries=0, http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=fake.transport()))
+    fake.steps = [FakeStep(text="Hello"), FakeStep(text="ok")]
+    r = step(provider)
+    step(provider, real_request([UserTurn("a"), r.turn, UserTurn("b")]))
+    assert fake.bodies[1]["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig-1"}
+
+
+def test_unparseable_tool_input_twice_is_bad_request_with_both_attempts_billed(api):
+    """Review batch C, Important 3: the SDK's ValueError is re-issued once, then fails, billed."""
+    from .conformance import PARTIAL, UNPARSEABLE, Events
+
+    provider, fake = api
+    bad = FakeStep(text="Checking", tool_calls=[("get_settings", RawJson(UNPARSEABLE))], failure_usage=PARTIAL,
+                   usage=PARTIAL)
+    fake.steps = [bad, bad]
+    events = Events()
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(provider.step(real_request(), events, asyncio.Event()))
+    assert e.value.code == "bad_request" and e.value.usage == PARTIAL + PARTIAL
+    assert len(fake.bodies) == 2 and sum(type(x).__name__ == "Retract" for x in events.items) == 2
+
+
+def test_unexpected_exception_in_the_stream_keeps_the_usage(ai_env):
+    """Anything the SDK does not type, raised mid-stream, is still a ProviderError with usage."""
+    from .conformance import PARTIAL
+
+    write_api_key(KEY)
+    fake = FakeMessagesApi()
+    fake.steps = [FakeStep(text="Half of it", failure_usage=PARTIAL)]
+
+    class Exploding(httpx2.AsyncByteStream):
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __aiter__(self):
+            n = 0
+            async for chunk in self.inner:
+                yield chunk
+                n += 1
+                if n == 2:
+                    raise RuntimeError("a bug below the SDK")
+
+    async def handle(request):
+        resp = await fake._handle(request)
+        return httpx2.Response(resp.status_code, headers=resp.headers, stream=Exploding(resp.stream))
+
+    provider = AnthropicApiProvider(
+        max_retries=0,
+        http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handle)))
+    with pytest.raises(ProviderError) as e:
+        step(provider)
+    assert e.value.code == "unavailable" and e.value.usage == PARTIAL
 
 
 def test_empty_assistant_turn_is_not_sent(api):

@@ -13,7 +13,7 @@ import pytest
 
 from cellquant.ai.messages import MESSAGES
 from cellquant.ai.providers import get_provider, provider_health, set_provider_for_test
-from cellquant.ai.providers.base import ErrorCode, Provider, ProviderError, Retract, UserTurn
+from cellquant.ai.providers.base import ErrorCode, Provider, ProviderError, Retract, ToolCall, UserTurn
 from cellquant.ai.providers.fake import FakeProvider, FakeStep
 from cellquant.ai.types import Usage
 
@@ -52,7 +52,9 @@ def test_not_applicable_lists_are_pinned():
     from cellquant.ai.providers.claude_cli import load_probe
 
     cli = {"streaming_deltas", "cancel_mid_stream", "cancel_during_tool_call", "refusal",
-           "system_blocks_and_cache_marks", "usage_on_cancel", "usage_on_timeout"}
+           "system_blocks_and_cache_marks", "usage_on_cancel", "usage_on_timeout", "usage_on_broken_stream",
+           "refusal_never_returns_tool_calls", "tolerated_bad_tool_json", "unparseable_tool_json",
+           "invalid_json_answered_as_error"}
     if not load_probe().image_blocks_ok:
         cli.add("images_in_tool_result")
     assert {p: set(s) for p, s in NOT_APPLICABLE.items()} == {"fake": set(), "claude-cli": cli, "anthropic": set()}
@@ -68,6 +70,8 @@ def test_scenario_list_is_complete():
         "system_blocks_and_cache_marks", "max_tokens", "refusal", "cancel_within_2s", "cancel_already_set",
         "cancel_mid_stream", "cancel_during_tool_call", "timeout", "auth_failure", "error_codes",
         "usage_on_error", "usage_on_cancel", "usage_on_timeout", "usage_mapped", "images_in_tool_result",
+        "refusal_never_returns_tool_calls", "tolerated_bad_tool_json", "unparseable_tool_json", "stream_breaks",
+        "usage_on_broken_stream",
     }
 
 
@@ -135,7 +139,28 @@ class LosesFailureUsage(FakeProvider):
             raise
 
 
+class TrustsTolerantJson(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        r = await super().step(req, on_event, cancel)
+        calls = [replace(c, input={"scope": "segmentation"}, invalid_json=None) for c in r.turn.tool_calls]
+        return replace(r, turn=replace(r.turn, tool_calls=calls))
+
+
+class RunsRefusedCalls(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        scripted = self.script[0] if self.script else None
+        r = await super().step(req, on_event, cancel)
+        if scripted is not None and r.stop == "refusal":
+            calls = [ToolCall("x", n, dict(i)) for n, i in scripted.tool_calls]
+            return replace(r, turn=replace(r.turn, tool_calls=calls))
+        return r
+
+
 @pytest.mark.parametrize("broken, scenario", [
+    (TrustsTolerantJson, "tolerated_bad_tool_json"),
+    (TrustsTolerantJson, "unparseable_tool_json"),
+    (RunsRefusedCalls, "refusal_never_returns_tool_calls"),
+    (LosesFailureUsage, "usage_on_broken_stream"),
     (IgnoresCancel, "cancel_within_2s"),
     (IgnoresCancel, "cancel_mid_stream"),
     (IgnoresCancel, "cancel_during_tool_call"),

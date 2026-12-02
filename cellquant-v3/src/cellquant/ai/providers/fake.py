@@ -21,16 +21,24 @@ from cellquant.ai.providers.base import (
     StopReason,
     TextDelta,
     ToolCall,
+    parse_tool_input,
 )
 from cellquant.ai.types import Usage
 
 ALL_CAPS = ProviderCaps(streaming=True, images=True, native_tools=True, prompt_cache=True, refusal=True)
 
 
+@dataclass(frozen=True)
+class RawJson:
+    """A tool input given as the exact text the model streamed (possibly not valid JSON)."""
+
+    text: str
+
+
 @dataclass
 class FakeStep:
     text: str = ""
-    tool_calls: list[tuple[str, dict]] = field(default_factory=list)
+    tool_calls: list[tuple[str, dict | RawJson]] = field(default_factory=list)
     stop: StopReason | None = None  # None: "tool_use" if there are calls, else "end_turn"
     usage: Usage = field(default_factory=lambda: Usage(10, 5))
     delay_s: float = 0.0  # before any output
@@ -38,6 +46,8 @@ class FakeStep:
     error: ProviderError | None = None
     # What the step had consumed when it failed, was cancelled or timed out.
     failure_usage: Usage | None = None
+    # The connection breaks after the first half of the text.
+    break_stream: bool = False
 
 
 class FakeProvider:
@@ -82,12 +92,20 @@ class FakeProvider:
             await on_event(TextDelta(scripted.text[:half]))
         if scripted.stream_delay_s > 0:
             await _wait(scripted.stream_delay_s, deadline, cancel, scripted.failure_usage)
+        if scripted.break_stream:
+            raise ProviderError("unavailable", "the scripted connection broke", usage=scripted.failure_usage)
         if scripted.text[half:]:
             await on_event(TextDelta(scripted.text[half:]))
-        calls = [ToolCall(f"fake-{n}-{i}", name, dict(inp)) for i, (name, inp) in enumerate(scripted.tool_calls)]
+        calls = []
+        for i, (name, inp) in enumerate(scripted.tool_calls):
+            if isinstance(inp, RawJson):
+                value, bad = parse_tool_input(inp.text)
+                calls.append(ToolCall(f"fake-{n}-{i}", name, value, invalid_json=bad))
+            else:
+                calls.append(ToolCall(f"fake-{n}-{i}", name, dict(inp)))
         stop: StopReason = scripted.stop or ("tool_use" if calls else "end_turn")
-        if stop == "max_tokens":
-            calls = []  # a tool call cut off mid-output is never run
+        if stop in ("max_tokens", "refusal"):
+            calls = []  # a tool call cut off mid-output, or in a refused reply, is never run
         if stop == "refusal":
             await on_event(Retract())
         return StepResult(AssistantTurn(scripted.text, calls, raw=None), stop, scripted.usage)

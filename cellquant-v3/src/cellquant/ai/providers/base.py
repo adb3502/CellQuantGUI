@@ -10,6 +10,7 @@ conformance suite (``tests/ai/conformance.py``).
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Protocol, Union, runtime_checkable
 
@@ -53,6 +54,9 @@ class ToolCall:
     id: str
     name: str
     input: dict
+    # The model's tool input exactly as streamed, when it is not one valid JSON
+    # object; the call is then answered with an INVALID_JSON error, never run.
+    invalid_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,16 @@ class AssistantTurn:
 
 
 Transcript = list[Union[UserTurn, AssistantTurn]]
+
+
+def parse_tool_input(text: str) -> tuple[dict, str | None]:
+    """A streamed tool input parsed strictly: ``(input, None)`` for one JSON
+    object (empty text is ``{}``), else ``({}, text)``."""
+    try:
+        value = json.loads(text) if text.strip() else {}
+    except ValueError:
+        return {}, text
+    return (value, None) if isinstance(value, dict) else ({}, text)
 
 
 @dataclass(frozen=True)
