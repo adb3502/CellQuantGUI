@@ -1417,6 +1417,33 @@ fn the_record_bound_counts_stroke_segments_and_is_never_passed() {
     assert_eq!(ds.launch(false).labels(), model);
 }
 
+/// The replay-work bound counts what folding a continuation costs (its
+/// union rectangle), as the reader does, not only the record's own pixels.
+#[test]
+fn the_replay_work_bound_counts_folds_and_is_never_passed() {
+    use cellquant_desktop_lib::editor::journal::replay_cost;
+    const WORK: u64 = 400_000;
+    let ds = Dataset::new("cq journal work bound ", &many_cells());
+    let app = ds.launch(false);
+    let journal = app.host.store(app.handle).unwrap().journal().unwrap();
+    journal.set_limits(u64::MAX, u64::MAX, WORK);
+    let mut highest = 0;
+    stroke_run(&app, 300, |_, step| {
+        let bytes = journal_bytes(&ds);
+        let (_, start) = parse_header(&bytes).unwrap();
+        let (records, end) = parse_records(&bytes, start, 1100, 600);
+        let cost = replay_cost(records.iter().map(|(r, _)| r));
+        highest = highest.max(cost);
+        assert!(cost <= WORK, "step {step}: replaying it costs {cost} pixels");
+        assert_eq!(end, End::Clean);
+    });
+    assert!(highest > WORK / 2, "the bound was reached: {highest}");
+    assert!(!journal.unprotected());
+    let model = app.labels();
+    drop(app);
+    assert_eq!(ds.launch(false).labels(), model);
+}
+
 #[test]
 fn after_a_compaction_the_session_keeps_its_undo_and_a_crash_keeps_one_step_for_the_merged_part() {
     // At most 8 records: compacted at the seventh.
@@ -1490,6 +1517,23 @@ fn edits_that_do_not_fit_even_compacted_are_applied_and_the_person_is_warned_unt
     }
     assert!(journal.unprotected());
     assert_eq!(warnings(&app).len(), 2, "told again after it was protected");
+}
+
+#[test]
+fn the_journal_never_passes_its_bound_even_when_it_cannot_compact() {
+    const LIMIT: u64 = 2048;
+    let ds = Dataset::new("cq journal cannot compact ", &many_cells());
+    let app = ds.launch(false);
+    let journal = app.host.store(app.handle).unwrap().journal().unwrap();
+    journal.set_limits(LIMIT, u64::MAX, u64::MAX);
+    let _ = app.labels(); // every tile in memory: edits work after the file changes
+    // The mask is replaced on disk and there is no copy: a compaction cannot read the base.
+    rewrite(&ds.mask, &many_cells().rect((0, 0, 40, 40), 31));
+    for k in 0..100u32 {
+        app.host.edit(app.handle, &segment(9, zigzag(k), zigzag(k + 1))).unwrap();
+        assert!(journal_bytes(&ds).len() as u64 <= LIMIT && journal.bytes() <= LIMIT, "{k}: {} bytes", journal.bytes());
+    }
+    assert!(journal.unprotected(), "it stopped at the bound instead of passing it");
 }
 
 // ── closing a session ────────────────────────────────────
@@ -1728,4 +1772,223 @@ fn a_temp_file_is_created_exclusively_and_never_through_a_link() {
     create_exclusive(&at).unwrap().write_all(b"ours").unwrap();
     assert_eq!(std::fs::read(&victim).unwrap(), b"theirs", "not written through the link");
     assert_eq!(std::fs::read(&at).unwrap(), b"ours");
+}
+
+// ── hostile stroke continuations (op 6) ──────────────────
+
+fn runs(v: &[u32]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for &x in v {
+        match out.last_mut() {
+            Some((y, n)) if *y == x => *n += 1,
+            _ => out.push((x, 1)),
+        }
+    }
+    out
+}
+
+/// Tile (0, 0) of `labels`, row-major.
+fn tile00(labels: &Labels) -> Vec<u32> {
+    (0..T).flat_map(|y| (0..T).map(move |x| (y, x))).map(|(y, x)| labels.px[(y * labels.w + x) as usize]).collect()
+}
+
+/// One pixel of tile (0, 0) at (x, y) changed from `old` to `new`.
+fn pixel(kind: EditKind, x: u16, y: u16, old: u32, new: u32) -> Vec<u8> {
+    encode_edit(1, kind, &[TileDiff { tx: 0, ty: 0, x, y, w: 1, h: 1, old: vec![(old, 1)], new: vec![(new, 1)] }])
+}
+
+/// A journal on the dataset's mask holding `records`.
+fn plant(ds: &Dataset, records: &[Vec<u8>]) -> Vec<u8> {
+    let header = encode_header(&Header {
+        version: 1,
+        fingerprint: fingerprint_of(&ds.mask).unwrap(),
+        width: 1100,
+        height: 600,
+        kind: MaskKind::Cell,
+        login: LOGIN.into(),
+        created: "2026-12-02T10:00:00+01:00".into(),
+    });
+    std::fs::create_dir_all(ds.edits_dir()).unwrap();
+    let bytes = [header, records.concat()].concat();
+    std::fs::write(ds.journal(), &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn thousands_of_one_pixel_continuations_of_a_whole_tile_stroke_are_refused_fast() {
+    let ds = Dataset::new("cq journal fold bomb ", &many_cells());
+    let tile = tile00(&many_cells());
+    // A whole-tile entry (changing nothing), charged once by its own pixels...
+    let mut records = vec![encode_edit(1, EditKind::Apply, &[TileDiff { tx: 0, ty: 0, x: 0, y: 0, w: 512, h: 512, old: runs(&tile), new: runs(&tile) }])];
+    // ...then 1-pixel continuations, each folding the whole tile again.
+    for k in 0..5000u32 {
+        let (old, new) = if k % 2 == 0 { (0, 31) } else { (31, 0) };
+        records.push(pixel(EditKind::Extend, 0, 0, old, new));
+    }
+    let bytes = plant(&ds, &records);
+    assert!(bytes.len() < 400_000, "a small file: {} bytes", bytes.len());
+    let started = Instant::now();
+    let app = ds.launch(false);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "refused fast: {took:?}");
+    assert_eq!(app.info.recovered_edits, 0);
+    let notice = app.info.journal_notice.clone().unwrap();
+    assert!(notice.contains("cannot be recovered") && notice.contains(".orphaned-"), "{notice}");
+    assert_eq!(std::fs::read(ds.edits_dir().join(&ds.orphaned()[0])).unwrap(), bytes, "kept aside as it was");
+    assert_eq!(app.labels(), many_cells());
+}
+
+#[test]
+fn hostile_continuation_sequences_replay_consistently_or_fail_cleanly() {
+    // With no stroke start before it: an entry of its own.
+    let ds = Dataset::new("cq journal extend alone ", &many_cells());
+    plant(&ds, &[pixel(EditKind::Extend, 3, 3, 0, 31)]);
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 1);
+    assert_eq!(app.labels(), many_cells().rect((3, 3, 4, 4), 31));
+    app.host.undo(app.handle).unwrap();
+    assert_eq!(app.labels(), many_cells());
+    drop(app);
+
+    // After a different kind of op (a delete): folded into its entry, one undo takes both back.
+    let ds = Dataset::new("cq journal extend after delete ", &many_cells());
+    let app = ds.launch(false);
+    app.delete(1);
+    drop(app);
+    let bytes = std::fs::read(ds.journal()).unwrap();
+    std::fs::write(ds.journal(), [bytes, pixel(EditKind::Extend, 3, 3, 0, 31)].concat()).unwrap();
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 1);
+    assert_eq!(app.labels(), model_without([1]).rect((3, 3, 4, 4), 31));
+    assert_eq!(app.undo_redo(), (1, 0));
+    app.host.undo(app.handle).unwrap();
+    assert_eq!(app.labels(), many_cells());
+    drop(app);
+
+    // After an undo, and with a save marker of another file between: its own entry.
+    let ds = Dataset::new("cq journal extend after undo ", &many_cells());
+    let app = ds.launch(false);
+    app.delete(1);
+    app.host.undo(app.handle).unwrap();
+    drop(app);
+    let bytes = std::fs::read(ds.journal()).unwrap();
+    let marker = encode_record(&Record::Saving { written: Fingerprint { size: 1, mtime_ns: 2 }, covered: 1 });
+    std::fs::write(ds.journal(), [bytes, marker, pixel(EditKind::Extend, 3, 3, 0, 31)].concat()).unwrap();
+    let app = ds.launch(false);
+    assert_eq!(app.labels(), many_cells().rect((3, 3, 4, 4), 31));
+    let (undo, redo) = app.undo_redo();
+    for _ in 0..undo {
+        app.host.undo(app.handle).unwrap();
+    }
+    assert_eq!(app.labels(), many_cells(), "every entry undoes on the labels it left ({undo}, {redo})");
+    drop(app);
+
+    // Old values that are not the labels: the prefix is kept, the rest set aside.
+    let ds = Dataset::new("cq journal extend wrong old ", &many_cells());
+    let bytes = plant(&ds, &[pixel(EditKind::Apply, 3, 3, 0, 31), pixel(EditKind::Extend, 3, 3, 0, 32)]);
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 1);
+    assert_eq!(app.labels(), many_cells().rect((3, 3, 4, 4), 31));
+    assert!(app.info.journal_notice.clone().unwrap().contains("could not be applied"));
+    assert!(ds.orphaned().iter().any(|o| std::fs::read(ds.edits_dir().join(o)).unwrap() == bytes));
+    drop(app);
+
+    // Huge counts: more continuation diffs than tiles, or runs past the rectangle.
+    let full = |n: u32| vec![(0u32, n)];
+    let seven = vec![TileDiff { tx: 0, ty: 0, x: 0, y: 0, w: 1, h: 1, old: full(1), new: full(1) }; 7];
+    let long = [TileDiff { tx: 0, ty: 0, x: 0, y: 0, w: 2, h: 2, old: vec![(0, u32::MAX)], new: full(4) }];
+    for (what, record) in [("seven diffs", encode_edit(1, EditKind::Extend, &seven)), ("runs", encode_edit(1, EditKind::Extend, &long))] {
+        let ds = Dataset::new("cq journal extend huge ", &many_cells());
+        plant(&ds, &[record, pixel(EditKind::Apply, 3, 3, 0, 31)]);
+        let app = ds.launch(false);
+        assert_eq!(app.info.recovered_edits, 0, "{what}");
+        assert!(app.info.journal_notice.is_some(), "{what}");
+        assert_eq!(app.labels(), many_cells(), "{what}");
+    }
+}
+
+// ── after recovery, a store in conflict, a failed sync, an unnamed folder ──
+
+#[test]
+fn a_cell_drawn_after_a_recovery_gets_a_new_id() {
+    let ds = Dataset::new("cq journal ids ", &many_cells());
+    let app = ds.launch(false);
+    let square = |x: f32| EditOp::AddPolygon { points: vec![[x, 150.0], [x + 20.0, 150.0], [x + 20.0, 170.0], [x, 170.0]] };
+    app.host.edit(app.handle, &square(20.0)).unwrap(); // "Draw cell 31"
+    drop(app);
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 1);
+    let r = app.host.edit(app.handle, &square(60.0)).unwrap();
+    assert_eq!(r.meta.max_id, 32, "the recovered cell's id is not reused");
+    let store = app.host.store(app.handle).unwrap();
+    assert_eq!(store.labels.value_at(30, 160).unwrap(), 31);
+    assert_eq!(store.labels.value_at(70, 160).unwrap(), 32);
+}
+
+#[test]
+fn a_store_in_conflict_refuses_every_edit() {
+    use cellquant_desktop_lib::editor::IN_CONFLICT;
+    let ds = Dataset::new("cq journal conflict refuses ", &many_cells());
+    let app = ds.launch(false);
+    app.delete(1);
+    let before = app.labels(); // every tile in memory
+    rewrite(&ds.mask, &many_cells().rect((0, 0, 40, 40), 31));
+    assert!(app.host.save(app.handle).is_err());
+    assert_eq!(app.last_save_state().as_deref(), Some("conflict"));
+
+    let ops = vec![
+        EditOp::Delete { ids: vec![2] },
+        EditOp::Merge { ids: vec![2, 3] },
+        EditOp::AddPolygon { points: vec![[600.0, 400.0], [620.0, 400.0], [620.0, 420.0]] },
+        segment(1, [600.0, 450.0], [640.0, 450.0]),
+        EditOp::Split { points: vec![[10.0, 50.0], [100.0, 50.0]] },
+        EditOp::Grow { ids: vec![4] },
+        EditOp::Shrink { ids: vec![4] },
+        EditOp::FloodAdd { x: 700, y: 500, threshold: 0.3, channel: 0 },
+    ];
+    for op in &ops {
+        match app.host.edit(app.handle, op) {
+            Err(EditorError::ViewOnly(m)) => assert_eq!(m, IN_CONFLICT, "{op:?}"),
+            other => panic!("{op:?}: {other:?}"),
+        }
+    }
+    for r in [app.host.undo(app.handle).map(drop), app.host.redo(app.handle).map(drop), app.host.undo_recovery(app.handle).map(drop)] {
+        assert!(matches!(r, Err(EditorError::ViewOnly(ref m)) if m == IN_CONFLICT), "{r:?}");
+    }
+    assert_eq!(app.labels(), before, "nothing changed");
+    // Once settled, editing works again.
+    app.host.resolve_conflict(app.handle, "overwrite").unwrap();
+    app.delete(2);
+}
+
+#[test]
+fn ending_a_stroke_whose_journal_cannot_sync_says_so() {
+    let ds = Dataset::new("cq journal end stroke sync ", &many_cells());
+    let app = ds.launch(false);
+    app.host.edit(app.handle, &segment(5, [600.0, 450.0], [640.0, 450.0])).unwrap();
+    app.host.store(app.handle).unwrap().journal().unwrap().fail_syncs();
+    match app.host.end_stroke(app.handle, 5) {
+        Err(EditorError::Io(m)) => assert!(m.contains("not yet protected against a crash"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_ne!(app.labels(), many_cells(), "the stroke stays applied");
+    assert!(app.events.lock().unwrap().iter().any(|(n, _)| n == "editor://journal"), "the status says so");
+}
+
+#[test]
+fn a_journal_folder_windows_cannot_name_turns_the_journal_off_and_saving_still_works() {
+    let ds = Dataset::new("cq journal unnamed folder ", &many_cells());
+    cellquant_desktop_lib::editor::journal::fail_folder_pins_under(&ds.edits_dir());
+    let app = ds.launch(false);
+    app.delete(1);
+    app.delete(2);
+    let warnings: Vec<serde_json::Value> =
+        app.events.lock().unwrap().iter().filter(|(n, _)| n == "editor://journal").map(|(_, e)| e.clone()).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0]["message"].as_str().unwrap().starts_with("Edits to this image are not protected against a crash"));
+    assert_eq!(warnings[0]["until_saved"], false, "it stays off: a save does not lift it");
+    assert!(!ds.journal().exists());
+    app.host.save(app.handle).unwrap();
+    assert_eq!(on_disk(&ds.mask), model_without([1, 2]), "saving works");
+    assert_eq!(app.last_save_state().as_deref(), Some("saved"));
 }

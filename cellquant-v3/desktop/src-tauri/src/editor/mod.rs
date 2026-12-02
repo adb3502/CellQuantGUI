@@ -66,6 +66,10 @@ pub const COMMANDS: &[&str] = &[
     "editor_undo_recovery",
 ];
 
+/// Why an edit is refused while a save conflict waits for the person.
+pub const IN_CONFLICT: &str =
+    "The mask was changed outside the editor: choose Keep my edits or Discard before editing it further";
+
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
 pub const CELLS_EVENT: &str = "editor://cells";
 
@@ -980,10 +984,26 @@ impl EditorHost {
         // Outside the history lock: the next stroke's segments need not wait for the disk.
         if let Some(journal) = journal {
             if let Err(e) = journal.sync() {
+                // The stroke stays applied; it is not yet safe from a crash.
                 self.journal_failed(&store, &journal, &e);
+                return Err(EditorError::Io(format!(
+                    "The stroke is applied but not yet protected against a crash: {}",
+                    save::message_of(&e)
+                )));
             }
         }
         Ok(())
+    }
+
+    /// The one gate of every editing action (edit, undo, redo, "Undo
+    /// recovered edits"): a store that may be edited and is not waiting for
+    /// the person to settle a save conflict ([`IN_CONFLICT`]).
+    fn edit_gate(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+        let store = self.editable_store(handle)?;
+        if store.slot().in_conflict() {
+            return Err(EditorError::ViewOnly(IN_CONFLICT.into()));
+        }
+        Ok(store)
     }
 
     fn edit_with(
@@ -992,7 +1012,7 @@ impl EditorHost {
         kind: EditKind,
         run: impl FnOnce(&Store, &mut History) -> Result<(EditResult, Option<Vec<history::TileDiff>>), EditorError>,
     ) -> Result<EditResult, EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle)?;
         store.stats.wait_ready()?;
         #[cfg(test)]
         {
@@ -1229,8 +1249,10 @@ impl EditorHost {
     /// open or given up with a save in flight) gives it up, and its save in
     /// flight, if any, ends first, so the file read is the one it left.
     fn take_over_journal(&self, store: &Arc<Store>, path: &Path) {
+        // Only another session's store: within a session one key is one store.
         let same = |s: &Arc<Store>| {
             !Arc::ptr_eq(s, store)
+                && s.key.0 != store.key.0
                 && s.prepared.journal_path.as_deref().is_some_and(|jp| journal::journal_file(jp, &s.prepared.login) == path)
         };
         let live: Vec<Arc<Store>> =
@@ -1253,7 +1275,7 @@ impl EditorHost {
     /// ones (so undo brings them back), journalled as one record, and saved
     /// like any edit. Returns how many actions were taken back.
     pub fn undo_recovery(&self, handle: u32) -> Result<u32, EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle)?;
         store.stats.wait_ready()?;
         let mut history = store.history();
         if store.closed.load(Ordering::SeqCst) {

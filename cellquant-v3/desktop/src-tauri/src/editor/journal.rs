@@ -569,8 +569,9 @@ struct Frame {
     seq: u64,
     /// `[len][crc][payload]`.
     bytes: Vec<u8>,
-    /// Pixels its diffs change, as the reader counts them (0 for a record
-    /// that is not a user action).
+    /// Its replay work in pixels ([`charge`]: its diffs, plus the
+    /// rectangles a continuation folds; 0 for a record that is not a user
+    /// action). At least what the reader counts.
     pixels: u64,
 }
 
@@ -591,9 +592,11 @@ struct Inner {
     next_seq: u64,
     /// Appends before this place were merged by a compaction.
     merged_upto: u64,
-    /// The file's size and the pixels its records change (records: `frames.len()`).
+    /// The file's size and its replay work (records: `frames.len()`).
     bytes: u64,
     pixels: u64,
+    /// What a continuation appended now would fold into ([`charge`]).
+    fold: FoldRects,
     /// A compaction runs before an append would pass any of these.
     soft: Bounds,
     /// Base copies recorded in the file (kept for replay; deleted with it).
@@ -630,6 +633,8 @@ pub struct Journal {
     recovered: Mutex<Option<RecoveredActions>>,
     /// The failure was reported to the webview ([`JOURNAL_EVENT`]).
     pub(crate) reported: AtomicBool,
+    /// Tests: syncs fail ([`Journal::fail_syncs`]).
+    sync_fails: AtomicBool,
 }
 
 /// What [`JOURNAL_EVENT`] says when the edits do not fit the journal even
@@ -640,17 +645,29 @@ fn now_local() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
-/// Pixels a framed user-action record changes (0 for any other record).
-fn frame_pixels(frame: &[u8], width: u32, height: u32) -> u64 {
-    match frame.get(8..).map(|p| decode_payload(p, width, height)) {
-        Some(Ok(Record::Edit { diffs, .. })) => diffs.iter().map(|d| d.w as u64 * d.h as u64).sum(),
-        _ => 0,
+/// The replay work of each framed record in order ([`charge`]; 0 for one
+/// that is not a user action), and the fold state after them.
+fn recount(frames: &mut [Frame], width: u32, height: u32) -> FoldRects {
+    let mut fold = FoldRects::new();
+    for f in frames {
+        f.pixels = match f.bytes.get(8..).map(|p| decode_payload(p, width, height)) {
+            Some(Ok(Record::Edit { kind, diffs, .. })) => charge(&mut fold, kind, &diffs),
+            _ => 0,
+        };
     }
+    fold
 }
 
-/// Three quarters of each bound: where a compaction is due.
+/// The most record bytes held in memory before a compaction is due, whatever
+/// the file bound (the frames are kept for the post-save rewrite).
+const MEMORY_SOFT: u64 = 32 << 20;
+
+/// Three quarters of each bound: where a compaction is due (sooner for
+/// bytes, which are also held in memory).
 fn soft_of(hard: Bounds) -> Bounds {
-    hard.map(|b| b / 4 * 3)
+    let mut soft = hard.map(|b| b / 4 * 3);
+    soft[0] = soft[0].min(MEMORY_SOFT);
+    soft
 }
 
 /// A level-0 tile's own pixels (no apron), row-major.
@@ -734,6 +751,7 @@ impl Journal {
                 merged_upto: 0,
                 bytes: 0,
                 pixels: 0,
+                fold: FoldRects::new(),
                 soft: [0; 3],
                 copies: Vec::new(),
                 failed: None,
@@ -744,6 +762,7 @@ impl Journal {
             }),
             recovered: Mutex::new(None),
             reported: AtomicBool::new(false),
+            sync_fails: AtomicBool::new(false),
         };
         {
             let mut inner = journal.inner();
@@ -772,10 +791,10 @@ impl Journal {
     }
 
     /// Bytes of records in the file now (the header not counted). Every
-    /// record goes through `append_frame`, the one place a writer-side cap
-    /// or compaction would check this before writing.
+    /// record goes through `append_locked`, where the writer's bounds and
+    /// compaction are checked before writing.
     pub fn bytes_written(&self) -> u64 {
-        self.inner().frames.iter().map(|f| f.len() as u64).sum()
+        self.inner().frames.iter().map(|f| f.bytes.len() as u64).sum()
     }
 
     /// Why the journal stopped working, if it did.
@@ -852,9 +871,10 @@ impl Journal {
 
     fn append_action(&self, edit_id: u64, kind: EditKind, diffs: &[TileDiff], live: Option<&Live<'_>>) -> Result<(), EditorError> {
         self.take_recovered();
-        let pixels = diffs.iter().map(|d| d.w as u64 * d.h as u64).sum();
         let mut inner = self.inner();
-        self.append_locked(&mut inner, encode_edit(edit_id, kind, diffs), pixels, live)
+        let mut fold = inner.fold.clone();
+        let cost = charge(&mut fold, kind, diffs);
+        self.append_locked(&mut inner, encode_edit(edit_id, kind, diffs), cost, Some(fold), live)
     }
 
     /// A save is about to commit the temp file `written`; the appends before
@@ -869,12 +889,21 @@ impl Journal {
             }
             // The reader counts records in the file.
             let index = inner.frames.iter().filter(|f| f.seq < covered as u64).count() as u64;
-            self.append_locked(&mut inner, encode_record(&Record::Saving { written, covered: index }), 0, None)?;
+            self.append_locked(&mut inner, encode_record(&Record::Saving { written, covered: index }), 0, None, None)?;
         }
         self.sync()
     }
 
-    fn append_locked(&self, inner: &mut Inner, frame: Vec<u8>, pixels: u64, live: Option<&Live<'_>>) -> Result<(), EditorError> {
+    /// Append one framed record whose replay work is `pixels`; `fold` is the
+    /// fold state after it (a user action).
+    fn append_locked(
+        &self,
+        inner: &mut Inner,
+        frame: Vec<u8>,
+        pixels: u64,
+        fold: Option<FoldRects>,
+        live: Option<&Live<'_>>,
+    ) -> Result<(), EditorError> {
         if inner.abandoned {
             return Ok(());
         }
@@ -920,6 +949,9 @@ impl Journal {
                 inner.bytes += frame.bytes.len() as u64;
                 inner.pixels += frame.pixels;
                 inner.frames.push(frame);
+                if let Some(fold) = fold {
+                    inner.fold = fold;
+                }
                 if let Some(file) = &inner.file {
                     schedule_sync(file);
                 }
@@ -1002,13 +1034,12 @@ impl Journal {
         }
         for (i, d) in net.iter().enumerate() {
             let kind = if i == 0 { EditKind::Apply } else { EditKind::Extend };
-            let pixels = d.w as u64 * d.h as u64;
-            frames.push(Frame { seq, bytes: encode_edit(0, kind, std::slice::from_ref(d)), pixels });
+            frames.push(Frame { seq, bytes: encode_edit(0, kind, std::slice::from_ref(d)), pixels: 0 });
         }
         if let Some(stroke) = live.stroke {
-            let pixels = stroke.iter().map(|d| d.w as u64 * d.h as u64).sum();
-            frames.push(Frame { seq, bytes: encode_edit(0, EditKind::Apply, stroke), pixels });
+            frames.push(Frame { seq, bytes: encode_edit(0, EditKind::Apply, stroke), pixels: 0 });
         }
+        recount(&mut frames, self.width, self.height);
         let total = [
             encode_header(&self.header(inner)).len() as u64 + frames.iter().map(|f| f.bytes.len() as u64).sum::<u64>(),
             frames.len() as u64,
@@ -1021,7 +1052,8 @@ impl Journal {
         self.rewrite(inner, frames).map_err(|e| self.fail(inner, e))?;
         inner.merged_upto = inner.next_seq;
         // The next one when the file has grown by half of what is left.
-        inner.soft = std::array::from_fn(|i| (hard[i] / 4 * 3).max(total[i] + (hard[i] - total[i]) / 2));
+        let soft = soft_of(hard);
+        inner.soft = std::array::from_fn(|i| soft[i].max(total[i] + (hard[i] - total[i]) / 2));
         Ok(true)
     }
 
@@ -1032,8 +1064,17 @@ impl Journal {
         EditorError::Io(why)
     }
 
+    /// Tests only: make every later [`Journal::sync`] fail (as a disk error would).
+    #[doc(hidden)]
+    pub fn fail_syncs(&self) {
+        self.sync_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// `sync_data` the file now.
     pub fn sync(&self) -> Result<(), EditorError> {
+        if self.sync_fails.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EditorError::Io("the disk did not confirm the write".into()));
+        }
         let file = self.inner().file.clone();
         match file {
             Some(f) => f.sync_data().map_err(EditorError::from),
@@ -1067,7 +1108,7 @@ impl Journal {
             return false;
         }
         let frame = encode_record(&Record::BaseCopy { base: copy.base, copy: own, name });
-        match self.append_locked(&mut inner, frame, 0, None) {
+        match self.append_locked(&mut inner, frame, 0, None, None) {
             Ok(()) => {
                 copy.keep();
                 inner.copies.push(copy.path.clone());
@@ -1130,6 +1171,7 @@ impl Journal {
                             let _ = std::fs::remove_file(&self.path);
                         }
                         (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
                         Ok(())
                     }
                 }
@@ -1145,6 +1187,7 @@ impl Journal {
                 if inner.file.is_none() && frames.is_empty() {
                     inner.frames.clear();
                     (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
                     Ok(())
                 } else {
                     self.rewrite(&mut inner, frames)
@@ -1175,6 +1218,7 @@ impl Journal {
         inner.file = None;
         inner.frames.clear();
         (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
         let copies = std::mem::take(&mut inner.copies);
         if std::mem::take(&mut inner.ours) {
             let _ = std::fs::remove_file(&self.path);
@@ -1218,6 +1262,8 @@ impl Journal {
         }
         inner.file = Some(Arc::new(file));
         inner.bytes = header.len() as u64 + frames.iter().map(|f| f.bytes.len() as u64).sum::<u64>();
+        let mut frames = frames;
+        inner.fold = recount(&mut frames, self.width, self.height);
         inner.pixels = frames.iter().map(|f| f.pixels).sum();
         inner.frames = frames;
         inner.ours = true;
@@ -1234,7 +1280,7 @@ impl Journal {
         let frames: Vec<Frame> = frames
             .into_iter()
             .enumerate()
-            .map(|(i, bytes)| Frame { seq: i as u64, pixels: frame_pixels(&bytes, self.width, self.height), bytes })
+            .map(|(i, bytes)| Frame { seq: i as u64, pixels: 0, bytes })
             .collect();
         inner.next_seq = frames.len() as u64;
         self.rewrite(&mut inner, frames).map_err(|e| self.fail(&mut inner, e))
@@ -1367,8 +1413,23 @@ pub fn pin_plain_dir(dir: &Path) -> Result<DirPin, EditorError> {
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(not_plain());
     }
+    if NO_FINAL_PATH.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| dir.starts_with(p)) {
+        // As on a redirector that cannot name its open files (tests).
+        return Err(EditorError::Io(format!("Windows cannot name the open folder {}", dir.display())));
+    }
     let path = final_path(&handle)?;
     Ok(DirPin { _handle: handle, path })
+}
+
+/// Folders under which [`pin_plain_dir`] fails as if `GetFinalPathNameByHandleW`
+/// had failed there (a test hook).
+static NO_FINAL_PATH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Tests only: make the journal folder pin fail under `dir`, as on a network
+/// redirector or file system where Windows cannot name an open file.
+#[doc(hidden)]
+pub fn fail_folder_pins_under(dir: &Path) {
+    NO_FINAL_PATH.lock().unwrap_or_else(|e| e.into_inner()).push(dir.to_path_buf());
 }
 
 /// A plain folder held open so that it cannot be renamed or replaced
@@ -1716,6 +1777,15 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         Onto::Mask { start } => (mask_fp, *start),
         Onto::Copy(_) => (header.fingerprint, 0),
     };
+    // Bounded work, decided before anything is replayed.
+    let cost = replay_cost(records.iter().skip(from).map(|(r, _)| r));
+    if cost > pixel_budget(width, height) {
+        let why = format!("replaying it would rewrite more than {MAX_REWRITES} times the whole image");
+        if aside(&mut notices, &format!("cannot be recovered: {why}")) {
+            out.journal = Some(fresh(mask_fp));
+        }
+        return finish(out, notices);
+    }
     if let Onto::Copy(copy) = &onto {
         if let Err(e) = store.labels.read_copy(copy.source.clone()) {
             notices.push(format!("Unsaved edits on this image could not be recovered now ({e}); they stay in {}.", path.display()));
@@ -1853,6 +1923,53 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     }
     out.journal = Some(journal);
     finish(out, notices)
+}
+
+/// The pixels replaying `records` decodes and writes, at most: each record's
+/// own diffs, plus, for a stroke continuation (op 6), the union rectangle of
+/// each tile it shares with the entry it may fold into (folding decodes,
+/// combines and re-encodes that whole rectangle). The entry a continuation
+/// folds into is taken to be the last record's (apply, undo, redo or
+/// continuation), which covers every entry replay can fold into, so this
+/// never counts less than the work done. Pure arithmetic over the counts: a
+/// hostile journal of tiny continuations against a whole-tile entry is
+/// refused before any of it is replayed.
+pub fn replay_cost<'a>(records: impl Iterator<Item = &'a Record>) -> u64 {
+    let mut entry = FoldRects::new();
+    records
+        .filter_map(|r| match r {
+            Record::Edit { kind, diffs, .. } => Some(charge(&mut entry, *kind, diffs)),
+            _ => None,
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Per tile, the rectangle of the history entry a continuation may fold into
+/// (as [`replay_cost`] models it).
+pub(crate) type FoldRects = std::collections::BTreeMap<(u32, u32), [u32; 4]>;
+
+/// The replay work of one user-action record ([`replay_cost`]), updating `entry`.
+pub(crate) fn charge(entry: &mut FoldRects, kind: EditKind, diffs: &[TileDiff]) -> u64 {
+    let rect = |d: &TileDiff| [d.x as u32, d.y as u32, d.x as u32 + d.w as u32, d.y as u32 + d.h as u32];
+    let area = |r: [u32; 4]| (r[2] - r[0]) as u64 * (r[3] - r[1]) as u64;
+    let mut cost: u64 = diffs.iter().map(|d| area(rect(d))).sum();
+    if kind != EditKind::Extend {
+        *entry = diffs.iter().map(|d| ((d.tx, d.ty), rect(d))).collect();
+        return cost;
+    }
+    for d in diffs {
+        let r = rect(d);
+        let merged = match entry.get(&(d.tx, d.ty)) {
+            Some(e) => {
+                let u = [e[0].min(r[0]), e[1].min(r[1]), e[2].max(r[2]), e[3].max(r[3])];
+                cost = cost.saturating_add(area(u));
+                u
+            }
+            None => r,
+        };
+        entry.insert((d.tx, d.ty), merged);
+    }
+    cost
 }
 
 /// Replay one record into the store and its history. Returns whether it

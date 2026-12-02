@@ -123,6 +123,11 @@ pub(crate) struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// A save conflict waits for the person (overwrite or discard).
+    pub(crate) fn in_conflict(&self) -> bool {
+        self.conflict
+    }
+
     pub(crate) fn new(fingerprint: Option<Fingerprint>) -> SaveSlot {
         SaveSlot {
             state: SaveState::Clean,
