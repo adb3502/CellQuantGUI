@@ -29,8 +29,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::base_copy::{self, CopyState};
 use super::engine_api::{CommitRequest, Committed, Fingerprint};
-use super::labels::LabelStore;
+use super::labels::{LabelStore, MaskSource};
 use super::npy::{self, LabelDtype};
 use super::pyramid::TILE;
 use super::{EditorError, EditorHost, Store, StoreSnapshot};
@@ -187,18 +188,69 @@ impl Wake {
 pub fn tmp_path(mask: &Path) -> PathBuf {
     let mut name = OsString::from(".");
     name.push(mask.file_name().unwrap_or_default());
-    name.push(format!(".cq-{}.tmp", std::process::id()));
+    name.push(format!(".cq-{}-{}.tmp", std::process::id(), random_hex()));
     mask.with_file_name(name)
 }
 
-/// The pid in `file_name` if it is a save's temp file for the mask named `mask_name`.
-fn tmp_pid(file_name: &str, mask_name: &str) -> Option<u32> {
-    let rest = file_name.strip_prefix('.')?.strip_prefix(mask_name)?.strip_prefix(".cq-")?;
-    let digits = rest.strip_suffix(".tmp")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+/// 16 random lowercase hex digits: the part of a temp name nobody can predict.
+pub(crate) fn random_hex() -> String {
+    format!("{:016x}", rand::random::<u64>())
+}
+
+/// `<pid>-<16 hex digits>`: the pid, if `s` is exactly that.
+pub(crate) fn pid_and_random(s: &str) -> Option<u32> {
+    let (pid, random) = s.split_once('-')?;
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || random.len() != 16 || !random.bytes().all(hex) {
         return None;
     }
-    digits.parse().ok()
+    pid.parse().ok()
+}
+
+/// The pid in `file_name` if it is a save's temp file for the mask named
+/// `mask_name`: `.<mask_name>.cq-<pid>-<16 hex>.tmp`.
+pub(crate) fn tmp_pid(file_name: &str, mask_name: &str) -> Option<u32> {
+    let rest = file_name.strip_prefix('.')?.strip_prefix(mask_name)?.strip_prefix(".cq-")?;
+    pid_and_random(rest.strip_suffix(".tmp")?)
+}
+
+/// Create `path` as a new, empty file, never writing through whatever was
+/// there: an existing entry (a file, a hard link, a symbolic link or a
+/// junction) is removed first (the link itself, not its target), and the file
+/// is then created exclusively without following a reparse point. If
+/// something appears at the path in between, this fails.
+pub fn create_exclusive(path: &Path) -> Result<File, EditorError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let attrs = meta.file_attributes();
+            let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                if !reparse {
+                    return Err(EditorError::Io(format!("a folder is in the way of {}", path.display())));
+                }
+                std::fs::remove_dir(path)?; // a junction or directory link: removes the link only
+            } else {
+                std::fs::remove_file(path)?; // a file, hard link or file link: removes this name only
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                EditorError::Io(format!("{} was created by something else while saving", path.display()))
+            }
+            _ => e.into(),
+        })
 }
 
 /// Whether process `pid` is running (or might be: one we may not inspect is alive).
@@ -313,7 +365,7 @@ fn encode(dtype: LabelDtype, values: &[u32], out: &mut Vec<u8>) -> Result<(), Ed
 pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorError> {
     let (width, height) = (snapshot.width, snapshot.height);
     let dtype = output_dtype(snapshot.dtype, snapshot.max_id);
-    let file = File::create(path)?;
+    let file = create_exclusive(path)?;
     let mut out = BufWriter::with_capacity(1 << 20, &file);
     out.write_all(&npy_header(dtype, width, height))?;
     let mut band = vec![0u32; width as usize * TILE as usize];
@@ -344,7 +396,15 @@ pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorErro
             let rw = (tx * TILE).min(width) - first * TILE;
             region.clear();
             region.resize(rw as usize * bh as usize, 0);
-            let read = snapshot.source.read(|f, header| npy::read_rect(f, header, x0, y0, rw, bh, &mut region))?;
+            let mut read_from = |source: &MaskSource| {
+                source.read(|f, header| npy::read_rect(f, header, x0, y0, rw, bh, &mut region))
+            };
+            // The mask replaced since the snapshot: its copy of the base, if the
+            // store has one, holds exactly the same pixels.
+            let read = match (read_from(&snapshot.source), &snapshot.base_copy) {
+                (Err(EditorError::Conflict(_)), Some(copy)) => read_from(&copy.source)?,
+                (result, _) => result?,
+            };
             if read.is_none() {
                 region.fill(0); // no file (a store opened empty): all background
             }
@@ -390,6 +450,10 @@ impl Store {
         self.save.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn base_copy(&self) -> MutexGuard<'_, CopyState> {
+        self.base_copy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn event(&self, slot: &SaveSlot) -> serde_json::Value {
         serde_json::to_value(SaveEvent {
             handle: self.handle,
@@ -417,7 +481,10 @@ impl EditorHost {
     /// An edit, undo or redo changed `store`; `dirty` is whether it now
     /// differs from the file. Called under the store's history lock, so the
     /// state follows the edits' order.
-    pub(crate) fn after_edit(&self, store: &Store, dirty: bool) {
+    pub(crate) fn after_edit(&self, store: &Arc<Store>, dirty: bool) {
+        if dirty {
+            self.ensure_base_copy(store);
+        }
         let mut slot = store.slot();
         if slot.conflict {
             return; // nothing saves until the person chooses
@@ -440,6 +507,48 @@ impl EditorHost {
         }
         drop(slot);
         self.0.wake.notify();
+    }
+
+    /// Start copying the store's base file in the background unless a copy of
+    /// it exists or is being made ([`base_copy`]). Never waits.
+    fn ensure_base_copy(&self, store: &Arc<Store>) {
+        if !store.editable() {
+            return;
+        }
+        let mut state = store.base_copy();
+        let source = store.labels.source();
+        let Some(base) = source.fingerprint else { return }; // no file: nothing to keep
+        match &*state {
+            CopyState::Copying => return,
+            CopyState::Ready(c) if c.base == base => return,
+            _ => {}
+        }
+        *state = CopyState::Copying;
+        drop(state);
+        let copier = Arc::clone(store);
+        let spawned = std::thread::Builder::new().name("editor base copy".into()).spawn(move || {
+            let store = copier;
+            let made = base_copy::make_copy(&source, &store.prepared.staged_dir);
+            let mut state = store.base_copy();
+            *state = match made {
+                // Still the store's base, and the store still open: keep it.
+                Ok(copy) if !store.closed.load(Ordering::SeqCst) && store.labels.fingerprint() == Some(copy.base) => {
+                    CopyState::Ready(Arc::new(copy))
+                }
+                _ => CopyState::None, // dropping a copy deletes it; the next edit tries again
+            };
+        });
+        if spawned.is_err() {
+            *store.base_copy() = CopyState::None; // not started: the next edit tries again
+        }
+    }
+
+    /// The path of `handle`'s complete base copy, if it has one.
+    pub fn base_copy_path(&self, handle: u32) -> Option<PathBuf> {
+        match &*self.store(handle).ok()?.base_copy() {
+            CopyState::Ready(c) => Some(c.path.clone()),
+            _ => None,
+        }
     }
 
     /// Save `store` as soon as possible (it is being closed with unsaved edits).
@@ -511,12 +620,20 @@ impl EditorHost {
     /// tiles it wrote are unpinned, its history state is the saved one, and
     /// the save is no longer in flight. Edits made since stay dirty and are
     /// saved 2 s from now.
-    pub(super) fn saved(&self, store: &Store, snapshot: &StoreSnapshot, committed: &Committed) -> SaveStatus {
+    pub(super) fn saved(&self, store: &Arc<Store>, snapshot: &StoreSnapshot, committed: &Committed) -> SaveStatus {
         let mut history = store.history();
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
         store.labels.unpin_saved(&snapshot.tiles);
         history.mark_saved_at(snapshot.point, Some(committed.fingerprint));
         store.in_flight.fetch_sub(1, Ordering::SeqCst);
+        // The base moved: a copy of the old one is no use any more.
+        let stale = matches!(&*store.base_copy(), CopyState::Ready(c) if c.base != committed.fingerprint);
+        if stale {
+            *store.base_copy() = CopyState::None;
+        }
+        if history.is_dirty() {
+            self.ensure_base_copy(store);
+        }
         let mut slot = store.slot();
         slot.failures = 0;
         slot.conflict = false;
@@ -699,6 +816,7 @@ impl EditorHost {
             store.labels.reload()?;
             history.reset(store.labels.fingerprint());
             store.stats.rescan(&store.labels);
+            *store.base_copy() = CopyState::None;
         }
         self.announce_cells(store.handle, &store.stats)?;
         let status = {

@@ -4,6 +4,7 @@
 //! Coordinates are `x` = column, `y` = row, row 0 at the top. Rectangles are
 //! `[x0, x1) × [y0, y1)`.
 
+pub mod base_copy;
 pub mod engine_api;
 pub mod history;
 pub mod index;
@@ -19,7 +20,7 @@ pub mod stats;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -235,6 +236,8 @@ pub struct Store {
     save: Mutex<SaveSlot>,
     /// Held for the whole of a save, a discard or an overwrite: one at a time.
     save_lock: Mutex<()>,
+    /// The copy of the base file a save falls back on ([`base_copy`]).
+    base_copy: Mutex<base_copy::CopyState>,
 }
 
 impl Store {
@@ -270,6 +273,10 @@ impl Store {
         let (cols, rows) = self.labels.tile_grid(0);
         let tiles = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).map(|(tx, ty)| self.labels.resident(tx, ty)).collect();
         let source = self.labels.source();
+        let base_copy = match &*self.base_copy() {
+            base_copy::CopyState::Ready(c) if Some(c.base) == source.fingerprint => Some(Arc::clone(c)),
+            _ => None,
+        };
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         Ok(StoreSnapshot {
             width: self.labels.width(),
@@ -282,6 +289,7 @@ impl Store {
             base: source.fingerprint,
             point: history.save_point(),
             source,
+            base_copy,
         })
     }
 
@@ -427,6 +435,9 @@ pub struct StoreSnapshot {
     pub point: SavePoint,
     /// The mask file as it was: where the tiles not held are read from.
     pub(crate) source: MaskSource,
+    /// A complete copy of `base`, if the store has one: read where `base`
+    /// itself was replaced since.
+    pub(crate) base_copy: Option<Arc<base_copy::BaseCopy>>,
 }
 
 /// The [`CELLS_EVENT`] payload: `{handle, ready, max_id, error}`, with
@@ -462,6 +473,8 @@ struct HostInner {
     clock: Arc<dyn Clock>,
     /// Wakes the autosave thread when a save becomes due sooner.
     wake: Wake,
+    /// Staged folders already swept of orphaned base copies.
+    swept: Mutex<HashSet<PathBuf>>,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -499,6 +512,7 @@ impl EditorHost {
             next_edit: AtomicU64::new(1),
             clock,
             wake: Wake::default(),
+            swept: Mutex::default(),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -558,7 +572,7 @@ impl EditorHost {
                 store.closing.store(false, Ordering::SeqCst);
                 if !req.preview && store.preview.swap(false, Ordering::SeqCst) && store.prepared.editable {
                     // A preview opened for real: as a new non-preview open.
-                    save::remove_stale_tmps(&store.prepared.mask_path);
+                    self.clean_up_after_crashes(&store.prepared);
                 }
                 return Ok(store.info());
             }
@@ -589,7 +603,7 @@ impl EditorHost {
         }
         if !req.preview && prepared.editable {
             // Temp files of saves that a crash cut short.
-            save::remove_stale_tmps(&prepared.mask_path);
+            self.clean_up_after_crashes(&prepared);
         }
         let history = self.history_for(&key, prepared.mask_fingerprint);
         let handle = self.0.next_handle.fetch_add(1, Ordering::SeqCst);
@@ -609,6 +623,7 @@ impl EditorHost {
             in_flight: AtomicU32::new(0),
             save: Mutex::new(SaveSlot::new(fingerprint)),
             save_lock: Mutex::default(),
+            base_copy: Mutex::default(),
         });
         let info = store.info();
         self.announce_cells(handle, &store.stats)?;
@@ -617,6 +632,15 @@ impl EditorHost {
         stores.by_key.insert(key, handle);
         stores.by_handle.insert(handle, store);
         Ok(info)
+    }
+
+    /// Delete what saves cut short by a crash left behind: this mask's temp
+    /// files, and (once per staged folder) orphaned base copies.
+    fn clean_up_after_crashes(&self, prepared: &Prepared) {
+        save::remove_stale_tmps(&prepared.mask_path);
+        if self.0.swept.lock().unwrap_or_else(|e| e.into_inner()).insert(prepared.staged_dir.clone()) {
+            base_copy::sweep_orphans(&prepared.staged_dir);
+        }
     }
 
     /// Fire [`CELLS_EVENT`] for `handle` when its cell scan ends.
@@ -797,6 +821,7 @@ impl EditorHost {
             }
             store.closed.store(true, Ordering::SeqCst);
             store.stats.cancel();
+            *store.base_copy() = base_copy::CopyState::None; // deletes the copy
         }
         let handle = store.handle;
         let mut stores = self.stores();

@@ -6,6 +6,8 @@ tests write that file themselves with ``np.save``.
 """
 import asyncio
 import json
+import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -32,8 +34,8 @@ def mask_path(out: Path, cond="c1", base="A1", suffix="_masks.npy") -> Path:
     return out / "masks" / cond / f"{base}{suffix}"
 
 
-def tmp_for(mask: Path, pid: int = 4242) -> Path:
-    return mask.with_name(f".{mask.name}.cq-{pid}.tmp")
+def tmp_for(mask: Path, pid: int = 4242, random: str = "0123456789abcdef") -> Path:
+    return mask.with_name(f".{mask.name}.cq-{pid}-{random}.tmp")
 
 
 def write_tmp(mask: Path, arr: np.ndarray, pid: int = 4242) -> Path:
@@ -143,12 +145,77 @@ def test_commit_rejects_tmp_outside_mask_folder(tiny_project):
     (out / "x.cq-1.tmp").write_bytes(b"x")
     write_tmp(mask_path(out, base="A2"), make_mask())  # another image's temp file
     for bad in ("..\\x.cq-1.tmp", "C:\\x.cq-1.tmp", "x.npy", "../x.cq-1.tmp",
-                ".A2_masks.npy.cq-4242.tmp", ".A1_masks.npy.cq-.tmp", ".A1_masks.npy.cq-1.tmp.npy",
+                ".A2_masks.npy.cq-4242-0123456789abcdef.tmp", ".A1_masks.npy.cq-.tmp", ".A1_masks.npy.cq-1.tmp.npy",
+                ".A1_masks.npy.cq-4242.tmp",  # the old name, with no random part
+                ".A1_masks.npy.cq-4242-0123456789ABCDEF.tmp", ".A1_masks.npy.cq-4242-0123.tmp",
                 str(tmp_for(mask))):
         assert commit(client, sid, tmp_name=bad, base_fingerprint=fp0).status_code == 400, bad
     # The right name, but no such file.
     assert commit(client, sid, tmp_name=tmp_for(mask, 99).name, base_fingerprint=fp0).status_code == 400
     assert mask.read_bytes() == before
+
+
+def test_commit_refuses_a_hard_linked_tmp(tiny_project):
+    """A temp file with another name (a hard link someone kept) could change the mask after the commit."""
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    before = mask.read_bytes()
+    tmp = write_tmp(mask, edited_mask())
+    os.link(tmp, out / "kept elsewhere.npy")
+    r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
+    assert r.status_code == 400 and "hard link" in r.json()["detail"]
+    assert mask.read_bytes() == before
+
+
+def test_commit_refuses_a_junction_at_the_tmp_name(tiny_project, tmp_path):
+    """A junction (a reparse point any user can make) is never taken for the temp file."""
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    before = mask.read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    tmp = tmp_for(mask)
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(tmp), str(elsewhere)], capture_output=True, text=True)
+    assert made.returncode == 0, made.stdout + made.stderr
+    r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0, force=True)
+    assert r.status_code == 400 and "link" in r.json()["detail"]
+    assert mask.read_bytes() == before and elsewhere.is_dir()
+
+
+def test_commit_refuses_a_symlink_at_the_tmp_name(tiny_project):
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    before = mask.read_bytes()
+    target = out / "planted.npy"
+    with open(target, "wb") as f:
+        np.save(f, edited_mask())
+    try:
+        os.symlink(target, tmp_for(mask))
+    except OSError as exc:  # needs SeCreateSymbolicLinkPrivilege or Developer Mode
+        pytest.skip(f"this account cannot create symbolic links: {exc}")
+    r = commit(client, sid, tmp_name=tmp_for(mask).name, base_fingerprint=fp0, force=True)
+    assert r.status_code == 400 and "link" in r.json()["detail"]
+    assert mask.read_bytes() == before
+
+
+def test_state_temp_file_is_created_exclusively(tmp_path, monkeypatch):
+    """The state writer never opens an existing file: with its random name forced onto one, it fails."""
+    from cellquant.editor import state
+
+    session = _Session(tmp_path)
+    (tmp_path / "editor").mkdir()
+    monkeypatch.setattr(state.secrets, "token_hex", lambda n: "0" * (2 * n))
+    planted = tmp_path / "editor" / f"state.json.tmp-{os.getpid()}-{'0' * 16}"
+    planted.write_text("someone's file")
+    with pytest.raises(FileExistsError):
+        state.mark_saved(session, "cell", "c1", "A1", "bob")
+    assert planted.read_text() == "someone's file"
+    monkeypatch.undo()
+    state.mark_saved(session, "cell", "c1", "A1", "bob")
+    assert "A1" in state.load_state(session).edited["cell"]["c1"]
 
 
 def test_commit_rejects_a_tmp_that_is_not_a_mask(tiny_project):

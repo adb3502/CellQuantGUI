@@ -103,3 +103,29 @@ fn close_during_edit_fails_the_edit_and_leaves_no_history() {
     assert_eq!(host.undo(h2).unwrap().meta.edit_id, 0);
     assert_eq!(host.redo(h2).unwrap().meta.edit_id, 0);
 }
+
+#[test]
+fn a_base_copy_is_exact_and_one_of_a_changed_file_is_thrown_away() {
+    use super::base_copy::make_copy;
+    use super::labels::LabelStore;
+    let dir = tempfile::Builder::new().prefix("cq base copy ").tempdir().unwrap();
+    let mask = dir.path().join("A1_masks.npy");
+    write_mask(&mask, &three_cells());
+    let staged = dir.path().join("staged dir");
+    let store = LabelStore::open(mask.clone(), fingerprint_of(&mask).unwrap(), 600, 300, Arc::new(MemBudget::new(1 << 30))).unwrap();
+
+    let copy = make_copy(&store.source(), &staged).unwrap();
+    assert_eq!(std::fs::read(&copy.path).unwrap(), std::fs::read(&mask).unwrap());
+    assert_eq!(Some(copy.base), fingerprint_of(&mask).unwrap());
+    let path = copy.path.clone();
+    drop(copy);
+    assert!(!path.exists(), "a dropped copy is deleted");
+
+    // The mask is replaced after the store opened it: no copy, nothing left.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut other = three_cells();
+    other.iter_mut().filter(|v| **v == 2).for_each(|v| *v = 0);
+    write_mask(&mask, &other);
+    assert!(matches!(make_copy(&store.source(), &staged), Err(EditorError::Conflict(_))));
+    assert_eq!(std::fs::read_dir(&staged).unwrap().count(), 0);
+}

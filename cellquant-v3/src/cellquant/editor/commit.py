@@ -16,7 +16,9 @@ any other file.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import stat
 import shutil
 import threading
 from pathlib import Path
@@ -29,7 +31,7 @@ from cellquant.editor import state
 
 logger = logging.getLogger(__name__)
 
-TMP_NAME = re.compile(r"^\.[^\\/:]+\.cq-\d+\.tmp$")
+TMP_NAME = re.compile(r"^\.[^\\/:]+\.cq-\d+-[0-9a-f]{16}\.tmp$")
 TRACKED_VIEW_ONLY = "Tracked masks are view-only"
 CHANGED_OUTSIDE = "The mask was changed outside the editor since it was opened"
 REPLACE_BLOCKED = (
@@ -82,14 +84,24 @@ def target_path(session, condition: str, base_name: str, kind: str) -> Path:
 
 def temp_path(target: Path, tmp_name: str) -> Path:
     """The temp file ``tmp_name`` names, if it is the editor's temp file for
-    ``target``: ``.<target name>.cq-<pid>.tmp`` in the same folder, and a
-    regular file. Otherwise 400."""
-    expected = re.compile(r"^\." + re.escape(target.name) + r"\.cq-\d+\.tmp$")
+    ``target``: ``.<target name>.cq-<pid>-<16 hex>.tmp`` in the same folder,
+    and a plain file: not a symbolic link, junction or other reparse point,
+    and with no other name (hard link) through which it could be changed once
+    it is the mask. Otherwise 400. The output folder is shared, so nothing at
+    that name is trusted."""
+    expected = re.compile(r"^\." + re.escape(target.name) + r"\.cq-\d+-[0-9a-f]{16}\.tmp$")
     if not TMP_NAME.match(tmp_name) or not expected.match(tmp_name):
         raise HTTPException(400, "The temporary mask file name is not the editor's")
     tmp = target.parent / tmp_name
-    if tmp.is_symlink() or not tmp.is_file():
+    try:
+        st = os.lstat(tmp)
+    except FileNotFoundError:
         raise HTTPException(400, "The temporary mask file does not exist")
+    reparse = getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if stat.S_ISLNK(st.st_mode) or reparse or not stat.S_ISREG(st.st_mode):
+        raise HTTPException(400, "The temporary mask file is a link, not a file")
+    if st.st_nlink != 1:
+        raise HTTPException(400, "The temporary mask file has other names (hard links)")
     return tmp
 
 

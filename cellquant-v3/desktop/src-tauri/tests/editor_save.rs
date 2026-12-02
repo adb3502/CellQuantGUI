@@ -138,6 +138,14 @@ fn python_load(path: &Path) -> (String, Labels) {
     (dtype, Labels { w, h, px })
 }
 
+/// No save temp file is left beside `mask`.
+fn no_tmp(mask: &Path) -> bool {
+    let name = mask.file_name().unwrap().to_str().unwrap();
+    !std::fs::read_dir(mask.parent().unwrap())
+        .unwrap()
+        .any(|e| e.unwrap().file_name().to_str().is_some_and(|n| n.starts_with(&format!(".{name}.cq-")) && n.ends_with(".tmp")))
+}
+
 /// Every file under `dir` with its size.
 fn files(dir: &Path) -> BTreeMap<PathBuf, u64> {
     std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).map(|e| (e.path(), e.metadata().unwrap().len())).collect()
@@ -149,6 +157,8 @@ type CommitFn = dyn Fn(&CommitRequest) -> Result<Committed, EditorError> + Send 
 
 struct Engine {
     mask: PathBuf,
+    /// The per-user staged folder `prepare` names (base copies go there).
+    staged: PathBuf,
     size: (u32, u32),
     editable: bool,
     /// What the next commits do; the default is [`engine_commit`].
@@ -174,7 +184,7 @@ impl EngineApi for Engine {
             journal_path: None,
             roiset_path: None,
             fiji_image_path: None,
-            staged_dir: self.mask.parent().unwrap().to_path_buf(),
+            staged_dir: self.staged.clone(),
             channels: Vec::new(),
         })
     }
@@ -193,8 +203,9 @@ impl EngineApi for Engine {
 /// What the engine does: refuse a mask that is not `base_fingerprint` any
 /// more (unless forced), then replace it with the temp file.
 fn engine_commit(mask: &Path, req: &CommitRequest) -> Result<Committed, EditorError> {
-    let expected = format!(".{}.cq-{}.tmp", mask.file_name().unwrap().to_str().unwrap(), std::process::id());
-    assert_eq!(req.tmp_name, expected);
+    let prefix = format!(".{}.cq-{}-", mask.file_name().unwrap().to_str().unwrap(), std::process::id());
+    let random = req.tmp_name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".tmp")).expect("the editor's temp name");
+    assert!(random.len() == 16 && random.bytes().all(|b| b.is_ascii_hexdigit()), "{}", req.tmp_name);
     let tmp = mask.with_file_name(&req.tmp_name);
     assert!(tmp.is_file(), "the temp file was written before the commit");
     if !req.force && fingerprint_of(mask).unwrap() != req.base_fingerprint {
@@ -234,11 +245,18 @@ fn request(preview: bool) -> OpenRequest {
 
 /// A host over `labels` written as `A1_masks.npy` (`descr`), opened, its cell index ready.
 fn fixture_with(prefix: &str, descr: &str, labels: &Labels, editable: bool) -> Fixture {
+    fixture_opts(prefix, descr, labels, editable, true)
+}
+
+/// `copies: false` names a staged folder that cannot be made (under the
+/// mask file), so the store never has a base copy.
+fn fixture_opts(prefix: &str, descr: &str, labels: &Labels, editable: bool, copies: bool) -> Fixture {
     let dir = spaced_dir(prefix);
     let mask = dir.path().join("A1_masks.npy");
     write_mask_as(&mask, descr, false, labels);
     let engine = Arc::new(Engine {
         mask: mask.clone(),
+        staged: if copies { dir.path().join("staged") } else { mask.join("no copies") },
         size: (labels.w, labels.h),
         editable,
         commit: Mutex::default(),
@@ -262,6 +280,10 @@ fn fixture_with(prefix: &str, descr: &str, labels: &Labels, editable: bool) -> F
 
 fn fixture(prefix: &str, labels: &Labels) -> Fixture {
     fixture_with(prefix, "<u2", labels, true)
+}
+
+fn fixture_without_copy(prefix: &str, labels: &Labels) -> Fixture {
+    fixture_opts(prefix, "<u2", labels, true, false)
 }
 
 impl Fixture {
@@ -351,6 +373,7 @@ fn written_npy_loads_in_python_with_source_dtype() {
         write_mask_as(&mask, descr, fortran, &model);
         let engine = Arc::new(Engine {
             mask: mask.clone(),
+            staged: mask.parent().unwrap().join("staged"),
             size: (1100, 600),
             editable: true,
             commit: Mutex::default(),
@@ -402,6 +425,7 @@ fn a_store_opened_without_a_file_saves_an_i4_mask() {
     let mask = dir.path().join("A1_nuclear_masks.npy");
     let engine = Arc::new(Engine {
         mask: mask.clone(),
+        staged: mask.parent().unwrap().join("staged"),
         size: (700, 300),
         editable: true,
         commit: Mutex::default(),
@@ -412,9 +436,10 @@ fn a_store_opened_without_a_file_saves_an_i4_mask() {
     let h = host.open(request(false)).unwrap().handle;
     let snapshot = host.snapshot(h).unwrap();
     assert_eq!((snapshot.dtype, snapshot.base), (None, None));
-    write_npy(&snapshot, &tmp_path(&mask)).unwrap();
+    let tmp = tmp_path(&mask);
+    write_npy(&snapshot, &tmp).unwrap();
     host.abort_save(h).unwrap();
-    let (dtype, written) = python_load(&tmp_path(&mask));
+    let (dtype, written) = python_load(&tmp);
     assert_eq!(dtype, "<i4");
     assert!(written == Labels::new(700, 300));
 }
@@ -454,7 +479,7 @@ fn save_during_edit_writes_a_consistent_snapshot() {
     assert_eq!(f.host.save(f.handle).unwrap().state, SaveState::Saved);
     assert!(f.on_disk() == model && !f.dirty());
     assert_eq!(f.host.mem_stats().dirty_bytes, 0);
-    assert!(!tmp_path(&f.mask).exists());
+    assert!(no_tmp(&f.mask));
 }
 
 // ── autosave, retries, conflicts ─────────────────────────
@@ -507,7 +532,7 @@ fn failed_commit_keeps_dirty_and_retries() {
     assert_eq!(f.tick_at(Duration::from_secs(2)), 1);
     let event = f.last_save_event();
     assert_eq!((event["state"].as_str(), event["message"].as_str()), (Some("error"), Some("the engine did not answer")));
-    assert!(f.dirty() && !tmp_path(&f.mask).exists(), "kept dirty; the temp file removed");
+    assert!(f.dirty() && no_tmp(&f.mask), "kept dirty; the temp file removed");
     assert!(f.on_disk() == model);
 
     // Retried 2 s later, not before.
@@ -544,17 +569,17 @@ fn retries_back_off_while_the_engine_stays_down() {
 #[test]
 fn conflict_stops_retries_and_reports() {
     let model = four_cells();
-    let f = fixture("cq save conflict ", &model);
+    let f = fixture_without_copy("cq save conflict ", &model);
     f.delete(1);
     let mut other = model.clone();
     other.merge(&[2, 4]);
     rewrite(&f.mask, &other);
-    // A tile the store never read: the write itself notices the change.
+    // A tile the store never read, and no copy of the base: the write itself notices the change.
     assert_eq!(f.tick_at(Duration::from_secs(2)), 1);
     assert_eq!(f.commits(), 0, "the temp file could not be built, so nothing was committed");
     let event = f.last_save_event();
     assert_eq!(event["state"], "conflict");
-    assert!(!tmp_path(&f.mask).exists());
+    assert!(no_tmp(&f.mask));
 
     // Every tile resident: the engine's 409 says it.
     let g = fixture("cq save conflict 409 ", &model);
@@ -567,7 +592,7 @@ fn conflict_stops_retries_and_reports() {
     let event = g.last_save_event();
     assert_eq!((event["state"].as_str(), event["message"].as_str()), (Some("conflict"), Some(CHANGED_OUTSIDE)));
     assert!(g.on_disk() == other, "the other side is kept");
-    assert!(!tmp_path(&g.mask).exists());
+    assert!(no_tmp(&g.mask));
 
     // No further calls: not by autosave, not by more edits, not by Ctrl+S.
     for _ in 0..5 {
@@ -632,7 +657,7 @@ fn overwrite_keeps_history_with_new_base() {
 #[test]
 fn overwrite_refuses_when_the_edits_were_made_on_tiles_that_are_gone() {
     let model = four_cells();
-    let f = fixture("cq save overwrite gone ", &model);
+    let f = fixture_without_copy("cq save overwrite gone ", &model);
     f.delete(1); // reads tile (0, 0) only: the others exist only in the old file
     let mut other = model.clone();
     other.merge(&[2, 4]);
@@ -642,7 +667,7 @@ fn overwrite_refuses_when_the_edits_were_made_on_tiles_that_are_gone() {
     let refused = f.host.resolve_conflict(f.handle, "overwrite");
     assert_eq!(refused.err(), Some(EditorError::Conflict(CANNOT_KEEP.into())));
     assert!(f.on_disk() == other, "nothing was written");
-    assert!(!tmp_path(&f.mask).exists());
+    assert!(no_tmp(&f.mask));
     assert_eq!(f.last_save_event()["message"], CANNOT_KEEP);
     assert!(f.dirty(), "the edits are still there to discard");
 }
@@ -854,6 +879,7 @@ fn snapshot_waits_for_the_cell_scan() {
     drop(file);
     let engine = Arc::new(Engine {
         mask: mask.clone(),
+        staged: mask.parent().unwrap().join("staged"),
         size: (SIDE as u32, SIDE as u32),
         editable: true,
         commit: Mutex::default(),
@@ -880,20 +906,24 @@ fn stale_tmp_from_dead_pid_removed_on_open() {
     child.wait().unwrap();
     // One that is running.
     let mut alive_child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-    let name = |pid: u32| dir.path().join(format!(".A1_masks.npy.cq-{pid}.tmp"));
+    let name = |pid: u32| dir.path().join(format!(".A1_masks.npy.cq-{pid}-0123456789abcdef.tmp"));
     for path in [name(dead), name(alive_child.id()), name(std::process::id())] {
         std::fs::write(&path, b"partial").unwrap();
     }
     let unrelated = [
-        dir.path().join(format!(".A2_masks.npy.cq-{dead}.tmp")),
-        dir.path().join(format!(".A1_masks.npy.cq-{dead}.tmp.bak")),
-        dir.path().join(".A1_masks.npy.cq-x1.tmp"),
+        dir.path().join(format!(".A2_masks.npy.cq-{dead}-0123456789abcdef.tmp")),
+        dir.path().join(format!(".A1_masks.npy.cq-{dead}-0123456789abcdef.tmp.bak")),
+        dir.path().join(format!(".A1_masks.npy.cq-{dead}-0123456789abcdeg.tmp")),
+        dir.path().join(format!(".A1_masks.npy.cq-{dead}-0123.tmp")),
+        dir.path().join(format!(".A1_masks.npy.cq-{dead}.tmp")),
+        dir.path().join(".A1_masks.npy.cq-x1-0123456789abcdef.tmp"),
     ];
     for path in &unrelated {
         std::fs::write(path, b"other").unwrap();
     }
     let engine = Arc::new(Engine {
         mask: mask.clone(),
+        staged: mask.parent().unwrap().join("staged"),
         size: (1100, 600),
         editable: true,
         commit: Mutex::default(),
@@ -910,6 +940,7 @@ fn stale_tmp_from_dead_pid_removed_on_open() {
     assert!(!name(dead).exists(), "the dead process's temp file is gone");
     assert!(name(alive_child.id()).exists() && name(std::process::id()).exists(), "live processes' files stay");
     assert!(unrelated.iter().all(|p| p.exists()), "files that are not this mask's temp files stay");
+    host.store(preview).unwrap().stats.wait_ready().unwrap(); // not left scanning a deleted folder
     let _ = alive_child.kill();
     let _ = alive_child.wait();
 }
@@ -917,6 +948,7 @@ fn stale_tmp_from_dead_pid_removed_on_open() {
 #[test]
 fn view_only_store_never_writes_tmp() {
     let f = fixture_with("cq save view only ", "<u2", &four_cells(), false);
+    let staged = f._dir.path().join("staged");
     let before = files(f._dir.path());
     assert!(matches!(f.host.edit(f.handle, &EditOp::Delete { ids: vec![1] }), Err(EditorError::ViewOnly(_))));
     assert!(matches!(f.host.save(f.handle), Err(EditorError::ViewOnly(_))));
@@ -927,6 +959,8 @@ fn view_only_store_never_writes_tmp() {
     assert!(!f.host.has_unsaved());
     assert_eq!(f.commits(), 0);
     assert_eq!(files(f._dir.path()), before, "nothing written beside the mask");
+    assert!(!staged.exists() || std::fs::read_dir(&staged).unwrap().next().is_none(), "no base copy");
+    assert_eq!(f.host.base_copy_path(f.handle), None);
 }
 
 #[test]
@@ -966,4 +1000,196 @@ fn the_saved_base_survives_close_and_reopen() {
     assert!(f.on_disk() == model);
     let base: Option<Fingerprint> = f.host.store(h2).unwrap().history().base;
     assert_eq!(base, fingerprint_of(&f.mask).unwrap());
+}
+
+// ── the base copy ────────────────────────────────────────
+
+/// Wait until the store has a complete base copy; its path.
+fn wait_base_copy(f: &Fixture) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(path) = f.host.base_copy_path(f.handle) {
+            return path;
+        }
+        assert!(Instant::now() < deadline, "no base copy was made");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn staged_files(f: &Fixture) -> Vec<String> {
+    let staged = f._dir.path().join("staged");
+    let mut names: Vec<String> = match std::fs::read_dir(&staged) {
+        Ok(entries) => entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+        Err(_) => Vec::new(),
+    };
+    names.sort();
+    names
+}
+
+/// A real conflict (the file on disk replaced, not a fake 409): Overwrite
+/// writes the person's full labels, the old base plus their edits, including
+/// every tile the store never read. No seam cuts, nothing of the other file.
+#[test]
+fn overwrite_after_a_real_replace_writes_the_full_labels() {
+    let model = four_cells();
+    let f = fixture("cq save overwrite real ", &model);
+    let original = std::fs::read(&f.mask).unwrap();
+    f.delete(1); // reads tile (0, 0) only
+    let copy = wait_base_copy(&f);
+    assert!(copy.starts_with(f._dir.path().join("staged")), "in the staged folder, not the project");
+    assert!(copy.file_name().unwrap().to_str().unwrap().starts_with(&format!("cq-base-{}-", std::process::id())));
+    assert_eq!(std::fs::read(&copy).unwrap(), original, "an exact copy of the base file");
+
+    // Re-segmented underneath: other ids, other shapes.
+    let other = Labels::new(1100, 600).rect((10, 10, 60, 60), 9).rect((480, 100, 560, 160), 8).rect((900, 300, 1000, 400), 7);
+    rewrite(&f.mask, &other);
+    assert!(f.host.save(f.handle).is_err());
+    assert_eq!(f.last_save_event()["state"], "conflict");
+    assert_eq!(f.commits(), 1, "the copy let the temp file be built; the engine said 409");
+    assert!(f.on_disk() == other);
+
+    let status = f.host.resolve_conflict(f.handle, "overwrite").unwrap();
+    assert_eq!(status.state, SaveState::Saved);
+    let mut mine = model.clone();
+    mine.delete(1);
+    assert!(f.on_disk() == mine, "the old base plus the edit, everywhere");
+    assert!(no_tmp(&f.mask));
+    assert!(!copy.exists(), "the copy of the old base is deleted once the base moved");
+}
+
+#[test]
+fn base_copy_removed_after_save_discard_and_close() {
+    let model = four_cells();
+    let f = fixture("cq save copy life ", &model);
+    assert_eq!(f.host.base_copy_path(f.handle), None, "no copy before an edit");
+
+    f.delete(1);
+    let first = wait_base_copy(&f);
+    f.host.save(f.handle).unwrap();
+    assert!(!first.exists() && f.host.base_copy_path(f.handle).is_none(), "removed after a save");
+    assert!(staged_files(&f).is_empty());
+
+    f.delete(2);
+    let second = wait_base_copy(&f);
+    assert_ne!(second, first);
+    // Its base is the file the save committed.
+    assert_eq!(std::fs::read(&second).unwrap(), std::fs::read(&f.mask).unwrap());
+    f.host.resolve_conflict(f.handle, "discard").unwrap();
+    assert!(!second.exists() && f.host.base_copy_path(f.handle).is_none(), "removed after a discard");
+
+    f.host.store(f.handle).unwrap().stats.wait_ready().unwrap();
+    f.delete(3);
+    let third = wait_base_copy(&f);
+    f.host.close(f.handle).unwrap();
+    assert!(third.exists(), "kept while the closing store still has unsaved edits");
+    assert_eq!(f.tick_at(Duration::ZERO), 1);
+    assert!(f.host.store(f.handle).is_err());
+    assert!(!third.exists(), "removed with the store");
+    assert!(staged_files(&f).is_empty());
+}
+
+#[test]
+fn orphaned_base_copies_are_swept_on_open() {
+    let dir = spaced_dir("cq save sweep ");
+    let mask = dir.path().join("A1_masks.npy");
+    write_mask(&mask, &four_cells());
+    let staged = dir.path().join("staged");
+    std::fs::create_dir(&staged).unwrap();
+    let mut child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let orphan = staged.join(format!("cq-base-{dead}-0123456789abcdef.npy"));
+    let mine = staged.join(format!("cq-base-{}-0123456789abcdef.npy", std::process::id()));
+    let other = staged.join("op-result-1.npy"); // a staged file of another kind
+    for p in [&orphan, &mine, &other] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    let engine = Arc::new(Engine {
+        mask: mask.clone(),
+        staged: staged.clone(),
+        size: (1100, 600),
+        editable: true,
+        commit: Mutex::default(),
+        commits: AtomicUsize::new(0),
+        requests: Mutex::default(),
+    });
+    let host = EditorHost::new(engine, Arc::new(MemBudget::new(1 << 30)), Arc::new(|_: &str, _| {}));
+    host.open(request(true)).unwrap(); // a preview sweeps nothing
+    assert!(orphan.exists());
+    let h = host.open(request(false)).unwrap().handle;
+    assert!(!orphan.exists(), "a dead process's copy is swept");
+    assert!(mine.exists() && other.exists());
+    host.store(h).unwrap().stats.wait_ready().unwrap(); // not left scanning a deleted folder
+}
+
+// ── the temp file is created, never written through ──────
+
+/// What is at a temp file's name before a save (a file, a hard link to
+/// someone's file, a junction to someone's folder) is replaced, and what it
+/// pointed at is untouched.
+#[test]
+fn write_npy_replaces_what_is_at_the_temp_name_without_following_it() {
+    let model = four_cells();
+    let f = fixture("cq save no follow ", &model);
+    f.delete(1);
+    let mut mine = model.clone();
+    mine.delete(1);
+    let victim_dir = f._dir.path().join("victim folder");
+    std::fs::create_dir(&victim_dir).unwrap();
+    let victim = victim_dir.join("precious.txt");
+    std::fs::write(&victim, b"do not touch").unwrap();
+
+    type Plant<'a> = Box<dyn Fn(&Path) + 'a>;
+    let planted: Vec<(&str, Plant)> = vec![
+        ("a file", Box::new(|p: &Path| std::fs::write(p, b"stale").unwrap())),
+        ("a hard link", Box::new(|p: &Path| std::fs::hard_link(&victim, p).unwrap())),
+        (
+            "a junction",
+            Box::new(|p: &Path| {
+                let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(p).arg(&victim_dir).output().unwrap();
+                assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stdout));
+            }),
+        ),
+    ];
+    for (what, plant) in planted {
+        let tmp = tmp_path(&f.mask);
+        plant(&tmp);
+        let snapshot = f.host.snapshot(f.handle).unwrap();
+        write_npy(&snapshot, &tmp).unwrap();
+        f.host.abort_save(f.handle).unwrap();
+        assert!(std::fs::symlink_metadata(&tmp).unwrap().is_file(), "{what}: a plain file now");
+        assert!(python_load(&tmp).1 == mine, "{what}: the temp file holds the labels");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"do not touch", "{what}: its target is untouched");
+        assert_eq!(std::fs::read_dir(&victim_dir).unwrap().count(), 1, "{what}: nothing written into the folder");
+        std::fs::remove_file(&tmp).unwrap();
+    }
+
+    // A file symbolic link needs a privilege this account may lack.
+    let tmp = tmp_path(&f.mask);
+    match std::os::windows::fs::symlink_file(&victim, &tmp) {
+        Ok(()) => {
+            let snapshot = f.host.snapshot(f.handle).unwrap();
+            write_npy(&snapshot, &tmp).unwrap();
+            f.host.abort_save(f.handle).unwrap();
+            assert!(!std::fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"do not touch");
+            std::fs::remove_file(&tmp).unwrap();
+        }
+        Err(e) => eprintln!("SKIPPED (not a pass): the symbolic-link case needs SeCreateSymbolicLinkPrivilege: {e}"),
+    }
+
+    // A whole save still commits the right labels and leaves no temp file.
+    assert_eq!(f.host.save(f.handle).unwrap().state, SaveState::Saved);
+    assert!(f.on_disk() == mine && no_tmp(&f.mask));
+}
+
+#[test]
+fn temp_names_carry_the_pid_and_a_random_part() {
+    let mask = Path::new(r"C:\some dir\A1_masks.npy");
+    let (a, b) = (tmp_path(mask), tmp_path(mask));
+    assert_ne!(a, b, "unpredictable");
+    let name = a.file_name().unwrap().to_str().unwrap();
+    let prefix = format!(".A1_masks.npy.cq-{}-", std::process::id());
+    assert!(name.starts_with(&prefix) && name.ends_with(".tmp") && name.len() == prefix.len() + 16 + 4, "{name}");
+    assert_eq!(a.parent(), mask.parent());
 }
