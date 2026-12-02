@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timezone
 
 from cellquant.ai.config import ALLOWED_EFFORTS, ALLOWED_MODELS, BUDGET_MAX, BUDGET_MIN, AiSettings
@@ -26,7 +26,19 @@ CREATE TABLE IF NOT EXISTS ai_consent (
     user_id        INTEGER NOT NULL,
     notice_version INTEGER NOT NULL,
     accepted_at    TEXT NOT NULL,
+    -- whether the notice this login accepted said image previews are sent
+    includes_previews INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, notice_version)
+);
+
+-- Which kinds of data each login's requests sent, per day (spec §11.3 categories).
+CREATE TABLE IF NOT EXISTS ai_data_use (
+    user_id  INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    day      TEXT NOT NULL,
+    category TEXT NOT NULL,
+    turns    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day, category)
 );
 
 CREATE TABLE IF NOT EXISTS ai_usage (
@@ -52,6 +64,7 @@ class UsageRow:
     username: str
     units: int
     requests: int
+    data_categories: dict = field(default_factory=dict)  # category -> turns that sent it
 
 
 def today() -> str:
@@ -127,20 +140,43 @@ async def save_settings(s: AiSettings) -> None:
 # ── Consent ────────────────────────────────────────────────────────
 
 
-async def has_consent(user_id: int, version: int) -> bool:
+async def has_consent(user_id: int, version: int, needs_previews: bool = False) -> bool:
+    """Whether this login accepted notice ``version``; with ``needs_previews``,
+    a notice that also said image previews are sent."""
     async with _connect() as db:
         cursor = await db.execute(
-            "SELECT 1 FROM ai_consent WHERE user_id = ? AND notice_version = ?", (user_id, version)
+            "SELECT includes_previews FROM ai_consent WHERE user_id = ? AND notice_version = ?", (user_id, version)
         )
-        return await cursor.fetchone() is not None
+        row = await cursor.fetchone()
+    return row is not None and (bool(row[0]) or not needs_previews)
 
 
-async def record_consent(user_id: int, version: int) -> None:
+async def record_consent(user_id: int, version: int, includes_previews: bool = False) -> None:
+    """Record acceptance; once a login accepted the previews wording it stays accepted."""
     async with _connect() as db:
         await db.execute(
-            "INSERT OR IGNORE INTO ai_consent (user_id, notice_version, accepted_at) VALUES (?, ?, ?)",
-            (user_id, version, datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO ai_consent (user_id, notice_version, accepted_at, includes_previews) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, notice_version) DO UPDATE SET "
+            "includes_previews = MAX(includes_previews, excluded.includes_previews)",
+            (user_id, version, datetime.now(timezone.utc).isoformat(), int(includes_previews)),
         )
+        await db.commit()
+
+
+# ── Data categories ────────────────────────────────────────────────
+
+
+async def add_data_use(user_id: int, username: str, categories, day: str | None = None) -> None:
+    """Count one turn against each category of data it sent."""
+    day = day or today()
+    async with _connect() as db:
+        for category in sorted(set(categories)):
+            await db.execute(
+                "INSERT INTO ai_data_use (user_id, username, day, category, turns) VALUES (?, ?, ?, ?, 1) "
+                "ON CONFLICT(user_id, day, category) DO UPDATE SET turns = turns + 1, "
+                "username = excluded.username",
+                (user_id, username, day, category),
+            )
         await db.commit()
 
 
@@ -184,11 +220,17 @@ async def units_today(user_id: int) -> int:
 
 
 async def usage_for_day(day: str) -> list[UsageRow]:
-    """Every login's usage on ``day``, the heaviest first."""
+    """Every login's usage on ``day``, the heaviest first, with the data categories sent."""
     async with _connect() as db:
         cursor = await db.execute(
-            "SELECT username, units, requests FROM ai_usage WHERE day = ? ORDER BY units DESC, username",
+            "SELECT user_id, username, units, requests FROM ai_usage WHERE day = ? ORDER BY units DESC, username",
             (day,),
         )
         rows = await cursor.fetchall()
-    return [UsageRow(username, units, requests) for username, units, requests in rows]
+        cursor = await db.execute("SELECT user_id, category, turns FROM ai_data_use WHERE day = ?", (day,))
+        uses = await cursor.fetchall()
+    by_user: dict[int, dict[str, int]] = {}
+    for uid, category, turns in uses:
+        by_user.setdefault(uid, {})[category] = turns
+    return [UsageRow(username, units, requests, dict(sorted(by_user.get(uid, {}).items())))
+            for uid, username, units, requests in rows]

@@ -351,6 +351,14 @@ class TaskQueue:
     def get_task(self, task_id: str) -> Optional[TaskInfo]:
         return self._tasks.get(task_id)
 
+    def recent_failures(self, session_id: str, limit: int) -> List[TaskInfo]:
+        """This session's failed tasks, the newest first (read-only, for the assistant)."""
+        with self._in_flight_guard:
+            failed = [t for t in self._tasks.values()
+                      if t.session_id == session_id and t.status == "error"]
+        failed.sort(key=lambda t: t.completed_at or t.started_at or 0.0, reverse=True)
+        return failed[:max(0, limit)]
+
     def cancel_task(self, task_id: str) -> bool:
         """Cancel a queued task, or ask a running one to stop.
 

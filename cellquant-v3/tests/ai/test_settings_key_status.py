@@ -243,6 +243,29 @@ def test_consent_per_login(client):  # Review Focus 2
     assert client.post(f"{API}/ai/consent", json={"notice_version": NOTICE_VERSION}).status_code == 401
 
 
+def test_consent_without_previews_does_not_cover_previews(client):
+    a, alice = auth_headers(client, "admin", "admin"), auth_headers(client, "alice")
+    url = f"{API}/ai/admin/settings"
+    assert client.put(url, json={**DEFAULTS, "previews_enabled": False}, headers=a).status_code == 200
+    assert client.post(f"{API}/ai/consent", json={"notice_version": NOTICE_VERSION}, headers=alice).status_code == 204
+    assert client.get(f"{API}/ai/status", headers=alice).json()["consent_required"] is False
+    assert client.put(url, json=DEFAULTS, headers=a).status_code == 200  # previews back on
+    s = client.get(f"{API}/ai/status", headers=alice).json()
+    assert s["consent_required"] is True and "preview" in s["notice"]["body"]
+    assert client.post(f"{API}/ai/consent", json={"notice_version": NOTICE_VERSION}, headers=alice).status_code == 204
+    assert client.get(f"{API}/ai/status", headers=alice).json()["consent_required"] is False
+
+
+def test_data_categories_in_usage_ledger(ai_env):
+    from cellquant.ai.store import add_data_use
+
+    asyncio.run(add_usage(1, "a", Usage(10, 0), day="2026-12-02"))
+    asyncio.run(add_data_use(1, "a", {"questions", "image_previews"}, day="2026-12-02"))
+    asyncio.run(add_data_use(1, "a", {"questions"}, day="2026-12-02"))
+    [row] = asyncio.run(usage_for_day("2026-12-02"))
+    assert row.data_categories == {"image_previews": 1, "questions": 2}
+
+
 def test_notice_variants():
     full = notice_text(True, "anthropic")
     assert "reduced-size preview" in full.body and "image_previews" in full.categories
@@ -283,7 +306,7 @@ def test_admin_usage_endpoint(client):
     a = auth_headers(client, "admin", "admin")
     asyncio.run(add_usage(user_id("admin"), "admin", Usage(50, 0), day="2026-12-01"))
     rows = client.get(f"{API}/ai/admin/usage", params={"day": "2026-12-01"}, headers=a).json()
-    assert rows == [{"username": "admin", "units": 50, "requests": 1}]
+    assert rows == [{"username": "admin", "units": 50, "requests": 1, "data_categories": {}}]
     assert client.get(f"{API}/ai/admin/usage", params={"day": "yesterday"}, headers=a).status_code == 422
     assert client.get(f"{API}/ai/admin/usage", headers=a).json() == []
 

@@ -25,7 +25,8 @@ async def compute_status(user: CurrentUser) -> AiStatusResponse:
         provider=health.id,
         provider_label=health.label,
         reason=reason,
-        consent_required=not await has_consent(user.id, NOTICE_VERSION),
+        # A notice accepted while previews were off does not cover previews.
+        consent_required=not await has_consent(user.id, NOTICE_VERSION, needs_previews=settings.previews_enabled),
         notice_version=NOTICE_VERSION,
         notice=NoticeOut(title=notice.title, body=notice.body, categories=list(notice.categories)),
         previews_enabled=settings.previews_enabled,

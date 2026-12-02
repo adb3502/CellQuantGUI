@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cellquant.ai.config import ALLOWED_EFFORTS, ALLOWED_MODELS, BUDGET_MAX, BUDGET_MIN
 
@@ -69,6 +69,71 @@ class UsageRowOut(BaseModel):
     username: str
     units: int
     requests: int
+    data_categories: dict[str, int] = {}  # category -> turns that sent it
+
+
+# ── Chat context, proposals ───────────────────────────────────────
+
+
+class AppState(BaseModel):
+    """Where the person is. Only knowledge-base ids survive; anything else is dropped."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    route: str = Field(default="", max_length=200)
+    screen: Optional[str] = None
+    focused_control: Optional[str] = None
+
+    @field_validator("screen", mode="before")
+    @classmethod
+    def _known_screen(cls, v):
+        from cellquant.ai.kb import load_kb
+
+        return v if isinstance(v, str) and v in load_kb().screens else None
+
+    @field_validator("focused_control", mode="before")
+    @classmethod
+    def _known_control(cls, v):
+        from cellquant.ai.kb import load_kb
+
+        return v if isinstance(v, str) and v in load_kb().controls else None
+
+
+class UiSnapshot(BaseModel):
+    """Current settings as the pages hold them. Untrusted: tools re-check every value."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    segmentation: Optional[dict] = None
+    condition_overrides: Optional[dict[str, dict]] = None
+    quantification: Optional[dict] = None
+    channel_roles: Optional[list[dict]] = None
+    video: Optional[dict] = None
+    tracking: Optional[dict] = None
+    training: Optional[dict] = None
+    nellie: Optional[dict] = None
+
+
+class Change(BaseModel):
+    param_id: str
+    label: str
+    unit: str
+    condition: Optional[str] = None
+    from_value: Any = None
+    to_value: Any = None
+
+
+class Proposal(BaseModel):
+    id: str
+    kind: Literal["navigate", "settings", "channel_roles", "run", "export"]
+    title: str
+    reason: str
+    session_id: Optional[str] = None
+    navigate: Optional[dict] = None  # {screen, control, route}
+    changes: Optional[list[Change]] = None
+    channel_roles: Optional[list[dict]] = None
+    run: Optional[dict] = None
+    export: Optional[dict] = None
 
 
 class KbParamOut(BaseModel):

@@ -86,8 +86,11 @@ async def status(user: CurrentUser = Depends(get_current_user)):
 async def consent(body: ConsentRequest, request: Request, user: CurrentUser = Depends(get_current_user)):
     if body.notice_version != NOTICE_VERSION:
         raise HTTPException(status_code=409, detail="The notice has changed; read it again.")
-    await record_consent(user.id, NOTICE_VERSION)
-    await act.log(user, "ai_consent", "ai", {"notice_version": NOTICE_VERSION}, request)
+    # The notice the person just read is the one for the current settings.
+    previews = (await load_settings()).previews_enabled
+    await record_consent(user.id, NOTICE_VERSION, includes_previews=previews)
+    await act.log(user, "ai_consent", "ai", {"notice_version": NOTICE_VERSION, "includes_previews": previews},
+                  request)
     return Response(status_code=204)
 
 
@@ -156,4 +159,5 @@ async def get_admin_usage(
             day = date.fromisoformat(day).isoformat()
         except ValueError:
             raise HTTPException(status_code=422, detail="day must be a date such as 2026-12-02") from None
-    return [UsageRowOut(username=r.username, units=r.units, requests=r.requests) for r in await usage_for_day(day)]
+    return [UsageRowOut(username=r.username, units=r.units, requests=r.requests, data_categories=r.data_categories)
+            for r in await usage_for_day(day)]
