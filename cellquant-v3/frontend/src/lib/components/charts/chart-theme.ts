@@ -9,9 +9,23 @@
 
 // ── Color Palettes ────────────────────────────────────
 
+// The Studio Panels chart colours (spec §7.1 --cq-chart-*), used when the page has no tokens.
+const CHART_TOKEN_FALLBACK = {
+	ink: '#E8E8EA',
+	muted: '#8A8C93',
+	grid: '#34353B',
+	series: ['#F2C14E', '#6BD49A', '#4F8EFF', '#FF7A84'],
+} as const;
+
 export const COLOR_PALETTES = {
 	default: {
 		label: 'Default',
+		// --cq-chart-1…4, then the classic set for more groups.
+		colors: [...CHART_TOKEN_FALLBACK.series, '#8172B3', '#DD8452', '#64B5CD',
+			'#DA8BC3', '#CCB974', '#8C8C8C'],
+	},
+	classic: {
+		label: 'Classic',
 		colors: ['#4C72B0', '#DD8452', '#55A868', '#C44E52', '#8172B3',
 			'#937860', '#DA8BC3', '#8C8C8C', '#CCB974', '#64B5CD'],
 	},
@@ -48,54 +62,57 @@ export const VIRIDIS: [number, string][] = [
 	[0.75, '#5ec962'], [1, '#fde725'],
 ];
 
-// ── Theme-aware Layout Builder ────────────────────────
+// ── Layout Builder ────────────────────────────────────
+
+const CHART_FONT = "'Geist Variable', 'Segoe UI', system-ui, sans-serif";
 
 export interface ChartTheme {
 	text: string;
 	textMuted: string;
+	grid: string;
 	border: string;
 	bg: string;
-	isDark: boolean;
+	tooltip: string;
 }
 
+/** The chart tokens from the page (spec §7.1), falling back to their literal values. */
 export function getChartTheme(): ChartTheme {
 	const cs = getComputedStyle(document.documentElement);
+	const token = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
 	return {
-		text: cs.getPropertyValue('--text').trim(),
-		textMuted: cs.getPropertyValue('--text-muted').trim(),
-		border: cs.getPropertyValue('--border').trim(),
-		bg: cs.getPropertyValue('--bg-elevated').trim(),
-		isDark: document.documentElement.classList.contains('dark'),
+		text: token('--cq-chart-ink', CHART_TOKEN_FALLBACK.ink),
+		textMuted: token('--cq-chart-muted', CHART_TOKEN_FALLBACK.muted),
+		grid: token('--cq-chart-grid', CHART_TOKEN_FALLBACK.grid),
+		border: token('--cq-line', '#38393F'),
+		bg: token('--cq-p1', '#26272B'),
+		tooltip: token('--cq-tooltip', '#0F1012'),
 	};
 }
 
 export function baseLayout(theme: ChartTheme): Record<string, unknown> {
-	const gridColor = theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
-	const zeroColor = theme.isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)';
-
 	return {
-		font: { family: 'Inter, system-ui, sans-serif', color: theme.text, size: 12 },
+		font: { family: CHART_FONT, color: theme.text, size: 12 },
 		paper_bgcolor: 'rgba(0,0,0,0)',
 		plot_bgcolor: 'rgba(0,0,0,0)',
 		margin: { l: 60, r: 20, t: 20, b: 80 },
 		xaxis: {
-			gridcolor: gridColor,
-			zerolinecolor: zeroColor,
+			gridcolor: theme.grid,
+			zerolinecolor: theme.grid,
 			linecolor: theme.border,
 			tickfont: { size: 11, color: theme.textMuted },
 			showgrid: false,
 		},
 		yaxis: {
-			gridcolor: gridColor,
-			zerolinecolor: zeroColor,
+			gridcolor: theme.grid,
+			zerolinecolor: theme.grid,
 			linecolor: theme.border,
 			tickfont: { size: 11, color: theme.textMuted },
 			showgrid: true,
 		},
 		hoverlabel: {
-			bgcolor: theme.isDark ? '#2a2a2a' : '#fff',
+			bgcolor: theme.tooltip,
 			bordercolor: theme.border,
-			font: { size: 12, color: theme.text, family: 'Inter, system-ui, sans-serif' },
+			font: { size: 12, color: theme.text, family: CHART_FONT },
 		},
 		showlegend: true,
 		legend: {
