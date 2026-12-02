@@ -898,16 +898,24 @@ def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset,
 
 
 def _sign_in(page):
-    """Sign the admin in on a freshly launched app (the first-run setup is done)."""
-    page.wait_for("!!(document.querySelector('a[href=\"/experiment\"]') || document.querySelector('button.login-btn[type=submit]'))",
-                  "the app or its sign-in form", timeout=90)
-    if page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
-        return
-    page.fill("input#username", ADMIN["username"])
-    page.fill("input#password", ADMIN["password"])
-    page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the sign-in button", timeout=60)
-    page.click_text("button.login-btn[type=submit]", "Sign in")
-    page.wait_for("!!document.querySelector('a[href=\"/experiment\"]')", "the app after signing in", timeout=60)
+    """Sign the admin in on a freshly launched app (the first-run setup is done). The shell can show for a
+    moment before the app redirects to the sign-in page, so only a signed-in page that stays is taken."""
+    signed_in = ("!!document.querySelector('a[href=\"/experiment\"]') && location.pathname !== '/login'"
+                 " && !document.querySelector('button.login-btn[type=submit]')")
+    end = time.monotonic() + 120
+    while time.monotonic() < end:
+        if page.eval("!!document.querySelector('button.login-btn[type=submit]')") and page.eval(
+                "!document.querySelector('button.login-btn[type=submit]').disabled"):
+            page.fill("input#username", ADMIN["username"])
+            page.fill("input#password", ADMIN["password"])
+            page.click_text("button.login-btn[type=submit]", "Sign in")
+            page.wait_for(signed_in, "the app after signing in", timeout=60)
+        if page.eval(signed_in):
+            time.sleep(1.5)
+            if page.eval(signed_in):
+                return
+        time.sleep(0.25)
+    raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")
 
 
 def _open_experiment(page, folder: Path):
