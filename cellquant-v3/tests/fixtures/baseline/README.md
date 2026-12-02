@@ -24,7 +24,7 @@ It scans the folder, assigns channel roles the way the experiment page does,
 runs segmentation then quantification with the app's default parameters, and saves
 
     <name>/masks/<condition>/<image>.npy    label mask per image
-    <name>/results.parquet                  quantification table (from the CSV export, round-trip exact)
+    <name>/results.parquet                  quantification table (from the CSV export, read back with round-trip float precision)
     <name>/params.json                      every parameter sent, engine version, torch version, scanned conditions
 
 Segmentation needs the GPU and takes minutes. Keep the dataset small, since masks
@@ -32,7 +32,7 @@ and table are committed. The images themselves are not (keep your own copy).
 
 ## Check
 
-    # identity (G7), no GPU: quantify the baseline masks again, every column must be exactly equal
+    # identity (G7), no GPU: quantify the baseline masks again, every column must be exactly equal (except `*_StdIntensity`, see below)
     python scripts/baseline.py compare --baseline tests/fixtures/baseline/<name> \
         --images "<local copy of the dataset>" --check identity
 
@@ -40,12 +40,16 @@ and table are committed. The images themselves are not (keep your own copy).
     python scripts/baseline.py compare --baseline tests/fixtures/baseline/<name> \
         --candidate <new capture dir> --check segmentation
 
-Identity is exact for every column except the per-cell `*_StdIntensity`, which NumPy
-computes in an alignment-dependent order: the same masks, images and code differ in the
-last digits (about 1e-16 relative) between the engine's worker thread and a fresh process,
-so those are compared to 1e-12 relative and reported under `relaxed_columns`
-(`--strict` makes them exact too). This was measured on a capture from the desktop
-engine, not assumed.
+Identity is exact for every column except the per-cell `*_StdIntensity`, which is compared
+to 1e-12 relative and reported under `relaxed_columns` (`--strict` makes it exact too). Measured
+on a capture from the desktop engine: the same masks, images and code, re-quantified in a fresh
+process, differed only in that column, in 234 of 1345 cells, by about 3e-14 absolute (2.7e-16
+relative); two fresh processes agreed bit for bit. The cause is a working hypothesis, not
+demonstrated: the analysis takes `np.std` of views into one large gathered array (scipy
+`labeled_comprehension`), and NumPy's SIMD summation order may depend on the memory alignment of
+those views, which differs between the engine's worker thread and another process. A plain
+`np.std` over aligned and unaligned views did not reproduce it in review. Any other column
+drifting, even by one ulp, makes `compare` fail.
 
 `compare` prints a JSON report and exits 1 on failure. Segmentation passes when,
 per image, the cell count is within 2 % (at least 1) and the mean best-match IoU of

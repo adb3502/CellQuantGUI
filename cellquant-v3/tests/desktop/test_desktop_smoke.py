@@ -219,8 +219,14 @@ class App:
         self.proc = subprocess.Popen([str(EXE)], env=env, cwd=root, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self._seen: dict[int, "psutil.Process"] = {}
-        self.root_proc = psutil.Process(self.proc.pid)
-        self.page = Page(self._page_url())
+        try:
+            self.root_proc = psutil.Process(self.proc.pid)
+            self.page = Page(self._page_url())
+        except BaseException:
+            # The fixture never receives an App whose constructor failed, so nothing else would
+            # kill the shell and its engine and webview processes (and the next run would skip).
+            self.close()
+            raise
 
     def _page_url(self, timeout: float = 60) -> str:
         end = time.monotonic() + timeout
@@ -248,8 +254,16 @@ class App:
 
     def close(self):
         """Kill the whole tree, whatever state it is in."""
-        self.engine_processes()
-        victims = list(self._seen.values()) + [self.root_proc]
+        root_proc = getattr(self, "root_proc", None)
+        if root_proc is None:  # failed before psutil saw the process
+            try:
+                root_proc = psutil.Process(self.proc.pid)
+            except psutil.Error:
+                root_proc = None
+        if root_proc is not None:
+            self.root_proc = root_proc
+            self.engine_processes()
+        victims = list(self._seen.values()) + ([root_proc] if root_proc is not None else [])
         for proc in victims:
             try:
                 proc.kill()
@@ -270,16 +284,18 @@ def app(tmp_path_factory):
         pytest.skip(f"CellQuant.exe is already running (pid {running}); the app is single-instance")
     root = tmp_path_factory.mktemp("cq smoke")  # a path with a space, as on real machines
     models = root / "data" / "models"
-    if (MODELS / "cpsam").exists():
-        # The dev engine looks for model weights in <data dir>\models; a junction shares the built ones
-        # without copying 1.2 GB. Removed with os.rmdir, which unlinks a junction and never recurses.
-        models.parent.mkdir(parents=True)
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(models), str(MODELS)], check=True, capture_output=True)
-    launched = App(root)
+    launched = None
     try:
+        if (MODELS / "cpsam").exists():
+            # The dev engine looks for model weights in <data dir>\models; a junction shares the built ones
+            # without copying 1.2 GB. Removed with os.rmdir, which unlinks a junction and never recurses.
+            models.parent.mkdir(parents=True)
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(models), str(MODELS)], check=True, capture_output=True)
+        launched = App(root)  # cleans up after itself if it fails
         yield launched
     finally:
-        launched.close()
+        if launched is not None:
+            launched.close()
         if models.exists():
             os.rmdir(models)
 

@@ -43,7 +43,8 @@ def _under(env_var: str, capture: Path, what: str) -> Path:
 
 @pytest.mark.parametrize("capture", CAPTURE_PARAMS)
 def test_quantification_is_identical_on_the_baseline_masks(capture, capsys):
-    """G7: the same masks and parameters give bit-identical numbers. No GPU needed."""
+    """G7: the same masks and parameters give identical numbers, exactly, except the per-cell
+    `*_StdIntensity` columns (rtol 1e-12; see RELAXED_SUFFIXES in scripts/baseline.py). No GPU needed."""
     images = _under("CELLQUANT_BASELINE_IMAGES", capture, "a local copy of the baseline's dataset")
     code = baseline.main(["compare", "--baseline", str(capture), "--images", str(images), "--check", "identity"])
     report = json.loads(capsys.readouterr().out)

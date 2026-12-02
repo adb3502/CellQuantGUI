@@ -53,12 +53,12 @@ COUNT_TOLERANCE = 0.02
 MIN_COUNT_TOLERANCE = 1
 MIN_MEAN_IOU = 0.90
 
-# Identity is exact, except for the per-cell standard deviation of intensity. The analysis computes it
-# with np.std over views into one large gathered array, and NumPy's SIMD reductions sum in an order that
-# depends on the memory alignment of the view, which depends on where the allocator put the array: the same
-# masks, images and code give last-digit differences (~1e-14 relative) between the engine's worker thread
-# and a fresh process (measured: 234 of 1345 cells), though two fresh processes agree. Those columns are
-# compared to 1e-12 relative and reported; `compare --strict` makes them exact too.
+# Identity is exact, except for the per-cell standard deviation of intensity: the same masks, images and
+# code gave last-digit differences (~1e-14 absolute) between the engine's worker thread and a fresh process
+# (measured: 234 of 1345 cells), though two fresh processes agreed. The cause is a working hypothesis, not
+# demonstrated (np.std over views into one gathered array, whose SIMD summation order may depend on memory
+# alignment). Those columns are compared to 1e-12 relative and reported; any other column drifting fails;
+# `compare --strict` makes these exact too.
 RELAXED_SUFFIXES = ("_StdIntensity",)
 RELAXED_RTOL = 1e-12
 
