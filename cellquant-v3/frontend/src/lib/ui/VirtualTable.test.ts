@@ -394,21 +394,28 @@ describe('VirtualTable: a second change while rows are still being looked for (b
 });
 
 describe('VirtualTable copy is safe to paste into a spreadsheet', () => {
+	// Any text whose first character after leading whitespace (space, tab, CR, LF, NBSP,
+	// zero-width) is = + - @ or " is neutralised with a leading apostrophe, names like +FCCP
+	// included (a + or - before a letter can still be a formula: +cmd|' /C calc'!A0). Numbers and
+	// numeric strings never are.
 	it.each([
-		['=SUM(A1)', "'=SUM(A1)"],
-		['@SUM(A1)', "'@SUM(A1)"],
-		['+(1+2)', "'+(1+2)"],
-		['-1x', "'-1x"],
-		['+.5x', "'+.5x"],
+		['+FCCP', "'+FCCP"],
+		['-Dox', "'-Dox"],
 		['--x', "'--x"],
-		['+=1', "'+=1"],
-		['-*x', "'-*x"],
-		['"quoted', "'\"quoted"],
-		['+FCCP', '+FCCP'],
-		['-Dox', '-Dox'],
-		['-x', '-x'],
-		['+', '+'],
-		['-', '-'],
+		["+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"],
+		['@SUM(1)', "'@SUM(1)"],
+		[' =1+1', "' =1+1"],
+		['\t=1+1', "' =1+1"],
+		['\r=1', "' =1"],
+		['\n=1', "' =1"],
+		['\u00a0=1', "'\u00a0=1"],
+		['\u200b=1', "'\u200b=1"],
+		['"=x"', "'\"=x\""],
+		['-3.25', '-3.25'],
+		['+1e3', '+1e3'],
+		['-', "'-"],
+		['+', "'+"],
+		['', ''],
 		['H2O2_100uM', 'H2O2_100uM'],
 		['\tTabbed', ' Tabbed']
 	])('copies the condition name %j as %j', async (name, copied) => {
@@ -436,9 +443,9 @@ describe('VirtualTable copy is safe to paste into a spreadsheet', () => {
 		const cells = clipboard!.split('\n').slice(1).map((l) => l.split('\t'));
 		expect(cells.map((c) => c[1])).toEqual([
 			"'=HYPERLINK(\"http://x\",\"y\")",
-			'+cmd', // + or - before a letter is a name, not a formula (M-14)
+			"'+cmd",
 			"'@SUM(A1)",
-			'-x',
+			"'-x",
 			' Tabbed',
 			"'\"quoted",
 			'Control'

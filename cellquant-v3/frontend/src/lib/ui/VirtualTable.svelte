@@ -344,20 +344,28 @@
 		scrollTop = scrollRowIntoView(grid, i, rowHeight, viewport, headerHeight);
 	}
 
-	// Text a spreadsheet would evaluate as a formula gets a leading apostrophe: it starts with = or
-	// @, or with + or - followed by a digit, a dot, "(" or another operator. Condition names such
-	// as "+FCCP" or "-Dox" are copied as they are (review M-14). A leading double quote is also
-	// escaped (it can swallow the tabs and rows after it). Numbers, and strings that are numbers
-	// ("-3.25"), never are. Tabs and line breaks inside a value become spaces.
-	const FORMULA_START = /^(?:[=@"]|[+-](?:[\d.(]|[+\-*/^=@&<>%]))/;
+	// Spreadsheet formula injection: text whose first character after any leading whitespace
+	// (space, tab, CR, LF, NBSP, zero-width characters) is = + - @ or " gets a leading apostrophe,
+	// so a spreadsheet shows it as text. That includes names like "+FCCP": a + or - before a letter
+	// can still be a formula (the DDE payload +cmd|' /C calc'!A0). Numbers, and strings that are
+	// numbers ("-3.25", "+1e3"), are never touched. Tabs and line breaks become spaces, and the
+	// test is applied to that converted text too.
+	const LEADING_SPACE = /^[\s ​-‍⁠﻿]+/;
+	const FORMULA_START = /^[=+\-@"]/;
+
+	function formulaSafe(text: string, isNumber: boolean): string {
+		const flat = text.replace(/[\t\r\n]+/g, ' ');
+		if (isNumber) return flat;
+		const risky = [text, flat].some((t) => FORMULA_START.test(t.replace(LEADING_SPACE, '')));
+		return risky ? `'${flat}` : flat;
+	}
 
 	function cellText(c: Column, row: Row): string {
 		const v = row[c.id];
 		if (v === null || v === undefined) return '';
 		const text = String(v);
 		const isNumber = typeof v === 'number' || (text.trim() !== '' && Number.isFinite(Number(text)));
-		const safe = !isNumber && FORMULA_START.test(text) ? `'${text}` : text;
-		return safe.replace(/[\t\r\n]+/g, ' ');
+		return formulaSafe(text, isNumber);
 	}
 
 	const fmt = (n: number) => n.toLocaleString('en-US');
