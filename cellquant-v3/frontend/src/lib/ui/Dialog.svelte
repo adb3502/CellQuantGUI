@@ -1,3 +1,17 @@
+<script lang="ts" module>
+	/** The top-level layer dialogs render into: a direct child of <body>, after the app. */
+	function dialogLayer(): HTMLElement | undefined {
+		if (typeof document === 'undefined') return undefined; // prerender
+		let layer = document.querySelector<HTMLElement>('body > [data-cq-layer="dialogs"]');
+		if (!layer) {
+			layer = document.createElement('div');
+			layer.dataset.cqLayer = 'dialogs';
+			document.body.append(layer);
+		}
+		return layer;
+	}
+</script>
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
@@ -9,6 +23,7 @@
 		role = 'dialog',
 		width = 440,
 		initialFocus,
+		inline = false,
 		onclose,
 		children,
 		footer,
@@ -22,6 +37,8 @@
 		width?: number;
 		/** A selector inside the dialog for the element that gets focus first (the safe choice). */
 		initialFocus?: string;
+		/** Render in place instead of in the top-level dialog layer (only for legacy tests). */
+		inline?: boolean;
 		/** Esc, the close button or (for a plain dialog) a click outside. The owner sets open = false. */
 		onclose: () => void;
 		children: Snippet;
@@ -58,10 +75,10 @@
 	}
 </script>
 
-<!-- Rendered in place, not in a portal: the dialog stays inside its owner's DOM (tests and the
-     legacy screens look for it there). position: fixed puts it over everything. -->
+<!-- In a top-level layer, so no ancestor's contain, transform or stacking context can clip it
+     or put it under the title bar (review I-5). -->
 <Dialog.Root {open} onOpenChange={(o) => !o && onclose()}>
-	<Dialog.Portal disabled>
+	<Dialog.Portal disabled={inline} to={inline ? undefined : dialogLayer()}>
 		<Dialog.Overlay class="cq-dialog-overlay" />
 		<Dialog.Content
 			bind:ref={content}
