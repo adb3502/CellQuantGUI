@@ -15,10 +15,13 @@ from fastapi.responses import JSONResponse
 from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, PrepareResponse
+from cellquant.api.schemas.editor import CellFlagsResponse
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
 from cellquant.editor import sources
+from cellquant.editor import flags as flags_mod
+from cellquant.editor import state as editor_state
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,33 @@ def prepare(
     the threadpool (building a pyramid reads whole images).
     """
     return sources.prepare(get_session(session_id), condition, base_name, kind)
+
+
+@router.get("/{session_id}/flags", response_model=CellFlagsResponse)
+def cell_flags(
+    session_id: str,
+    condition: str = Query(...),
+    base_name: str = Query(...),
+):
+    """Outlier and QC-rejected flags of one image's cells, for the cell list.
+
+    A GET: a read-only window may read them. 404 for an unknown image, 503
+    when the editor's state file cannot be read (whether the results are
+    current is then unknown) or the results file cannot be read.
+    """
+    session = get_session(session_id)
+    try:
+        return flags_mod.image_flags(session, condition, base_name)
+    except flags_mod.UnknownImage as exc:
+        raise HTTPException(404, str(exc))
+    except editor_state.StateUnreadable as exc:
+        logger.warning("cell flags of %s/%s: %s", condition, base_name, exc)
+        raise HTTPException(
+            503, "CellQuant cannot tell whether this image's results are up to date: "
+                 "the editor's state file cannot be read. Try again in a moment.")
+    except (OSError, ValueError) as exc:
+        logger.warning("cell flags of %s/%s: %s", condition, base_name, exc)
+        raise HTTPException(503, f"The results or the mask of this image cannot be read: {exc}")
 
 
 @router.post(

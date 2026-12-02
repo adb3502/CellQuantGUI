@@ -13,9 +13,14 @@ is reported for a stale image.
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
+from pathlib import Path
 from typing import Iterable, Optional
 
 import numpy as np
+
+from cellquant.editor import state
 
 OUTLIER_PREFIX = "is_outlier_"
 QC_REJECTED = "qc_rejected"
@@ -24,10 +29,16 @@ STALE_KINDS = ("cell", "nuclear")
 
 def image_is_stale(state, condition: str, base_name: str) -> bool:
     """True when ``state`` (an ``editor.state.EditorState``) lists the image as
-    having out-of-date results for its cell or its nuclear mask."""
-    return any(
-        base_name in state.stale.get(kind, {}).get(condition, {}) for kind in STALE_KINDS
-    )
+    having out-of-date results for its cell or its nuclear mask. A ``pending``
+    edited mark (a save that may or may not have replaced the mask) counts:
+    the mask may differ from the one that was quantified."""
+    for kind in STALE_KINDS:
+        if base_name in state.stale.get(kind, {}).get(condition, {}):
+            return True
+        entry = state.edited.get(kind, {}).get(condition, {}).get(base_name)
+        if isinstance(entry, dict) and entry.get("pending"):
+            return True
+    return False
 
 
 def compute_flags(
@@ -67,6 +78,86 @@ def compute_flags(
             flags[cid] = [QC_REJECTED]
 
     return {"quantified": True, "stale": bool(stale), "flags": dict(sorted(flags.items()))}
+
+
+class UnknownImage(LookupError):
+    """No such condition or image set in the session."""
+
+
+def image_flags(session, condition: str, base_name: str) -> dict:
+    """The cell list's answer for one image's cell mask: :func:`compute_flags`
+    plus ``project_quantified`` (the project has any results at all).
+
+    Results are the session's table, read from the project's results file
+    when the session holds none. Raises :class:`UnknownImage`, and
+    ``state.StateUnreadable`` when ``state.json`` exists but cannot be read
+    (then whether the results are current is unknown).
+
+    Nothing records whether an image was quantified with every cell
+    rejected by QC: such an image has no rows, exactly like one that was
+    never quantified. ``project_quantified`` lets the UI say which of the
+    two it may be instead of claiming "not quantified".
+    """
+    cond = session.conditions.get(condition)
+    if cond is None:
+        raise UnknownImage(f"No condition {condition}")
+    if base_name not in cond.get("image_sets", {}):
+        raise UnknownImage(f"No image set {base_name}")
+
+    results = session.results_df
+    if results is None:
+        results = session.load_results()
+    stale = image_is_stale(state.load_state(session), condition, base_name)
+
+    rows = _image_rows(results, condition, base_name)
+    # The mask is read only when its ids decide something: qc_rejected.
+    ids: list[int] = []
+    if rows is not None and len(rows) and not stale:
+        ids = mask_ids(Path(session.get_mask_path(condition, base_name)))
+    elif rows is not None and len(rows):
+        ids = [int(c) for c in rows["CellID"]]  # outliers only: every row is a cell
+    out = compute_flags(results, condition, base_name, ids, stale)
+    out["project_quantified"] = results is not None and len(results) > 0
+    return out
+
+
+_IDS_CACHE: "OrderedDict[str, tuple[int, int, list[int]]]" = OrderedDict()
+_IDS_CACHE_SIZE = 16
+_IDS_LOCK = threading.Lock()
+_BAND_PIXELS = 1 << 24
+
+
+def mask_ids(path: Path) -> list[int]:
+    """The nonzero ids of a saved mask, ascending; [] when there is none.
+
+    Read in row bands (a huge mask is never held whole) and remembered per
+    file until its size or mtime changes."""
+    try:
+        st = path.stat()
+    except OSError:
+        return []
+    key = str(path)
+    with _IDS_LOCK:
+        hit = _IDS_CACHE.get(key)
+        if hit is not None and hit[:2] == (st.st_size, st.st_mtime_ns):
+            _IDS_CACHE.move_to_end(key)
+            return list(hit[2])
+    arr = np.load(path, mmap_mode="r")
+    if arr.ndim != 2:
+        return []
+    rows = max(1, _BAND_PIXELS // max(1, arr.shape[1]))
+    found: set[int] = set()
+    for y in range(0, arr.shape[0], rows):
+        found.update(int(v) for v in np.unique(np.asarray(arr[y:y + rows])))
+    del arr
+    found.discard(0)
+    ids = sorted(found)
+    with _IDS_LOCK:
+        _IDS_CACHE[key] = (st.st_size, st.st_mtime_ns, ids)
+        _IDS_CACHE.move_to_end(key)
+        while len(_IDS_CACHE) > _IDS_CACHE_SIZE:
+            _IDS_CACHE.popitem(last=False)
+    return list(ids)
 
 
 def _image_rows(results_df, condition: str, base_name: str) -> Optional["object"]:

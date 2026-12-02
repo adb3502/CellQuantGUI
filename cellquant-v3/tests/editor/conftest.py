@@ -6,6 +6,8 @@
 * ``tiny_project_read_only`` yields the same triple for the same files, but
   another process holds the project lock as login ``alice`` before the scan,
   so the session is read-only with ``locked_by == "alice"``.
+* ``tiny_project_quantified`` is ``tiny_project`` after a real quantification
+  run (CPU, no mito markers): see the fixture for which cells it flags.
 * ``tiny_project_signed_in`` is ``tiny_project`` after first-run setup made
   ``bob`` a real user and signed him in, so ``get_current_login()`` names him.
 * ``holder`` is a factory, ``holder(output_dir, login)``. It must be called
@@ -132,6 +134,55 @@ def tiny_project(engine_client, tiny_files):
     """(client, session_id, output_dir) of a scanned, writable tiny project."""
     sid = open_project(engine_client, tiny_files)
     yield engine_client, sid, output_of(tiny_files)
+
+
+def make_spread_mask(shape=SHAPE) -> np.ndarray:
+    """Five cells of about 2000 px (1900..2100): beside ``make_mask``'s cells
+    they make cell 1 (1200 px) a clear area outlier of its condition."""
+    m = np.zeros(shape, np.int32)
+    for i, (h, w) in enumerate([(38, 50), (40, 50), (42, 50), (40, 50), (41, 50)]):
+        y, x = 10 + (i // 3) * 80, 10 + (i % 3) * 90
+        m[y:y + h, x:x + w] = i + 1
+    return m
+
+
+class _QuietQueue:
+    """The task queue as a quantification run sees it, with nobody listening."""
+
+    def update_progress(self, task, **kwargs):
+        for k, v in kwargs.items():
+            setattr(task, k, v)
+
+
+@pytest.fixture
+def tiny_project_quantified(tiny_project):
+    """``tiny_project`` quantified for real, on the CPU, with no mito markers.
+
+    Before the run c1/A2 gets a mask (``make_spread_mask``), so c1 has enough
+    cells for outlier detection. The run measures GFP with ``max_area=3000``:
+    in c1/A1 cell 3 (3200 px) is QC-rejected (no result row), cell 1 is an
+    area outlier and cell 2 is clean. Yields ``(client, session_id, output_dir)``.
+    """
+    from cellquant.tasks.queue import TaskInfo
+    from cellquant.tasks.worker import run_quantification_task
+
+    client, sid, out = tiny_project
+    session = get_session_manager().find_session(sid)
+    spread = make_spread_mask()
+    np.save(out / "masks" / "c1" / "A2_masks.npy", spread)
+    for cond in CONDITIONS:
+        session.masks.setdefault(cond, {})["A1"] = np.load(out / "masks" / cond / "A1_masks.npy")
+    session.masks["c1"]["A2"] = spread
+    task = TaskInfo(id="quant", session_id=sid, task_type="quantification", status="running")
+    result = run_quantification_task(task, _QuietQueue(), session, {
+        "marker_suffixes": ["GFP"],
+        "marker_names": ["GFP"],
+        "background_method": "auto",
+        "qc_filters": {"enabled": True, "max_area": 3000},
+    })
+    assert result["total_cells"] > 0, result
+    assert session.get_results_path().exists()
+    yield client, sid, out
 
 
 @pytest.fixture

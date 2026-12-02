@@ -1,6 +1,6 @@
 """Schemas for the ROI editor endpoints."""
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -56,3 +56,15 @@ class CommitResponse(BaseModel):
     fingerprint: MaskFingerprint
     n_cells: int
     saved_at: str
+
+
+class CellFlagsResponse(BaseModel):
+    # The image has result rows.
+    quantified: bool
+    # Its masks were edited since quantification (or a save is pending).
+    stale: bool
+    # cell id -> ["outlier:<x>", ...] or ["qc_rejected"]; JSON keys are strings.
+    flags: Dict[int, List[str]]
+    # The project has results at all: an image without rows in a quantified
+    # project may have had every cell rejected by QC (nothing records which).
+    project_quantified: bool
