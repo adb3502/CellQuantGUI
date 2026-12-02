@@ -1,0 +1,591 @@
+//! The ROI editor's Rust core: open stores of label masks and image
+//! pyramids, and the Tauri commands the webview's canvas talks to.
+//!
+//! Coordinates are `x` = column, `y` = row, row 0 at the top. Rectangles are
+//! `[x0, x1) × [y0, y1)`.
+
+pub mod engine_api;
+pub mod index;
+pub mod labels;
+pub mod npy;
+pub mod protocol;
+pub mod pyramid;
+pub mod stats;
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use engine_api::{EngineApi, Prepared};
+use index::DisplayIndex;
+use labels::{LabelStore, MemBudget};
+use pyramid::{Pyramid, TileData, TILE};
+use stats::CellStats;
+
+/// Every editor command. Each must also be in the `lib.rs` invoke handler,
+/// the `build.rs` app manifest and `capabilities/default.json`
+/// (`tests/editor_registration.rs` checks).
+pub const COMMANDS: &[&str] = &[
+    "editor_open",
+    "editor_tiles",
+    "editor_cells",
+    "editor_pick",
+    "editor_ids_in_rect",
+    "editor_close",
+    "editor_mem_stats",
+];
+
+/// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
+pub const CELLS_EVENT: &str = "editor://cells";
+
+/// Every editor failure, serialised as `{ "kind": ..., "message": ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "message")]
+pub enum EditorError {
+    /// The store may be viewed but not edited.
+    ViewOnly(String),
+    /// The engine refused a write: the session is read-only (423).
+    ReadOnly(String),
+    /// The mask changed on disk underneath the store (409).
+    Conflict(String),
+    EngineUnavailable(String),
+    NotFound(String),
+    Invalid(String),
+    Io(String),
+}
+
+impl std::fmt::Display for EditorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, message) = match self {
+            Self::ViewOnly(m) => ("view only", m),
+            Self::ReadOnly(m) => ("read only", m),
+            Self::Conflict(m) => ("conflict", m),
+            Self::EngineUnavailable(m) => ("engine unavailable", m),
+            Self::NotFound(m) => ("not found", m),
+            Self::Invalid(m) => ("invalid", m),
+            Self::Io(m) => ("i/o error", m),
+        };
+        write!(f, "{kind}: {message}")
+    }
+}
+
+impl std::error::Error for EditorError {}
+
+impl From<std::io::Error> for EditorError {
+    fn from(e: std::io::Error) -> Self {
+        EditorError::Io(e.to_string())
+    }
+}
+
+/// Which mask of an image set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskKind {
+    Cell,
+    Nuclear,
+    Video,
+    Tracked,
+}
+
+impl MaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cell => "cell",
+            Self::Nuclear => "nuclear",
+            Self::Video => "video",
+            Self::Tracked => "tracked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRequest {
+    pub session_id: String,
+    pub condition: String,
+    pub base_name: String,
+    pub kind: MaskKind,
+    /// Display only: no journal, no temp cleanup, no autosave, no history,
+    /// and edits are refused.
+    pub preview: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChannelInfo {
+    pub name: String,
+    pub dtype: String,
+    pub display_min: f64,
+    pub display_max: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OpenInfo {
+    pub handle: u32,
+    pub width: u32,
+    pub height: u32,
+    pub tile: u32,
+    pub levels: u8,
+    pub channels: Vec<ChannelInfo>,
+    pub editable: bool,
+    pub view_only_reason: Option<String>,
+    pub available_kinds: Vec<String>,
+    pub kind: MaskKind,
+    pub preview: bool,
+    pub cells_ready: bool,
+    pub recovered_edits: u32,
+    pub journal_notice: Option<String>,
+}
+
+/// One requested tile: layer 0 is labels, layer 1+i is channel i.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileReq {
+    pub layer: u8,
+    pub level: u8,
+    pub tx: u32,
+    pub ty: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CellStatIdx {
+    pub id: u32,
+    pub index: u32,
+    pub area: u64,
+    pub bbox: [u32; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CellsInfo {
+    pub ready: bool,
+    pub max_id: u32,
+    pub cells: Vec<CellStatIdx>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MemStats {
+    pub label_bytes: u64,
+    pub dirty_bytes: u64,
+    pub cap_bytes: u64,
+    pub open_stores: u32,
+}
+
+/// Receives editor events (`name`, JSON payload); the app forwards them to
+/// the webview.
+pub type EventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+/// `(session_id, condition, base_name, kind)`: one store per key.
+type StoreKey = (String, String, String, MaskKind);
+
+/// One open mask with its image channels.
+pub struct Store {
+    pub handle: u32,
+    key: StoreKey,
+    pub prepared: Prepared,
+    pub labels: LabelStore,
+    pub stats: CellStats,
+    index: Mutex<DisplayIndex>,
+    channels: Vec<Pyramid>,
+    preview: AtomicBool,
+    closing: AtomicBool,
+    /// Serialises tile batches, so every index a batch carries was announced
+    /// by that batch's closing record or by an earlier batch.
+    batch: Mutex<()>,
+}
+
+impl Store {
+    pub fn preview(&self) -> bool {
+        self.preview.load(Ordering::SeqCst)
+    }
+
+    pub fn editable(&self) -> bool {
+        !self.preview() && self.prepared.editable
+    }
+
+    /// Whether the store holds unsaved edits. (Editing arrives in Task 4,
+    /// saving in Task 5.)
+    pub fn is_dirty(&self) -> bool {
+        false
+    }
+
+    pub fn index(&self) -> MutexGuard<'_, DisplayIndex> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn info(&self) -> OpenInfo {
+        let p = &self.prepared;
+        let preview = self.preview();
+        OpenInfo {
+            handle: self.handle,
+            width: p.width,
+            height: p.height,
+            tile: TILE,
+            levels: self.labels.levels(),
+            channels: self
+                .channels
+                .iter()
+                .zip(&p.channels)
+                .map(|(pyr, c)| ChannelInfo {
+                    name: c.name.clone(),
+                    dtype: pyr.dtype.name().to_string(),
+                    display_min: c.display_min,
+                    display_max: c.display_max,
+                })
+                .collect(),
+            editable: self.editable(),
+            view_only_reason: p.view_only_reason.clone(),
+            available_kinds: p.available_kinds.clone(),
+            kind: self.key.3,
+            preview,
+            cells_ready: self.stats.ready(),
+            recovered_edits: 0,
+            journal_notice: None,
+        }
+    }
+
+    /// Encode the requested tiles as one `editor_tiles` batch.
+    fn encode_tiles(&self, reqs: &[TileReq]) -> Result<Vec<u8>, EditorError> {
+        let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        let mut indices = Vec::new();
+        for r in reqs {
+            if r.layer == 0 {
+                let tile = self.labels.tile(r.level, r.tx, r.ty)?;
+                self.index().map_into(&tile.ids, &mut indices);
+                protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
+                continue;
+            }
+            let pyr = self
+                .channels
+                .get(r.layer as usize - 1)
+                .ok_or_else(|| EditorError::Invalid(format!("no channel for layer {}", r.layer)))?;
+            let (w, h) = pyr.tile_size(r.level, r.tx, r.ty)?;
+            match pyr.read_tile(r.level, r.tx, r.ty)? {
+                TileData::U16(d) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
+                TileData::F32(d) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
+            }
+        }
+        let pairs = self.index().take_new();
+        protocol::push_index_pairs(&mut out, &pairs);
+        Ok(out)
+    }
+
+    /// Every id with a level-0 pixel in `[x0, x1) × [y0, y1)`, ascending.
+    fn ids_in_rect(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Result<Vec<u32>, EditorError> {
+        let (x1, y1) = (x1.min(self.labels.width()), y1.min(self.labels.height()));
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(Vec::new());
+        }
+        let overlaps = |b: &[u32; 4], r: (u32, u32, u32, u32)| b[0] < r.2 && r.0 < b[2] && b[1] < r.3 && r.1 < b[3];
+        let mut ids = Vec::new();
+        // Once the cell index is ready, a cell whose bbox lies inside the
+        // rectangle is in it, and a tile needs reading only where some cell's
+        // bbox straddles the rectangle's edge. Before that, read every tile.
+        let straddling = if self.stats.ready() && self.stats.error().is_none() {
+            let mut boxes = Vec::new();
+            for c in self.stats.cells() {
+                let b = c.bbox;
+                if !overlaps(&b, (x0, y0, x1, y1)) {
+                    continue;
+                }
+                if x0 <= b[0] && b[2] <= x1 && y0 <= b[1] && b[3] <= y1 {
+                    ids.push(c.id);
+                } else {
+                    boxes.push(b);
+                }
+            }
+            Some(boxes)
+        } else {
+            None
+        };
+        for ty in y0 / TILE..=(y1 - 1) / TILE {
+            for tx in x0 / TILE..=(x1 - 1) / TILE {
+                let part = (
+                    x0.max(tx * TILE),
+                    y0.max(ty * TILE),
+                    x1.min((tx + 1) * TILE),
+                    y1.min((ty + 1) * TILE),
+                );
+                if let Some(boxes) = &straddling {
+                    if !boxes.iter().any(|b| overlaps(b, part)) {
+                        continue;
+                    }
+                }
+                self.labels.ids_in_tile_rect(tx, ty, part, &mut ids)?;
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+}
+
+#[derive(Default)]
+struct Stores {
+    by_handle: HashMap<u32, Arc<Store>>,
+    by_key: HashMap<StoreKey, u32>,
+}
+
+struct HostInner {
+    engine: Arc<dyn EngineApi>,
+    budget: Arc<MemBudget>,
+    events: EventSink,
+    stores: Mutex<Stores>,
+    /// One gate per key being opened, so concurrent opens of one key share a store.
+    opening: Mutex<HashMap<StoreKey, Arc<Mutex<()>>>>,
+    next_handle: AtomicU32,
+}
+
+/// All open stores of the window. Cheap to clone; clones share the stores.
+#[derive(Clone)]
+pub struct EditorHost(Arc<HostInner>);
+
+impl EditorHost {
+    pub fn new(engine: Arc<dyn EngineApi>, budget: Arc<MemBudget>, events: EventSink) -> EditorHost {
+        EditorHost(Arc::new(HostInner {
+            engine,
+            budget,
+            events,
+            stores: Mutex::default(),
+            opening: Mutex::default(),
+            next_handle: AtomicU32::new(1),
+        }))
+    }
+
+    fn stores(&self) -> MutexGuard<'_, Stores> {
+        self.0.stores.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn store(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+        self.stores()
+            .by_handle
+            .get(&handle)
+            .cloned()
+            .ok_or_else(|| EditorError::NotFound(format!("no open editor store {handle}")))
+    }
+
+    /// A store that may be edited, or `ViewOnly` with the reason it may not.
+    pub fn editable_store(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+        let store = self.store(handle)?;
+        if store.preview() {
+            return Err(EditorError::ViewOnly("this image is open as a preview".into()));
+        }
+        if !store.prepared.editable {
+            let reason = store.prepared.view_only_reason.clone();
+            return Err(EditorError::ViewOnly(reason.unwrap_or_else(|| "this mask cannot be edited".into())));
+        }
+        Ok(store)
+    }
+
+    /// Open (or re-open) the store for one mask. Returns before the cell scan
+    /// finishes; [`CELLS_EVENT`] fires when it does.
+    pub fn open(&self, req: OpenRequest) -> Result<OpenInfo, EditorError> {
+        let key: StoreKey = (req.session_id.clone(), req.condition.clone(), req.base_name.clone(), req.kind);
+        let gate = Arc::clone(
+            self.0.opening.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default(),
+        );
+        let _gate = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let result = self.open_gated(key.clone(), &req);
+        self.0.opening.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        result
+    }
+
+    fn open_gated(&self, key: StoreKey, req: &OpenRequest) -> Result<OpenInfo, EditorError> {
+        let existing = self.stores().by_key.get(&key).copied();
+        if let Some(handle) = existing {
+            let store = self.store(handle)?;
+            store.closing.store(false, Ordering::SeqCst);
+            if !req.preview {
+                store.preview.store(false, Ordering::SeqCst);
+            }
+            return Ok(store.info());
+        }
+
+        let prepared = self.0.engine.prepare(req)?;
+        let labels = {
+            let src = if prepared.mask_exists {
+                let header = npy::read_header(&File::open(&prepared.mask_path)?)?;
+                Some((prepared.mask_path.clone(), header))
+            } else {
+                None
+            };
+            LabelStore::open(src, prepared.width, prepared.height, Arc::clone(&self.0.budget))?
+        };
+        let mut channels = Vec::with_capacity(prepared.channels.len());
+        for c in &prepared.channels {
+            let pyr = Pyramid::open(&c.pyramid_dir)?;
+            if (pyr.width, pyr.height) != (prepared.width, prepared.height)
+                || pyr.levels.len() != labels.levels() as usize
+            {
+                return Err(EditorError::Invalid(format!("the pyramid of {} does not match the image", c.name)));
+            }
+            channels.push(pyr);
+        }
+        let handle = self.0.next_handle.fetch_add(1, Ordering::SeqCst);
+        let store = Arc::new(Store {
+            handle,
+            key: key.clone(),
+            stats: CellStats::scan(&labels),
+            prepared,
+            labels,
+            index: Mutex::default(),
+            channels,
+            preview: AtomicBool::new(req.preview),
+            closing: AtomicBool::new(false),
+            batch: Mutex::default(),
+        });
+        let info = store.info();
+
+        let (stats, events) = (store.stats.clone(), Arc::clone(&self.0.events));
+        std::thread::Builder::new()
+            .name("editor cells event".into())
+            .spawn(move || {
+                stats.wait_ready();
+                events(CELLS_EVENT, serde_json::json!({ "handle": handle, "ready": true, "max_id": stats.max_id() }));
+            })
+            .map_err(|e| EditorError::Io(format!("could not start the cell scan: {e}")))?;
+
+        let mut stores = self.stores();
+        stores.by_key.insert(key, handle);
+        stores.by_handle.insert(handle, store);
+        Ok(info)
+    }
+
+    /// Encode a batch of tiles (see [`protocol`]).
+    pub fn tiles(&self, handle: u32, reqs: &[TileReq]) -> Result<Vec<u8>, EditorError> {
+        self.store(handle)?.encode_tiles(reqs)
+    }
+
+    pub fn cells(&self, handle: u32) -> Result<CellsInfo, EditorError> {
+        let store = self.store(handle)?;
+        if !store.stats.ready() {
+            return Ok(CellsInfo { ready: false, max_id: 0, cells: Vec::new() });
+        }
+        let cells = store.stats.cells();
+        let mut index = store.index();
+        Ok(CellsInfo {
+            ready: true,
+            max_id: store.stats.max_id(),
+            cells: cells
+                .into_iter()
+                .map(|c| CellStatIdx { id: c.id, index: index.index_of(c.id), area: c.area, bbox: c.bbox })
+                .collect(),
+        })
+    }
+
+    /// The id at level-0 pixel (x, y).
+    pub fn pick(&self, handle: u32, x: u32, y: u32) -> Result<u32, EditorError> {
+        self.store(handle)?.labels.value_at(x, y)
+    }
+
+    /// Every id with at least one level-0 pixel in `[x0, x1) × [y0, y1)`.
+    pub fn ids_in_rect(&self, handle: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> Result<Vec<u32>, EditorError> {
+        self.store(handle)?.ids_in_rect(x0, y0, x1, y1)
+    }
+
+    /// Close a store. Returns at once; a store with unsaved edits stays alive
+    /// until they are saved (Task 5). Unknown handles are ignored.
+    pub fn close(&self, handle: u32) -> Result<(), EditorError> {
+        let mut stores = self.stores();
+        let Some(store) = stores.by_handle.get(&handle).cloned() else { return Ok(()) };
+        store.closing.store(true, Ordering::SeqCst);
+        if !store.is_dirty() {
+            stores.by_handle.remove(&handle);
+            stores.by_key.remove(&store.key);
+        }
+        Ok(())
+    }
+
+    pub fn mem_stats(&self) -> MemStats {
+        let open_stores = self.stores().by_handle.len() as u32;
+        let budget = &self.0.budget;
+        MemStats {
+            label_bytes: budget.label_bytes(),
+            dirty_bytes: budget.dirty_bytes(),
+            cap_bytes: budget.cap_bytes(),
+            open_stores,
+        }
+    }
+}
+
+/// The staged-path rule: a staged file the engine names is accepted only if
+/// it exists, is a `.npy`, and its canonical path lies inside `staged_dir`.
+pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorError> {
+    let refuse = |why: &str| EditorError::Invalid(format!("staged file {} {why}", path.display()));
+    if !path.is_absolute() {
+        return Err(refuse("is not an absolute path"));
+    }
+    let file = std::fs::canonicalize(path).map_err(|_| refuse("does not exist"))?;
+    let dir = std::fs::canonicalize(staged_dir).map_err(|_| refuse("has no staged directory"))?;
+    if !file.starts_with(&dir) {
+        return Err(refuse("is outside the staged directory"));
+    }
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("npy")) || !file.is_file() {
+        return Err(refuse("is not a .npy file"));
+    }
+    Ok(file)
+}
+
+// ── Tauri commands ───────────────────────────────────────
+
+/// Run editor work off the IPC thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, EditorError> + Send + 'static,
+) -> Result<T, EditorError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| EditorError::Io(format!("editor task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn editor_open(host: State<'_, EditorHost>, req: OpenRequest) -> Result<OpenInfo, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.open(req)).await
+}
+
+#[tauri::command]
+pub async fn editor_tiles(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    reqs: Vec<TileReq>,
+) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.tiles(handle, &reqs)).await.map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+pub async fn editor_cells(host: State<'_, EditorHost>, handle: u32) -> Result<CellsInfo, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.cells(handle)).await
+}
+
+#[tauri::command]
+pub async fn editor_pick(host: State<'_, EditorHost>, handle: u32, x: u32, y: u32) -> Result<u32, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.pick(handle, x, y)).await
+}
+
+#[tauri::command]
+pub async fn editor_ids_in_rect(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> Result<Vec<u32>, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.ids_in_rect(handle, x0, y0, x1, y1)).await
+}
+
+#[tauri::command]
+pub fn editor_close(host: State<'_, EditorHost>, handle: u32) -> Result<(), EditorError> {
+    host.close(handle)
+}
+
+#[tauri::command]
+pub fn editor_mem_stats(host: State<'_, EditorHost>) -> MemStats {
+    host.mem_stats()
+}

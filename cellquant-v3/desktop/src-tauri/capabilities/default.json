@@ -16,6 +16,13 @@
     "allow-cred-save",
     "allow-cred-load",
     "allow-cred-clear",
+    "allow-editor-open",
+    "allow-editor-tiles",
+    "allow-editor-cells",
+    "allow-editor-pick",
+    "allow-editor-ids-in-rect",
+    "allow-editor-close",
+    "allow-editor-mem-stats",
     "core:window:allow-destroy"
   ]
 }

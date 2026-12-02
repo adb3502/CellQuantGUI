@@ -1,4 +1,5 @@
 pub mod credentials;
+pub mod editor;
 pub mod engine;
 
 use std::path::{Path, PathBuf};
@@ -163,6 +164,21 @@ fn launch_engine(app: &AppHandle) -> Engine {
     }
 }
 
+/// The ROI editor's stores. Its engine calls use whatever address and token
+/// the supervisor reports at the time; its events go to the webview.
+fn editor_host(app: &AppHandle) -> editor::EditorHost {
+    let engine_app = app.clone();
+    let engine = editor::engine_api::HttpEngine::new(Arc::new(move || engine_app.state::<EngineHost>().info()));
+    let events = app.clone();
+    editor::EditorHost::new(
+        Arc::new(engine),
+        Arc::new(editor::labels::MemBudget::from_env()),
+        Arc::new(move |name: &str, payload| {
+            let _ = events.emit(name, payload);
+        }),
+    )
+}
+
 /// Build and run the Tauri application.
 pub fn run() {
     tauri::Builder::default()
@@ -182,9 +198,18 @@ pub fn run() {
             path_kind,
             credentials::cred_save,
             credentials::cred_load,
-            credentials::cred_clear
+            credentials::cred_clear,
+            editor::editor_open,
+            editor::editor_tiles,
+            editor::editor_cells,
+            editor::editor_pick,
+            editor::editor_ids_in_rect,
+            editor::editor_close,
+            editor::editor_mem_stats
         ])
         .setup(|app| {
+            // Before the window shows, so no editor command can find it missing.
+            app.manage(editor_host(app.handle()));
             // Paint the UI first; Python takes a while to boot.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.show()?;

@@ -9,6 +9,13 @@ fn main() {
         "cred_save",
         "cred_load",
         "cred_clear",
+        "editor_open",
+        "editor_tiles",
+        "editor_cells",
+        "editor_pick",
+        "editor_ids_in_rect",
+        "editor_close",
+        "editor_mem_stats",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");
