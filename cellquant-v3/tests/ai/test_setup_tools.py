@@ -42,7 +42,35 @@ def test_channel_stats_saturation(tmp_path):
     tifffile.imwrite(root / "x.tif", img)
     s = channel_intensity_stats(root / "x.tif", root)
     assert s["saturated_fraction"] == pytest.approx(0.10, abs=0.01)
-    assert s["dtype"] == "uint16" and s["p50"] == 1000 and s["max"] == 65535
+    assert s["dtype"] == "uint16" and s["p50"] == 1000 and s["sample_max"] == 65535
+    assert s["plane"] == {"kind": "single"} and s["sample_step"] == 1
+
+
+def test_channel_stats_float_image_has_no_saturation(tmp_path):  # review batch C, Minor 8
+    root = tmp_path / "stats data"
+    root.mkdir()
+    tifffile.imwrite(root / "f.tif", np.linspace(0, 1, 10_000, dtype=np.float32).reshape(100, 100))
+    s = channel_intensity_stats(root / "f.tif", root)
+    assert s["saturated_fraction"] is None and s["sample_max"] == 1.0
+
+
+def test_channel_stats_of_a_z_stack_use_the_analysed_slice(tmp_path):  # review batch C, Important 4
+    root = tmp_path / "stats data"
+    root.mkdir()
+    z = np.stack([np.full((60, 50), 100 * (i + 1), np.uint16) for i in range(9)])
+    tifffile.imwrite(root / "z.tif", z, imagej=True, metadata={"axes": "ZYX"})
+    s = channel_intensity_stats(root / "z.tif", root)
+    assert s["plane"] == {"kind": "z_slice", "index": 4, "of": 9} and s["p50"] == 500
+
+
+def test_channel_stats_of_a_time_lapse_are_refused(tmp_path):
+    from cellquant.ai.tools.imageread import NotOnePlane
+
+    root = tmp_path / "stats data"
+    root.mkdir()
+    tifffile.imwrite(root / "t.tif", np.zeros((8, 30, 30), np.uint16), imagej=True, metadata={"axes": "TYX"})
+    with pytest.raises(NotOnePlane):
+        channel_intensity_stats(root / "t.tif", root)
 
 
 def test_channel_stats_large_image_is_bounded(tmp_path):  # Review Focus 5

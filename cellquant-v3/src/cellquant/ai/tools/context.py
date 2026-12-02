@@ -250,7 +250,7 @@ async def get_channel_table(ctx: ToolContext, _: _NoInput) -> ToolOutput:
 async def _stats_for(session, target: dict, suffix: str) -> dict | None:
     import anyio
 
-    from cellquant.ai.tools.imageread import ImageTooLarge, OutsideDataset
+    from cellquant.ai.tools.imageread import ImageTooLarge, NotOnePlane, OutsideDataset
     from cellquant.ai.tools.stats import channel_intensity_stats
 
     path = (conditions_of(session)[target["condition"]].get("image_sets") or {})[target["base_name"]][suffix]
@@ -259,7 +259,11 @@ async def _stats_for(session, target: dict, suffix: str) -> dict | None:
         return None
     try:
         return await anyio.to_thread.run_sync(channel_intensity_stats, Path(str(path)), Path(str(root)))
-    except (ImageTooLarge, OutsideDataset, OSError, ValueError):
+    except NotOnePlane as exc:  # fixed engine wording, no file name
+        return {"available": False, "reason": f"not measured: the file is {exc}"}
+    except ImageTooLarge:
+        return {"available": False, "reason": "not measured: the image is too large to read within the limit"}
+    except (OutsideDataset, OSError, ValueError):
         return None
 
 

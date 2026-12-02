@@ -432,24 +432,31 @@ def _peak_of(fn) -> int:
         tracemalloc.stop()
 
 
-@pytest.mark.parametrize("compression", [None, "zlib"])
-def test_preview_of_a_huge_image_stays_within_the_memory_bound(client, tmp_path, compression):
-    """Review batch B, Important 4: never the full plane, never float64 of it."""
+@pytest.mark.parametrize("layout", ["memmap", "strips", "tiles", "one strip"])
+def test_preview_of_a_huge_image_stays_within_the_memory_bound(client, tmp_path, monkeypatch, layout):
+    """Review batch B Important 4 and batch C Important 1: never the full plane,
+    also without zarr (the engine bundle has none); a compressed plane stored
+    as one huge strip is refused before it is decoded."""
+    import sys
+
     from cellquant.api.dependencies import get_session_manager
 
-    side = 8192 if compression is None else 6000
+    monkeypatch.setitem(sys.modules, "zarr", None)
+    side = 8192 if layout == "memmap" else 6000
     folder = tmp_path / "huge data" / "exp"
     (folder / "c").mkdir(parents=True)
     for ch in ("DAPI", "GFP"):
-        if compression is None:  # written through a memory map: never in memory here either
-            m = tifffile.memmap(folder / "c" / f"X_{ch}.tif", shape=(side, side), dtype=np.uint16)
+        path = folder / "c" / f"X_{ch}.tif"
+        if layout == "memmap":  # written through a memory map: never in memory here either
+            m = tifffile.memmap(path, shape=(side, side), dtype=np.uint16)
             m[::97, :] = 3000
             m.flush()
             del m
-        else:
-            tifffile.imwrite(folder / "c" / f"X_{ch}.tif",
-                             np.tile(np.arange(side, dtype=np.uint16) % 4000, (side, 1)),
-                             compression=compression, rowsperstrip=64)
+            continue
+        img = np.tile(np.arange(side, dtype=np.uint16) % 4000, (side, 1))
+        kw = {"strips": {"rowsperstrip": 64}, "tiles": {"tile": (256, 256)}, "one strip": {"rowsperstrip": side}}
+        tifffile.imwrite(path, img, compression="zlib", **kw[layout])
+        del img
     masks = folder.parent / "exp_output" / "masks" / "c"
     masks.mkdir(parents=True)
     mm = np.lib.format.open_memmap(masks / "X_masks.npy", mode="w+", dtype=np.int32, shape=(side, side))
@@ -463,11 +470,36 @@ def test_preview_of_a_huge_image_stays_within_the_memory_bound(client, tmp_path,
         peak = _peak_of(lambda: holder.update(r=result(ctx, "get_image_preview",
                                                        {"condition": "c", "base_name": "X", "with_masks": True})))
         out = payload(holder["r"])
-        assert out["available"] and out["source_width"] == side and max(out["width"], out["height"]) <= MAX_EDGE
-        assert out["n_cells"] == 1
+        if layout == "one strip":
+            assert out == {"available": False, "reason": out["reason"]} and "too large" in out["reason"]
+            assert peak < 8 * 1024 * 1024, f"{peak / 1e6:.0f} MB: the strip was decoded"
+        else:
+            assert out["available"] and out["source_width"] == side and max(out["width"], out["height"]) <= MAX_EDGE
+            assert out["n_cells"] == 1 and out["plane"] == {"kind": "single"}
         assert peak < PEAK_BOUND, f"{peak / 1e6:.0f} MB"
     finally:
         get_session_manager().release_all_locks()
+
+
+def test_preview_of_a_z_stack_shows_the_analysed_slice(project):  # review batch C, Important 4
+    from cellquant.core.io.image_loader import load_image
+
+    path = Path(project.conditions["ctrl"]["image_sets"]["A1"]["DAPI"])
+    z = np.stack([np.full((200, 300), 1000 * (i + 1), np.uint16) for i in range(7)])
+    z[3, :, :150] = 0  # only the middle slice has a dark left half
+    tifffile.imwrite(path, z, imagej=True, metadata={"axes": "ZYX"})
+    r = result(make_ctx(project), "get_image_preview", {"condition": "ctrl", "base_name": "A1"})
+    assert payload(r)["plane"] == {"kind": "z_slice", "index": 3, "of": 7}
+    shown = np.asarray(preview_image(r))
+    assert shown[:, :70].max() < shown[:, 80:].min()  # the preview shows slice 3
+    assert load_image(path)[:, :150].max() == 0  # and so does the analysis
+
+
+def test_preview_of_a_time_lapse_is_refused_as_data(project):
+    path = Path(project.conditions["ctrl"]["image_sets"]["A1"]["DAPI"])
+    tifffile.imwrite(path, np.zeros((12, 200, 300), np.uint16), imagej=True, metadata={"axes": "TYX"})
+    r = result(make_ctx(project), "get_image_preview", {"condition": "ctrl", "base_name": "A1"})
+    assert payload(r)["available"] is False and "time-lapse" in payload(r)["reason"] and r.images == []
 
 
 def test_preview_refuses_an_image_too_large_to_decode(project, monkeypatch):

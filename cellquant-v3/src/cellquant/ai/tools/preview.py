@@ -8,9 +8,12 @@
 * Never a full-resolution read: the image (and its mask) are read decimated to
   at most 1024 pixels on the long side (``imageread``), contrast is computed
   on that, and an image that cannot be read within the limit is refused as
-  data. Peak memory stays under 64 MB whatever the source size (tested on
-  8192² uncompressed and 6000² compressed planes). ``n_cells`` counts the
-  cells outlined in the preview.
+  data. Peak memory stays under 64 MB whatever the source size (tested with
+  the engine bundle's packages: no ``zarr``). ``n_cells`` counts the cells
+  outlined in the preview.
+* The plane shown is the one the analysis measures (``load_image``'s choice
+  for a z-stack or a multi-channel file; ``plane`` in the payload says which);
+  a time-lapse is refused as data, as the image analysis refuses it.
 * The image is named by condition, image set and channel, all checked against
   the open experiment; the file must lie inside the experiment folder. No
   path goes in or comes out.
@@ -36,9 +39,10 @@ from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of
 from cellquant.ai.tools.imageread import (
     ImageTooLarge,
+    NotOnePlane,
     OutsideDataset,
     open_inside,
-    read_decimated,
+    read_analysed_plane,
     read_mask_decimated,
     step_for,
 )
@@ -148,7 +152,7 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
     def work():
         # Opened once; the handle's real location is checked and every read uses it.
         with open_inside(path, Path(str(root))) as fh:
-            img, shape = read_decimated(fh, max_edge=MAX_EDGE)
+            img, shape, plane = read_analysed_plane(fh, max_edge=MAX_EDGE)
         masks = None
         if args.with_masks:
             mpath = Path(s.directory) / "masks" / args.condition / f"{args.base_name}_masks.npy"
@@ -159,10 +163,12 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
                     masks = None
         png, width, height, scale = render_preview(img, masks, shape)
         outlined = int(len(np.unique(masks)) - (1 if (masks == 0).any() else 0)) if masks is not None else None
-        return png, width, height, scale, outlined, shape
+        return png, width, height, scale, outlined, shape, plane
 
     try:
-        png, width, height, scale, n_cells, shape = await anyio.to_thread.run_sync(work)
+        png, width, height, scale, n_cells, shape, plane = await anyio.to_thread.run_sync(work)
+    except NotOnePlane as exc:  # fixed engine wording, no file name
+        return _refused(f"No preview: the file is {exc}.")
     except ImageTooLarge:
         return _refused("That image is too large to preview; work from names and numbers.")
     except OutsideDataset:
@@ -171,7 +177,7 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
         raise ToolError("that image could not be read") from None
     payload = {"available": True, "condition": args.condition, "base_name": args.base_name, "channel": channel,
                "width": width, "height": height, "scale": round(scale, 4),
-               "source_width": int(shape[1]), "source_height": int(shape[0]),
+               "source_width": int(shape[1]), "source_height": int(shape[0]), "plane": plane,
                "with_masks": n_cells is not None, "n_cells": n_cells, "bytes": len(png)}
     ctx.previews_sent += 1
     return ToolOutput(payload, images=[ImagePart("image/png", base64.b64encode(png).decode("ascii"))],
