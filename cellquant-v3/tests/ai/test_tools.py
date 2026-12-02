@@ -418,6 +418,89 @@ def test_preview_of_large_image_is_capped(client, tmp_path):
         get_session_manager().release_all_locks()
 
 
+PEAK_BOUND = 64 * 1024 * 1024  # the stated bound on memory a preview may allocate
+
+
+def _peak_of(fn) -> int:
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        fn()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("compression", [None, "zlib"])
+def test_preview_of_a_huge_image_stays_within_the_memory_bound(client, tmp_path, compression):
+    """Review batch B, Important 4: never the full plane, never float64 of it."""
+    from cellquant.api.dependencies import get_session_manager
+
+    side = 8192 if compression is None else 6000
+    folder = tmp_path / "huge data" / "exp"
+    (folder / "c").mkdir(parents=True)
+    for ch in ("DAPI", "GFP"):
+        if compression is None:  # written through a memory map: never in memory here either
+            m = tifffile.memmap(folder / "c" / f"X_{ch}.tif", shape=(side, side), dtype=np.uint16)
+            m[::97, :] = 3000
+            m.flush()
+            del m
+        else:
+            tifffile.imwrite(folder / "c" / f"X_{ch}.tif",
+                             np.tile(np.arange(side, dtype=np.uint16) % 4000, (side, 1)),
+                             compression=compression, rowsperstrip=64)
+    masks = folder.parent / "exp_output" / "masks" / "c"
+    masks.mkdir(parents=True)
+    mm = np.lib.format.open_memmap(masks / "X_masks.npy", mode="w+", dtype=np.int32, shape=(side, side))
+    mm[100:400, 100:400] = 1
+    mm.flush()
+    del mm
+    session = scan(client, folder)
+    try:
+        ctx = make_ctx(session)
+        holder = {}
+        peak = _peak_of(lambda: holder.update(r=result(ctx, "get_image_preview",
+                                                       {"condition": "c", "base_name": "X", "with_masks": True})))
+        out = payload(holder["r"])
+        assert out["available"] and out["source_width"] == side and max(out["width"], out["height"]) <= MAX_EDGE
+        assert out["n_cells"] == 1
+        assert peak < PEAK_BOUND, f"{peak / 1e6:.0f} MB"
+    finally:
+        get_session_manager().release_all_locks()
+
+
+def test_preview_refuses_an_image_too_large_to_decode(project, monkeypatch):
+    from cellquant.ai.tools import imageread
+
+    monkeypatch.setattr(imageread, "MAX_DECODE_BYTES", 1000)
+    path = Path(project.conditions["ctrl"]["image_sets"]["A1"]["DAPI"])
+    png = path.with_suffix(".png")
+    Image.fromarray(np.zeros((200, 300), np.uint8)).save(png)
+    project.conditions["ctrl"]["image_sets"]["A1"]["DAPI"] = str(png)
+    r = result(make_ctx(project), "get_image_preview", {"condition": "ctrl", "base_name": "A1"})
+    assert payload(r) == {"available": False, "reason": payload(r)["reason"]} and "too large" in payload(r)["reason"]
+
+
+def test_open_inside_checks_the_opened_handle(tmp_path):
+    """A junction inside the dataset that leads outside is caught on the opened file."""
+    import subprocess
+
+    from cellquant.ai.tools.imageread import OutsideDataset, open_inside
+
+    root, outside = tmp_path / "data set", tmp_path / "elsewhere"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.tif").write_bytes(b"II*\x00")
+    (root / "ok.tif").write_bytes(b"II*\x00")
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "link"), str(outside)], capture_output=True)
+    assert r.returncode == 0, r.stderr
+    with open_inside(root / "ok.tif", root) as fh:
+        assert fh.read(2) == b"II"
+    with pytest.raises(OutsideDataset):
+        open_inside(root / "link" / "secret.tif", root)
+
+
 def test_preview_with_masks(project):
     m = np.zeros((200, 300), np.int32)
     m[20:60, 30:90] = 1

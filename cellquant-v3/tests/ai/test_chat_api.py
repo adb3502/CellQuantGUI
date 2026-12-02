@@ -450,7 +450,7 @@ def test_apply_ok_and_logged(chat, project):
     r = _apply(chat, p["id"], project.id, 0.4)
     assert r.status_code == 200 and r.json()["changes"][0]["to_value"] == 0.6
     row = next(r for r in activity_rows() if r["action"] == "ai_proposal")
-    assert row["detail"] == {"kind": "settings", "param_ids": ["segmentation.flow_threshold"], "outcome": "applied"}
+    assert row["detail"] == {"kind": "settings", "param_ids": ["segmentation.flow_threshold"], "outcome": "checked"}
 
 
 def test_apply_detects_stale_values(chat, project):  # Review Focus 4

@@ -5,6 +5,12 @@
   (1024) pixels on its long side; if the PNG still exceeds ``MAX_BYTES``
   (1 000 000 bytes) it is shrunk further until it fits.
 * 8-bit, ImageJ-style auto-contrast; raw 16-bit data is never sent.
+* Never a full-resolution read: the image (and its mask) are read decimated to
+  at most 1024 pixels on the long side (``imageread``), contrast is computed
+  on that, and an image that cannot be read within the limit is refused as
+  data. Peak memory stays under 64 MB whatever the source size (tested on
+  8192² uncompressed and 6000² compressed planes). ``n_cells`` counts the
+  cells outlined in the preview.
 * The image is named by condition, image set and channel, all checked against
   the open experiment; the file must lie inside the experiment folder. No
   path goes in or comes out.
@@ -28,6 +34,14 @@ from cellquant.ai.config import LIMITS
 from cellquant.ai.providers.base import ImagePart
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of
+from cellquant.ai.tools.imageread import (
+    ImageTooLarge,
+    OutsideDataset,
+    open_inside,
+    read_decimated,
+    read_mask_decimated,
+    step_for,
+)
 
 MAX_EDGE = 1024
 MAX_BYTES = 1_000_000
@@ -64,13 +78,16 @@ def _outlines(labels: np.ndarray) -> np.ndarray:
     return edge & (labels > 0)
 
 
-def render_preview(img: np.ndarray, masks: np.ndarray | None) -> tuple[bytes, int, int, float]:
-    """PNG bytes, width, height and scale for one 2-D plane (and its masks)."""
+def render_preview(img: np.ndarray, masks: np.ndarray | None,
+                   source_shape: tuple[int, int] | None = None) -> tuple[bytes, int, int, float]:
+    """PNG bytes, width, height and scale (relative to the source) for one 2-D
+    plane and its masks. ``img`` and ``masks`` may already be decimated views of
+    a ``source_shape`` image; contrast is computed on what is given."""
     from PIL import Image
 
     from cellquant.tiles.thumbnail import imagej_auto_contrast
 
-    h, w = img.shape[:2]
+    h, w = source_shape or img.shape[:2]
     gray = Image.fromarray(imagej_auto_contrast(img))
     labels = Image.fromarray(masks.astype(np.int32)) if masks is not None else None  # mode "I"
     scale = preview_scale(h, w)
@@ -129,25 +146,27 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
     import anyio
 
     def work():
-        from cellquant.core.io.image_loader import load_image
-
-        img = np.asarray(load_image(path))
-        if img.ndim != 2:
-            raise ToolError("that image is not a single 2-D plane")
+        # Opened once; the handle's real location is checked and every read uses it.
+        with open_inside(path, Path(str(root))) as fh:
+            img, shape = read_decimated(fh, max_edge=MAX_EDGE)
         masks = None
         if args.with_masks:
             mpath = Path(s.directory) / "masks" / args.condition / f"{args.base_name}_masks.npy"
             if mpath.is_file():
-                m = np.load(mpath, allow_pickle=False)
-                masks = m if m.shape == img.shape else None
-        png, width, height, scale = render_preview(img, masks)
-        n_cells = int(len(np.unique(masks)) - (1 if (masks == 0).any() else 0)) if masks is not None else None
-        return png, width, height, scale, n_cells, img.shape
+                with open_inside(mpath, Path(s.directory)) as mf:
+                    masks = read_mask_decimated(mf, shape, step_for(*shape, max_edge=MAX_EDGE))
+                if masks is not None and masks.shape != img.shape:
+                    masks = None
+        png, width, height, scale = render_preview(img, masks, shape)
+        outlined = int(len(np.unique(masks)) - (1 if (masks == 0).any() else 0)) if masks is not None else None
+        return png, width, height, scale, outlined, shape
 
     try:
         png, width, height, scale, n_cells, shape = await anyio.to_thread.run_sync(work)
-    except ToolError:
-        raise
+    except ImageTooLarge:
+        return _refused("That image is too large to preview; work from names and numbers.")
+    except OutsideDataset:
+        raise ToolError("that image is not inside the experiment folder") from None
     except Exception:
         raise ToolError("that image could not be read") from None
     payload = {"available": True, "condition": args.condition, "base_name": args.base_name, "channel": channel,

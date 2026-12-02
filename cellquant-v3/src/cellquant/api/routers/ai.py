@@ -376,5 +376,6 @@ async def apply_proposal(proposal_id: str, body: ProposalApplyRequest, request: 
     if stale and not body.force:
         await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "stale"), request)
         return JSONResponse(status_code=409, content={"detail": MESSAGES["stale"], "stale": stale})
-    await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "applied"), request)
+    # The page applies the change and reports the real outcome to /outcome.
+    await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "checked"), request)
     return {"status": "ok", "changes": [c.model_dump(mode="json") for c in proposal.changes or []]}
