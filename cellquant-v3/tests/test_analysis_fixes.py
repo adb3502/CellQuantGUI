@@ -168,3 +168,69 @@ def test_batch_size_never_changed_the_masks(dataset, monkeypatch, tmp_path):
         masks.append(np.load(session.get_mask_path("ctrl", "img 01")))
     np.testing.assert_array_equal(masks[0], masks[1])
 
+
+# ── Defect 7: JC-1 in a quantification request runs, and the ratio is right ──
+
+
+def _jc1_experiment(root):
+    """One 30x30 two-channel image, flat background 100, three 8x8 cells (64 px).
+
+    cell 1: red 300, green 200 -> CTCF red 64*200 = 12800, green 64*100 = 6400, ratio 2.0
+    cell 2: red 150, green 250 -> CTCF red 64*50  =  3200, green 64*150 = 9600, ratio 1/3
+    cell 3: red 100, green 180 -> CTCF red 0 (at background): must be removed before the ratio
+    """
+    import numpy as np
+    import tifffile
+
+    masks = np.zeros((30, 30), dtype=np.int32)
+    red = np.full((30, 30), 100, dtype=np.uint16)
+    green = np.full((30, 30), 100, dtype=np.uint16)
+    for label, (r, c), (rv, gv) in [(1, (3, 3), (300, 200)), (2, (3, 18), (150, 250)), (3, (18, 10), (100, 180))]:
+        masks[r:r + 8, c:c + 8] = label
+        red[r:r + 8, c:c + 8] = rv
+        green[r:r + 8, c:c + 8] = gv
+    folder = root / "jc1 cond"
+    folder.mkdir(parents=True)
+    tifffile.imwrite(folder / "well A1_red.tif", red)
+    tifffile.imwrite(folder / "well A1_green.tif", green)
+    conditions = {"jc1 cond": {"name": "jc1 cond", "path": str(folder), "image_sets": {
+        "well A1": {"red": str(folder / "well A1_red.tif"), "green": str(folder / "well A1_green.tif")}}}}
+    return conditions, {"jc1 cond": {"well A1": masks}}
+
+
+def test_jc1_request_runs_end_to_end_and_gives_the_hand_computed_ratio(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from cellquant.api.routers import quantification as router
+    from cellquant.api.schemas.quantification import JC1Params, QuantificationRequest
+
+    conditions, masks = _jc1_experiment(tmp_path / "jc1 data")
+    session = syn.quant_session(conditions, tmp_path / "jc1 data_output", masks)
+    submitted = {}
+    queue = SimpleNamespace(submit=lambda **kw: submitted.update(kw) or "task-1")
+    monkeypatch.setattr(router, "get_session", lambda sid: session)
+    monkeypatch.setattr(router, "get_task_queue", lambda: queue)
+
+    req = QuantificationRequest(
+        session_id="s", marker_suffixes=["red", "green"], marker_names=["Red", "Green"],
+        manual_background_value=100.0, use_gpu=False,
+        jc1=JC1Params(enabled=True, red_marker="Red", green_marker="Green"),
+    )
+    asyncio.run(router.start_quantification(req))
+    submitted["fn"](syn.new_task("quantification"), syn.fake_queue(), session, submitted["quant_params"])
+
+    df = session.results_df.set_index("CellID")
+    assert sorted(df.index) == [1, 2]  # cell 3 (red CTCF 0) removed before the ratio
+    assert df.loc[1, "Red_CTCF"] == 12800 and df.loc[1, "Green_CTCF"] == 6400
+    assert df.loc[1, "JC1_Ratio"] == pytest.approx(2.0, rel=1e-12)
+    assert df.loc[2, "JC1_Ratio"] == pytest.approx(3200 / 9600, rel=1e-12)
+    assert df["jc1_valid"].all()
+
+
+def test_jc1_off_leaves_the_table_alone(tmp_path):
+    conditions, masks = _jc1_experiment(tmp_path / "jc1 data")
+    body = {**syn.LEGACY_QUANT_PAGE_REQUEST, "marker_suffixes": ["red", "green"],
+            "marker_names": ["Red", "Green"], "manual_background_value": 100.0, "jc1": None}
+    df = syn.run_quant(conditions, tmp_path / "out", body, masks)
+    assert sorted(df.CellID) == [1, 2, 3] and "JC1_Ratio" not in df.columns
