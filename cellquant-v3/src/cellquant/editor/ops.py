@@ -78,11 +78,14 @@ def _smooth(masks, cell_ids, sigma):
     from cellquant.core.segmentation.mask_utils import smooth_boundaries
 
     if cell_ids:
-        subset = np.where(np.isin(masks, cell_ids), masks, 0)
+        selected = np.isin(masks, cell_ids)
+        subset = np.where(selected, masks, 0)
         smoothed = smooth_boundaries(subset, sigma=sigma)
+        # The other cells are invisible to the smoothing above: a selected cell
+        # may only take background, never a pixel that belongs to another cell.
+        smoothed[~(selected | (masks == 0))] = 0
         new_masks = masks.copy()
-        for cid in cell_ids:
-            new_masks[masks == cid] = 0
+        new_masks[selected] = 0
         new_masks[smoothed > 0] = smoothed[smoothed > 0]
         return new_masks
     return smooth_boundaries(masks, sigma=sigma)

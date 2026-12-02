@@ -418,32 +418,64 @@ def smooth_boundaries(
     sigma: float = 1.0
 ) -> np.ndarray:
     """
-    Smooth cell boundaries using morphological operations.
+    Smooth cell boundaries: open (shave spurs and thin protrusions), then
+    close (fill pits and thin notches), each cell on its own. Opening first,
+    because closing first would fatten a spur until the opening could no
+    longer remove it.
 
     Args:
         masks: Label mask
-        sigma: Smoothing strength
+        sigma: Smoothing strength in whole pixels, ``max(1, int(sigma))``; it
+            sets the disk the opening and the closing use (diameter
+            ``2 * strength + 1``): protrusions and notches up to ``2 * strength``
+            pixels wide are shaved or filled, and sharp corners are rounded by
+            about that much.
 
     Returns:
-        Mask with smoothed boundaries
+        A new mask of the same shape and dtype. Every cell keeps its id. A cell
+        never takes a pixel that belonged to another cell, only background; the
+        closing of two cells that reach for the same background pixel gives it
+        to the lower id. A cell the opening would remove altogether (smaller
+        than the disk) is kept as it was. Cells on the image border are
+        smoothed as if their outline went on past it. Smoothing an isolated
+        cell twice changes nothing the second time; cells that touch can
+        differ by a pixel or two on a second pass.
+
+    Each cell is worked on in its own padded bounding box, so the cost follows
+    the cells' sizes, not cells times the image.
     """
-    from scipy.ndimage import gaussian_filter
+    from scipy.ndimage import binary_dilation as dilate, binary_erosion as erode, find_objects
 
     new_masks = np.zeros_like(masks)
-    iterations = max(1, int(sigma))
+    if masks.size == 0 or not masks.any():
+        return new_masks
+    radius = max(1, int(sigma))
+    # A disk of radius r + 0.5 pixels: (2r + 1) wide, so a protrusion or a notch
+    # up to 2r pixels wide is shaved or filled.
+    offsets = np.arange(-radius, radius + 1)
+    footprint = offsets[:, None] ** 2 + offsets[None, :] ** 2 <= (radius + 0.5) ** 2
+    pad = 2 * radius + 1
+    height, width = masks.shape
 
-    for cell_id in np.unique(masks):
-        if cell_id == 0:
+    for cell_id, box in enumerate(find_objects(masks.astype(np.int64, copy=False)), start=1):
+        if box is None:
             continue
-
-        cell_mask = masks == cell_id
-
-        # Close then open for smoothing
-        closed = binary_dilation(cell_mask, iterations=iterations)
-        closed = binary_erosion(closed, iterations=iterations)
-        smoothed = binary_erosion(closed, iterations=iterations)
-        smoothed = binary_dilation(smoothed, iterations=iterations)
-
-        new_masks[smoothed] = cell_id
+        y0, x0 = max(box[0].start - pad, 0), max(box[1].start - pad, 0)
+        y1, x1 = min(box[0].stop + pad, height), min(box[1].stop + pad, width)
+        window = masks[y0:y1, x0:x1]
+        own = window == cell_id
+        free = own | (window == 0)
+        # Where the window ends at the image border, the outline continues past it.
+        edge = ((pad if y0 == 0 else 0), (pad if y1 == height else 0),
+                (pad if x0 == 0 else 0), (pad if x1 == width else 0))
+        padded = np.pad(own, ((edge[0], edge[1]), (edge[2], edge[3])), mode="edge")
+        opened = dilate(erode(padded, footprint, border_value=1), footprint)
+        closed = erode(dilate(opened, footprint), footprint, border_value=1)
+        smoothed = closed[edge[0]:closed.shape[0] - edge[1], edge[2]:closed.shape[1] - edge[3]]
+        smoothed &= free
+        if not smoothed.any():
+            smoothed = own  # smaller than the disk: left as it was
+        target = new_masks[y0:y1, x0:x1]
+        target[smoothed & (target == 0)] = cell_id
 
     return new_masks

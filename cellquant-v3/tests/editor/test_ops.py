@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 
 from cellquant.api.dependencies import get_session_manager
-from cellquant.editor import ops
 from cellquant.editor.ops import apply_op
 
 # mask_utils uses skimage's deprecated binary_dilation/erosion; that code is moved, not changed.
@@ -24,6 +23,8 @@ CASES = {
     "fill_holes_all": ("fill_holes", [], dict()),
     "fill_holes_small": ("fill_holes", [], dict(max_hole_size=10)),
     "clean_small_all": ("clean_small", [], dict(min_size=50)),
+    "smooth_all": ("smooth", [], dict(sigma=2.0)),     # golden record of the repaired smooth
+    "smooth_sel": ("smooth", SEL, dict(sigma=2.0)),
 }
 
 
@@ -55,20 +56,14 @@ def test_legacy_endpoints_now_call_apply_op(tiny_project):
         assert np.array_equal(session.masks["c1"]["A1"], apply_op(src, op, ids, **kw)), endpoint
 
 
-def test_smooth_endpoint_routes_through_apply_op(tiny_project, monkeypatch):
-    # smooth_boundaries itself is not usable with the installed skimage (it passes
-    # ``iterations=`` to binary_dilation), so check only that the endpoint delegates.
+def test_smooth_endpoint_runs_and_matches_apply_op(tiny_project):
     client, sid, _ = tiny_project
-    seen = {}
-
-    def fake(masks, op, cell_ids, **kw):
-        seen.update(op=op, ids=cell_ids, kw=kw)
-        return masks
-
-    monkeypatch.setattr(ops, "apply_op", fake)
-    r = client.put(f"{API}/masks/{sid}/c1/A1/smooth", json={"cell_ids": [1], "sigma": 2.0})
+    session = get_session_manager().find_session(sid)
+    src = REF["input"]
+    session.masks.setdefault("c1", {})["A1"] = src.copy()
+    r = client.put(f"{API}/masks/{sid}/c1/A1/smooth", json={"cell_ids": [], "sigma": 2.0})
     assert r.status_code == 200, r.text
-    assert seen == {"op": "smooth", "ids": [1], "kw": {"sigma": 2.0}}
+    assert np.array_equal(session.masks["c1"]["A1"], apply_op(src, "smooth", [], sigma=2.0))
 
 
 def _holed_cells():

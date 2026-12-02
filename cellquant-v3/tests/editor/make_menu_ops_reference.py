@@ -38,9 +38,11 @@ def reference_input() -> np.ndarray:
     return m
 
 
-# smooth is not captured: mask_utils.smooth_boundaries passes ``iterations=`` to
-# skimage's binary_dilation, which the installed skimage rejects (TypeError), so
-# the legacy smooth endpoint cannot return a result in this environment.
+# smooth was never captured from the original endpoint: mask_utils.smooth_boundaries
+# passed ``iterations=`` to skimage's binary_dilation, which the installed skimage
+# rejects (TypeError), so the legacy smooth endpoint never returned a result. Its
+# two cases below are a golden record of the repaired function (open, then close,
+# per cell; see tests/editor/test_smooth.py for what it must do).
 # (case name, endpoint, body). Whole-image cases pass no selection.
 CASES = [
     ("dilate_all", "dilate", {"cell_ids": [], "iterations": 2}),
@@ -50,6 +52,8 @@ CASES = [
     ("fill_holes_all", "fill-holes", {}),
     ("fill_holes_small", "fill-holes", {"max_hole_size": 10}),
     ("clean_small_all", "clean-small", {"min_size": 50}),
+    ("smooth_all", "smooth", {"cell_ids": [], "sigma": 2.0}),
+    ("smooth_sel", "smooth", {"cell_ids": SELECTION, "sigma": 2.0}),
 ]
 
 
