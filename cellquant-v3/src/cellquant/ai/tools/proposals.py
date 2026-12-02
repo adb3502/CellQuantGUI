@@ -48,10 +48,29 @@ _PARAM_IDS = tuple(_KB.params)
 class NavigationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target: Literal[_TARGETS]  # type: ignore[valid-type]
+    # Only with target "editor": open the Mask Editor at this image set (both checked).
+    condition: Optional[str] = Field(default=None, max_length=300)
+    base_name: Optional[str] = Field(default=None, max_length=300)
     reason: str = Field(min_length=1, max_length=200)
 
 
-@register("propose_navigation", "Offer the person a 'Take me there' button for a screen or a control. "
+def _editor_route(ctx: ToolContext, condition: str | None, base_name: str | None) -> str:
+    from urllib.parse import quote, urlencode
+
+    if condition is None or base_name is None:
+        raise ToolError("give both condition and base_name to open the editor at an image set")
+    if ctx.session is None:
+        raise ToolError("no experiment is open")
+    cond = conditions_of(ctx.session).get(condition)
+    if cond is None:
+        raise ToolError("condition is not a condition of the open experiment")
+    if base_name not in (cond.get("image_sets") or {}):
+        raise ToolError("base_name is not an image set of that condition")
+    return "/editor?" + urlencode({"condition": condition, "base": base_name}, quote_via=quote)
+
+
+@register("propose_navigation", "Offer the person a 'Take me there' button for a screen or a control. With "
+          "target 'editor' and a condition and base_name, the button opens the Mask Editor at that image set. "
           "Nothing happens until they click it.", NavigationInput, "proposal")
 async def propose_navigation(ctx: ToolContext, args: NavigationInput) -> ToolOutput:
     kb = ctx.kb
@@ -63,10 +82,18 @@ async def propose_navigation(ctx: ToolContext, args: NavigationInput) -> ToolOut
     title = f"Go to {kb.screens[screen].title}"
     if control:
         title += f" › {kb.controls[control].label}"
+    route, condition, base_name = kb.screens[screen].route, None, None
+    if args.condition is not None or args.base_name is not None:
+        if args.target != "editor":
+            raise ToolError("condition and base_name are only for the editor target")
+        route = _editor_route(ctx, args.condition, args.base_name)
+        condition, base_name = args.condition, args.base_name
+        # Names from the dataset: shown cleaned in the title, matched raw for the route.
+        title += f" › {clean(condition)} / {clean(base_name)}"
     return ToolOutput({}, proposal=Proposal(
         id=uuid.uuid4().hex, kind="navigate", title=title, reason=args.reason,
         session_id=getattr(ctx.session, "id", None),
-        navigate=NavTarget(screen=screen, control=control, route=kb.screens[screen].route),
+        navigate=NavTarget(screen=screen, control=control, route=route, condition=condition, base_name=base_name),
     ))
 
 

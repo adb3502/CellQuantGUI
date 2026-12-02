@@ -50,7 +50,7 @@ def _grid(shape, pitch=PITCH):
 
 def cell_labels(shape, mode: str = "normal") -> np.ndarray:
     """Label image of round cells on a grid. ``over``: each cell split in four
-    (over-segmentation); ``under``: neighbouring pairs merged into one label."""
+    (over-segmentation); ``under``: runs of three neighbours merged into one label."""
     labels = np.zeros(shape, np.int32)
     yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
     n = 0
@@ -63,10 +63,10 @@ def cell_labels(shape, mode: str = "normal") -> np.ndarray:
                     quad = disk & ((yy >= y) == bool(qy)) & ((xx >= x) == bool(qx))
                     labels[quad] = n
         elif mode == "under":
-            if i % 2 == 0:
+            if i % 3 == 0:
                 n += 1
             labels[disk] = n
-            if i % 2 == 0 and x + PITCH < shape[1] - CELL // 2:
+            if i % 3 != 2 and x + PITCH < shape[1] - CELL // 2:
                 bridge = (np.abs(yy - y) <= 2) & (xx >= x) & (xx <= x + PITCH)
                 labels[bridge] = n
         else:

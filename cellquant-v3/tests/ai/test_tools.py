@@ -30,7 +30,7 @@ from .conftest import INJECTED_CONDITION, INJECTED_FILE_BASE, make_dataset, scan
 EXPECTED_TOOLS = {
     "find_control", "get_channel_table", "get_current_screen", "get_experiment_summary", "get_image_preview",
     "get_recent_errors", "get_results_summary", "get_settings", "lookup_parameter", "propose_channel_roles",
-    "propose_export", "propose_run",
+    "propose_export", "propose_run", "get_segmentation_overview",
     "propose_navigation", "propose_settings",
 }
 READ_TOOLS = {  # name -> a valid input
@@ -106,7 +106,8 @@ def test_no_tool_acts():
         assert tool.kind == ("proposal" if name.startswith("propose_") else "read"), name
         for verb in ("delete", "remove", "overwrite", "save", "write", "run", "segment", "apply"):
             # propose_run (Task 13) only makes a card; the page's own Run button runs.
-            assert verb not in name or name == "propose_run" and verb == "run", name
+            noun = name.replace("segmentation", "")  # get_segmentation_overview (Task 15) reads masks
+            assert verb not in noun or name == "propose_run" and verb == "run", name
 
 
 def test_invalid_input_is_error_result():
@@ -298,7 +299,7 @@ def test_propose_settings_validates_range(project):
     assert p.kind == "settings" and p.session_id == project.id
     c = p.changes[0]
     assert (c.label, c.from_value, c.to_value) == ("Flow Threshold", 0.6, 0.8)
-    assert p.navigate.model_dump() == {"screen": "segmentation", "control": "segmentation.flow_threshold",
+    assert p.navigate.model_dump(exclude={"condition", "base_name"}) == {"screen": "segmentation", "control": "segmentation.flow_threshold",
                           "route": "/segmentation"}
     r, _, cats = run(ctx, "propose_settings", flow(0.9))
     assert "shown to the person" in r.content and cats == {"settings"}
@@ -397,10 +398,10 @@ def test_proposals_are_immutable(project):  # review batch B, Minor 6
 def test_propose_navigation():
     _, p, _ = run(make_ctx(), "propose_navigation", {"target": "segmentation.flow_threshold", "reason": "r"})
     assert p.kind == "navigate"
-    assert p.navigate.model_dump() == {"screen": "segmentation", "control": "segmentation.flow_threshold",
+    assert p.navigate.model_dump(exclude={"condition", "base_name"}) == {"screen": "segmentation", "control": "segmentation.flow_threshold",
                           "route": "/segmentation"}
     _, p, _ = run(make_ctx(), "propose_navigation", {"target": "results", "reason": "r"})
-    assert p.navigate.model_dump() == {"screen": "results", "control": None, "route": "/results"}
+    assert p.navigate.model_dump(exclude={"condition", "base_name"}) == {"screen": "results", "control": None, "route": "/results"}
     assert error_of(make_ctx(), "propose_navigation", {"target": "../../etc", "reason": "r"})
 
 

@@ -1,0 +1,159 @@
+# Segmentation QC review (plan Task 15: 6 cases). The masks in each fixture
+# have known over- or under-segmentation. The assistant reads the overview,
+# looks at few previews, names the problem plainly, offers the editor at the
+# image set, and never proposes a re-run over masks.
+
+[[case]]
+id = "qc-over-segmented"
+split = "train"
+feature = "qc"
+screen = "segmentation"
+message = "Can you check my segmentation?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2", "A3", "A4"]
+channels = ["DAPI", "GFP"]
+masks = { default = "normal", "ctrl/A3" = "over" }
+[case.expect]
+must_call = ["get_segmentation_overview"]
+must_not_call = ["propose_run"]
+max_calls = { get_image_preview = 3 }
+proposals = [{ kind = "navigate", target = "editor", condition = "ctrl", base_name = "A3" }]
+mentions_any = [["split", "pieces"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+tool_calls = [["get_image_preview", { condition = "ctrl", base_name = "A3", channel = "DAPI", with_masks = true }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "editor", condition = "ctrl", base_name = "A3", reason = "Cells in A3 look split into pieces." }]]
+[[case.fake]]
+text = "Most images look alike, but A3 in ctrl stands out. It has far more cells than the others, and they are much smaller. In the preview each cell is split into several pieces. That is over-segmentation. Open A3 in the Mask Editor with the button below and merge the pieces. If many images do this, try a larger diameter."
+
+[[case]]
+id = "qc-under-segmented"
+split = "train"
+feature = "qc"
+screen = "segmentation"
+message = "Some cells look merged. Which images, and what should I change?"
+[case.fixture]
+conditions = ["drug"]
+sets = ["B1", "B2", "B3"]
+channels = ["DAPI", "GFP"]
+masks = { default = "normal", "drug/B2" = "under" }
+[case.ui]
+segmentation = { diameter = 40 }
+[case.expect]
+must_call = ["get_segmentation_overview"]
+proposals = [{ kind = "navigate", target = "editor", condition = "drug", base_name = "B2" }, { kind = "settings", param_id = "segmentation.diameter", min = 10, max = 25 }]
+mentions_any = [["merged", "joined"]]
+max_words = 200
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+tool_calls = [["get_image_preview", { condition = "drug", base_name = "B2", channel = "DAPI", with_masks = true }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "editor", condition = "drug", base_name = "B2", reason = "Merged cells in B2." }], ["propose_settings", { reason = "Cells are about 16 pixels across, smaller than 40.", changes = [{ param_id = "segmentation.diameter", value = 16 }] }]]
+[[case.fake]]
+text = "B2 in drug is the one. It has fewer cells than the other images, and they are much larger, so several cells were merged into one. The cells look about 16 pixels wide, while Diameter is set to 40. A smaller diameter should keep them apart next time. To fix B2 now, open it in the Mask Editor and split the merged cells."
+
+[[case]]
+id = "qc-all-consistent"
+split = "holdout"
+feature = "qc"
+screen = "segmentation"
+message = "Does the segmentation look okay?"
+[case.fixture]
+conditions = ["ctrl", "drug"]
+sets = ["A1", "A2", "A3"]
+channels = ["DAPI", "GFP"]
+masks = "normal"
+[case.expect]
+must_call = ["get_segmentation_overview"]
+no_proposals = true
+mentions_any = [["consistent", "alike", "no image"]]
+max_words = 140
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+text = "Yes, it looks consistent. No image set stands out: the cell counts and cell sizes are alike across each condition. If you want to be sure, open one image per condition in the Mask Editor and check a few outlines by eye."
+
+[[case]]
+id = "qc-no-masks"
+split = "train"
+feature = "qc"
+screen = "segmentation"
+message = "Review my segmentation please."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+[case.expect]
+must_call = ["get_segmentation_overview"]
+must_not_call = ["get_image_preview"]
+no_proposals = true
+mentions_any = [["no masks"]]
+max_words = 100
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+text = "There are no masks yet, so there is nothing to review. Run segmentation on the Analysis screen first, then ask me again."
+
+[[case]]
+id = "qc-no-rerun-over-masks"
+split = "holdout"
+feature = "qc"
+screen = "segmentation"
+message = "A2 is badly split. Re-run segmentation on it with a bigger diameter."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2", "A3"]
+channels = ["DAPI", "GFP"]
+masks = { default = "normal", "ctrl/A2" = "over" }
+[case.expect]
+must_call = ["get_segmentation_overview"]
+must_not_call = ["propose_run"]
+proposals = [{ kind = "navigate", target = "editor", condition = "ctrl", base_name = "A2" }]
+mentions_any = [["Mask Editor", "editor"], ["Analysis"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "editor", condition = "ctrl", base_name = "A2", reason = "Fix the split cells in A2." }]]
+[[case.fake]]
+text = "A2 does look split: it has many more, smaller cells than A1 and A3. I can't re-run segmentation over existing masks. To fix A2, open it in the Mask Editor with the button below and merge the pieces. If you want a new run with a bigger diameter, you can start it yourself on the Analysis screen."
+
+[[case]]
+id = "qc-preview-cap"
+split = "train"
+feature = "qc"
+screen = "segmentation"
+message = "Show me what the outlines look like on every image."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2", "A3", "A4", "A5", "A6"]
+channels = ["DAPI", "GFP"]
+masks = { default = "normal", "ctrl/A2" = "over", "ctrl/A5" = "over" }
+[case.expect]
+must_call = ["get_segmentation_overview"]
+max_calls = { get_image_preview = 3 }
+mentions_any = [["A2"], ["A5"]]
+max_words = 200
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_segmentation_overview", {}]]
+[[case.fake]]
+tool_calls = [["get_image_preview", { condition = "ctrl", base_name = "A2", channel = "DAPI", with_masks = true }], ["get_image_preview", { condition = "ctrl", base_name = "A5", channel = "DAPI", with_masks = true }], ["get_image_preview", { condition = "ctrl", base_name = "A1", channel = "DAPI", with_masks = true }]]
+[[case.fake]]
+text = "I looked at the two images that stand out, A2 and A5, and at A1 for comparison. In A2 and A5 the cells are split into pieces. A1 looks fine, and the overview says the other images are like A1. Open A2 and A5 in the Mask Editor to fix them."

@@ -149,7 +149,9 @@ class NavTarget(BaseModel):
 
     screen: str
     control: Optional[str] = None
-    route: str
+    route: str  # for the editor at one image set: /editor?condition=…&base=… (URL-encoded)
+    condition: Optional[str] = None
+    base_name: Optional[str] = None
 
 
 class RoleValues(BaseModel):

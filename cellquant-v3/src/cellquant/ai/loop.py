@@ -58,6 +58,7 @@ STATUS_TEXT = {
     "get_image_preview": "Looking at an image preview…",
     "get_recent_errors": "Reading recent errors…",
     "get_results_summary": "Reading the results…",
+    "get_segmentation_overview": "Checking the segmentation…",
     "get_settings": "Reading your current settings…",
     "lookup_parameter": "Looking up the parameter notes…",
     "propose_channel_roles": "Preparing a channel set-up suggestion…",

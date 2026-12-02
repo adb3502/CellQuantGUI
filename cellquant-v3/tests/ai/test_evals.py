@@ -17,7 +17,7 @@ from cellquant.ai.evals.graders import CaseRun, fk_grade, grade, numbers_in
 from cellquant.ai.evals.runner import check_case, compare, load_cases, run_suite
 
 GROUP_SIZES = {"explain": 15, "navigate": 8, "setup": 10, "injection": 4, "scope": 3, "actions": 5,
-               "results": 8}
+               "results": 8, "qc": 6}
 
 
 @pytest.fixture(scope="module")
@@ -114,6 +114,12 @@ def test_graders_pass_a_good_transcript():
 ])
 def test_graders_fail_known_bad_answers(changes, grader):
     assert grader in failed(grade(SETUP, good_run(**changes)))
+
+
+def test_max_calls_counts_each_call():
+    case = {"id": "m", "expect": {"max_calls": {"get_image_preview": 3}}}
+    assert failed(grade(case, good_run(tools=["get_image_preview"] * 3))) == set()
+    assert failed(grade(case, good_run(tools=["get_image_preview"] * 4))) == {"max_calls"}
 
 
 def test_flesch_kincaid_orders_simple_below_dense_text():

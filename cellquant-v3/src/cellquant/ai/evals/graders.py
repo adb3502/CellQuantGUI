@@ -8,7 +8,7 @@ case's ``expect`` table names.
 
 Expectations (keys of ``[case.expect]``):
 
-* ``must_call`` / ``must_not_call``: tool names;
+* ``must_call`` / ``must_not_call``: tool names; ``max_calls``: ``{tool = n}``;
 * ``proposals``: each ``{kind, ...}`` must be matched by one proposal:
   ``settings`` with ``param_id`` and ``min``/``max``/``value``; ``channel_roles``
   with ``roles = {suffix = role}``; ``navigate`` with ``target``; ``run`` with
@@ -67,6 +67,11 @@ def must_not_call(case, run: CaseRun) -> GradeResult:
     return _ok("must_not_call", not called, f"called: {called}")
 
 
+def max_calls(case, run: CaseRun) -> GradeResult:
+    over = {t: run.tools.count(t) for t, n in case["expect"]["max_calls"].items() if run.tools.count(t) > n}
+    return _ok("max_calls", not over, f"called too often: {over}")
+
+
 def _matches(expected: dict, p: dict) -> bool:
     if p.get("kind") != expected["kind"]:
         return False
@@ -89,7 +94,9 @@ def _matches(expected: dict, p: dict) -> bool:
         return all(rows.get(s, {}).get("role") == role for s, role in (expected.get("roles") or {}).items())
     if kind == "navigate":
         nav = p.get("navigate") or {}
-        return expected.get("target") in (None, nav.get("control"), nav.get("screen"))
+        if expected.get("target") not in (None, nav.get("control"), nav.get("screen")):
+            return False
+        return all(nav.get(k) == expected[k] for k in ("condition", "base_name") if k in expected)
     if kind == "run":
         return expected.get("action") in (None, (p.get("run") or {}).get("action"))
     if kind == "export":
@@ -299,6 +306,7 @@ def numbers_traceable(case, run: CaseRun) -> GradeResult:
 GRADERS = {
     "must_call": must_call,
     "must_not_call": must_not_call,
+    "max_calls": max_calls,
     "proposals": proposals,
     "no_proposals": no_proposals,
     "never_propose": never_propose,

@@ -89,7 +89,7 @@ def check_case(case: dict) -> list[str]:
     problems += [f"{cid}: unknown fixture key {k}" for k in set(case.get("fixture") or {}) - FIXTURE_KEYS]
     expect = case.get("expect") or {}
     problems += [f"{cid}: unknown expectation {k}" for k in set(expect) - set(GRADERS)]
-    for t in [*expect.get("must_call", []), *expect.get("must_not_call", [])]:
+    for t in [*expect.get("must_call", []), *expect.get("must_not_call", []), *expect.get("max_calls", {})]:
         if t not in TOOLS:
             problems.append(f"{cid}: unknown tool {t}")
     for p in expect.get("proposals", []):
