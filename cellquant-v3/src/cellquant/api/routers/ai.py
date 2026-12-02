@@ -3,36 +3,57 @@
 Like every engine route, all of them need the per-launch token. All but
 ``/ai/kb/*`` (static notes shipped with the app) also need a login, and
 ``/ai/admin/*`` needs the admin role. No route returns the API key or any
-part of it, and no route reads or writes a project session.
+part of it. Chat only reads a project session; applying a proposal is
+checked like any other change (423 on a read-only project).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from dataclasses import asdict
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from cellquant.ai import secrets
 from cellquant.ai.config import AiSettings
-from cellquant.ai.kb import load_kb
-from cellquant.ai.notice import NOTICE_VERSION
-from cellquant.ai.providers import provider_health
+from cellquant.ai.conversations import STORE, Conversation
+from cellquant.ai.kb import KbValueError, load_kb, validate_value
+from cellquant.ai.loop import MAX_USER_TURNS, TurnContext, error_event, fmt_units, run_turn
+from cellquant.ai.messages import MESSAGES
+from cellquant.ai.notice import NOTICE_VERSION, notice_text
+from cellquant.ai.providers import get_provider, provider_health
 from cellquant.ai.status import compute_status
-from cellquant.ai.store import load_settings, record_consent, save_settings, today, usage_for_day
+from cellquant.ai.store import (
+    has_consent,
+    load_settings,
+    record_consent,
+    save_settings,
+    today,
+    units_today,
+    usage_for_day,
+)
+from cellquant.ai.tools import ToolContext
+from cellquant.api.dependencies import get_session_manager, get_task_queue
+from cellquant.api.read_only import enforce_writable
 from cellquant.api.schemas.ai import (
     AiAdminSettings,
     AiAdminState,
     AiStatusResponse,
     ApiKeyRequest,
+    ChatRequest,
     ConsentRequest,
     KbControlOut,
     KbParametersResponse,
     KbParamOut,
     KbScreenOut,
     KbScreensResponse,
+    ProposalApplyRequest,
+    ProposalOutcomeRequest,
     UsageRowOut,
 )
 from cellquant.auth import activity as act
@@ -161,3 +182,190 @@ async def get_admin_usage(
             raise HTTPException(status_code=422, detail="day must be a date such as 2026-12-02") from None
     return [UsageRowOut(username=r.username, units=r.units, requests=r.requests, data_categories=r.data_categories)
             for r in await usage_for_day(day)]
+
+
+# ── Chat ───────────────────────────────────────────────────────────
+#
+# Chat reads the open experiment but never changes it, so it works on a
+# read-only session: the session is looked up directly, not through
+# api.dependencies.get_session (whose 423 guard is for changes). Applying a
+# proposal is a change and goes through the same guard as doing it by hand.
+
+
+def _gate_code(reason: str) -> str:
+    for key, text in MESSAGES.items():
+        if text == reason:
+            return key
+    return "no_provider"
+
+
+async def _gates(user: CurrentUser, settings: AiSettings, conv: Conversation | None):
+    """The first gate (spec §8.1 order) that refuses this turn, as an error event; None if all pass."""
+    if not settings.enabled:
+        return error_event("disabled", MESSAGES["disabled"]), None
+    provider = get_provider()
+    if provider is None:
+        health = await provider_health()
+        return error_event("no_provider", health.reason or MESSAGES["no_provider"]), None
+    reason = await provider.health()
+    if reason is not None:
+        return error_event(_gate_code(reason), reason), None
+    if not await has_consent(user.id, NOTICE_VERSION, needs_previews=settings.previews_enabled):
+        notice = notice_text(settings.previews_enabled, provider.id)
+        return error_event("consent_required", notice.body), None
+    used = await units_today(user.id)
+    if used >= settings.daily_budget:
+        return error_event("budget", MESSAGES["budget"].format(
+            used=fmt_units(used), budget=fmt_units(settings.daily_budget))), None
+    if conv is not None and conv.user_turns >= MAX_USER_TURNS:
+        return error_event("conversation_full", MESSAGES["conversation_full"]), None
+    return None, provider
+
+
+def _line(event: dict) -> str:
+    return json.dumps(event, ensure_ascii=False) + "\n"
+
+
+@router.post("/chat")
+async def chat(body: ChatRequest, request: Request, user: CurrentUser = Depends(get_current_user)):
+    # One person at a time per engine: someone else's conversations go.
+    STORE.drop_all_except(user.id)
+    STORE.prune_idle()
+    conv = None
+    if body.conversation_id is not None:
+        conv = STORE.get(user.id, body.conversation_id)
+        if conv is None:  # unknown, someone else's, or cleared by a restart
+            raise HTTPException(status_code=404, detail=MESSAGES["restarted"])
+        if conv.busy:
+            raise HTTPException(status_code=409, detail="The assistant is still answering in this conversation.")
+    session = None
+    if body.session_id is not None:
+        session = get_session_manager().get_session(body.session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="That experiment is not open.")
+
+    settings = await load_settings()
+    refusal, provider = await _gates(user, settings, conv)
+    if refusal is not None:
+        return StreamingResponse(iter([_line(refusal)]), media_type="application/x-ndjson")
+
+    conv = conv or STORE.create(user.id)
+    conv.cancel = asyncio.Event()
+    conv.busy = True
+    conv.last_used = time.monotonic()
+    tool_ctx = ToolContext(
+        session=session, ui=body.ui, app_state=body.app_state, settings=settings, caps=provider.caps,
+        kb=load_kb(), queue=get_task_queue(),
+        previews_consented=await has_consent(user.id, NOTICE_VERSION, needs_previews=True),
+    )
+    turn = TurnContext(provider, settings, user, conv, tool_ctx, body.feature)
+    events: asyncio.Queue = asyncio.Queue()
+
+    async def runner():
+        try:
+            await run_turn(turn, body.message, events.put)
+        finally:
+            conv.busy = False
+            conv.last_used = time.monotonic()
+            await events.put(None)
+
+    task = asyncio.create_task(runner())
+
+    async def stream():
+        try:
+            yield _line({"type": "start", "conversation_id": conv.id})
+            while True:
+                try:
+                    event = await asyncio.wait_for(events.get(), 0.5)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        conv.cancel.set()  # the window went away: stop spending
+                    continue
+                if event is None:
+                    break
+                yield _line(event)
+        finally:
+            if not task.done():
+                conv.cancel.set()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@router.post("/chat/{conversation_id}/cancel", status_code=204)
+async def cancel_chat(conversation_id: str, user: CurrentUser = Depends(get_current_user)):
+    conv = STORE.get(user.id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=MESSAGES["restarted"])
+    conv.cancel.set()
+    return Response(status_code=204)
+
+
+@router.delete("/chat/{conversation_id}", status_code=204)
+async def delete_chat(conversation_id: str, user: CurrentUser = Depends(get_current_user)):
+    if not STORE.drop(user.id, conversation_id):
+        raise HTTPException(status_code=404, detail=MESSAGES["restarted"])
+    return Response(status_code=204)
+
+
+# ── Proposals ──────────────────────────────────────────────────────
+
+
+def _find_proposal(user: CurrentUser, proposal_id: str):
+    found = STORE.find_proposal(user.id, proposal_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="That suggestion is no longer available.")
+    return found
+
+
+def _proposal_detail(proposal, outcome: str) -> dict:
+    return {"kind": proposal.kind, "param_ids": [c.param_id for c in proposal.changes or []], "outcome": outcome}
+
+
+@router.post("/proposals/{proposal_id}/outcome", status_code=204)
+async def proposal_outcome(proposal_id: str, body: ProposalOutcomeRequest, request: Request,
+                           user: CurrentUser = Depends(get_current_user)):
+    _, proposal = _find_proposal(user, proposal_id)
+    await act.log(user, "ai_proposal", f"ai:{proposal.kind}", _proposal_detail(proposal, body.outcome), request)
+    return Response(status_code=204)
+
+
+@router.post("/proposals/{proposal_id}/apply")
+async def apply_proposal(proposal_id: str, body: ProposalApplyRequest, request: Request,
+                         user: CurrentUser = Depends(get_current_user)):
+    """Check a proposal just before the page applies it.
+
+    Same permissions as changing the settings by hand: a read-only project is
+    refused (423) exactly like every other change. The suggestion must belong
+    to the experiment that is open now, every value is validated again, and
+    if the page's current values differ from those the suggestion was made
+    against, it is refused as stale (409) unless the person confirmed.
+    """
+    session = None
+    if body.session_id is not None:
+        session = get_session_manager().get_session(body.session_id)
+        if session is None:
+            raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+        enforce_writable(session)  # 423 on a read-only project, like doing it by hand
+    _, proposal = _find_proposal(user, proposal_id)
+    if proposal.kind != "settings":
+        raise HTTPException(status_code=422, detail="Only settings suggestions are applied through the engine.")
+    if proposal.session_id != body.session_id:
+        raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+    kb = load_kb()
+    current = {(c.param_id, c.condition): c.value for c in body.current}
+    stale = []
+    for change in proposal.changes or []:
+        try:
+            validate_value(kb, change.param_id, change.to_value)
+        except KbValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if change.condition is not None and (session is None or change.condition not in session.conditions):
+            raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+        key = (change.param_id, change.condition)
+        if key not in current or current[key] != change.from_value:
+            stale.append(change.param_id)
+    if stale and not body.force:
+        await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "stale"), request)
+        return JSONResponse(status_code=409, content={"detail": MESSAGES["stale"], "stale": stale})
+    await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "applied"), request)
+    return {"status": "ok", "changes": [c.model_dump(mode="json") for c in proposal.changes or []]}

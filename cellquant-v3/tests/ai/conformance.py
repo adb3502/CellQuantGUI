@@ -393,3 +393,62 @@ SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
         error_codes, usage_on_error, usage_on_cancel, usage_mapped, images_in_tool_result,
     )
 }
+
+
+# ── Loop scenarios: the provider under the engine's own tool loop ──
+# These need the AI database (run them with the ``ai_env`` fixture).
+
+
+async def run_loop(provider: Provider, message: str = "Help me") -> tuple[list[dict], object]:
+    from cellquant.ai.config import AiSettings
+    from cellquant.ai.conversations import Conversation
+    from cellquant.ai.kb import load_kb
+    from cellquant.ai.loop import TurnContext, run_turn
+    from cellquant.ai.tools import ToolContext
+    from cellquant.api.schemas.ai import AppState, UiSnapshot
+    from cellquant.auth.middleware import CurrentUser
+
+    settings = AiSettings()
+    tool_ctx = ToolContext(session=None, ui=UiSnapshot(segmentation={"flow_threshold": 0.4}),
+                           app_state=AppState(route="/segmentation", screen="segmentation"), settings=settings,
+                           caps=provider.caps, kb=load_kb(), queue=None)
+    conv = Conversation(id="conformance", user_id=1)
+    events: list[dict] = []
+
+    async def emit(e):
+        events.append(e)
+
+    out = await run_turn(TurnContext(provider, settings, CurrentUser(1, "conformance", "user"), conv, tool_ctx,
+                                     "chat"), message, emit)
+    return events, out
+
+
+async def invalid_input_continues(provider, backend):
+    backend.script([FakeStep(tool_calls=[("get_settings", {"scope": "nonsense"})]), FakeStep(text="Sorry.")])
+    events, out = await run_loop(provider)
+    got = backend.received()[-1]
+    assert got.error_result_blocks == 1 and got.tool_result_ids == got.assistant_tool_call_ids
+    assert events[-1] == {"type": "done", "stop": "end_turn"} and out.outcome == "ok"
+
+
+async def proposal_captured_not_executed(provider, backend):
+    args = {"changes": [{"param_id": "segmentation.flow_threshold", "value": 0.6}], "reason": "more cells"}
+    backend.script([FakeStep(tool_calls=[("propose_settings", args)]), FakeStep(text="Suggested.")])
+    events, out = await run_loop(provider)
+    [p] = [e["proposal"] for e in events if e["type"] == "proposal"]
+    assert p["changes"][0]["from_value"] == 0.4 and p["changes"][0]["to_value"] == 0.6
+    assert "shown to the person" in backend.received()[-1].transcript_text and out.proposals == 1
+
+
+async def step_cap(provider, backend):
+    from cellquant.ai.loop import MAX_STEPS
+
+    backend.script([FakeStep(tool_calls=[("get_current_screen", {})])] * (MAX_STEPS + 1))
+    events, out = await run_loop(provider)
+    assert len(backend.received()) == MAX_STEPS and out.outcome == "step_limit"
+    assert events[-1] == {"type": "done", "stop": "step_limit"}
+
+
+LOOP_SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
+    f.__name__: f for f in (invalid_input_continues, proposal_captured_not_executed, step_cap)
+}

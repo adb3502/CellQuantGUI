@@ -136,6 +136,38 @@ class Proposal(BaseModel):
     export: Optional[dict] = None
 
 
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: Optional[str] = Field(default=None, max_length=64)
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    feature: Literal["chat", "explain", "setup", "navigate", "results", "qc"] = "chat"
+    message: str = Field(min_length=1, max_length=4000)
+    app_state: AppState = Field(default_factory=AppState)
+    ui: UiSnapshot = Field(default_factory=UiSnapshot)
+
+
+class ProposalOutcomeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["applied", "dismissed", "stale", "failed"]
+
+
+class CurrentValue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    param_id: str = Field(max_length=120)
+    condition: Optional[str] = Field(default=None, max_length=300)
+    value: Any = None
+
+
+class ProposalApplyRequest(BaseModel):
+    """The page's current values just before it applies a proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    current: list[CurrentValue] = Field(default_factory=list, max_length=12)
+    force: bool = False  # the person confirmed "Apply anyway?"
+
+
 class KbParamOut(BaseModel):
     """What an Explain popover shows; the assistant gets the full notes."""
 

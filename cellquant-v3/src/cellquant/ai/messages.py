@@ -40,6 +40,9 @@ MESSAGES: dict[str, str] = {
     "cut_short": "(answer cut short)",
     "step_limit": "I stopped after several steps without finishing. Try a narrower question.",
     "conversation_full": "This conversation is long. Start a new conversation to continue.",
+    "stale": "These settings changed after the suggestion. Apply anyway?",
+    "other_experiment": "This suggestion was for a different experiment and can no longer be applied.",
+    "restarted": "CellQuant's engine restarted, so this conversation was cleared.",
 }
 
 # The message shown for each provider error code. "cancelled" has none: the

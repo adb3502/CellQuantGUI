@@ -19,6 +19,7 @@ from cellquant.ai.types import Usage
 
 from .conformance import (
     BACKEND_ERROR_CODES,
+    LOOP_SCENARIOS,
     NOT_APPLICABLE,
     PROVIDERS,
     SCENARIOS,
@@ -35,6 +36,15 @@ def test_conformance(provider_id, scenario, tmp_path):
         pytest.skip(f"{provider_id}: {scenario} not applicable (declared)")
     provider, backend = PROVIDERS[provider_id](tmp_path)
     asyncio.run(SCENARIOS[scenario](provider, backend))
+
+
+@pytest.mark.parametrize("scenario", LOOP_SCENARIOS)
+@pytest.mark.parametrize("provider_id", PROVIDERS)
+def test_loop_conformance(provider_id, scenario, tmp_path, ai_env):
+    if scenario in NOT_APPLICABLE[provider_id]:
+        pytest.skip(f"{provider_id}: {scenario} not applicable (declared)")
+    provider, backend = PROVIDERS[provider_id](tmp_path)
+    asyncio.run(LOOP_SCENARIOS[scenario](provider, backend))
 
 
 def test_not_applicable_lists_are_pinned():
