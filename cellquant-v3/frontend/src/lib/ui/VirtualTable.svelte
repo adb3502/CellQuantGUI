@@ -244,8 +244,11 @@
 			emit(allRows(count), -1, true, SYSTEM);
 			return;
 		}
-		const had = internal.size > 0;
-		const followable = !!source.keyOf && selKeys.size === internal.size;
+		const had = internal.size > 0 || pendingKeys.size > 0;
+		// Rows still being looked for from an earlier change cannot be followed through another one:
+		// the whole selection is cleared, never shrunk to the rows that were found (batch B I-4).
+		const stillLooking = pendingKeys.size > 0 || pendingActive !== null;
+		const followable = !!source.keyOf && !stillLooking && selKeys.size === internal.size;
 		pendingKeys = followable ? new Set(selKeys.values()) : new Set();
 		pendingActive = followable ? activeKey : null;
 		emit(new Set(), -1, false, SYSTEM);
@@ -261,7 +264,8 @@
 		const sel = new Set(internal);
 		let act = active;
 		let found = false;
-		let complete = true;
+		// Before the first page of a new source lands its count is 0: nothing is known yet.
+		let complete = $versionStore !== '';
 		for (let i = 0; i < count && (pendingKeys.size > 0 || pendingActive !== null); i++) {
 			const row = source.get(i);
 			if (!row) {
@@ -340,10 +344,12 @@
 		scrollTop = scrollRowIntoView(grid, i, rowHeight, viewport, headerHeight);
 	}
 
-	// A spreadsheet runs pasted text that starts with these as a formula (or, for a lone quote,
-	// swallows the tabs and rows after it). Names come from dataset folders, so such text is
-	// prefixed with an apostrophe; numbers, and strings that are numbers ("-3.25"), never are.
-	const FORMULA_START = /^[=+\-@\t\r"]/;
+	// Text a spreadsheet would evaluate as a formula gets a leading apostrophe: it starts with = or
+	// @, or with + or - followed by a digit, a dot, "(" or another operator. Condition names such
+	// as "+FCCP" or "-Dox" are copied as they are (review M-14). A leading double quote is also
+	// escaped (it can swallow the tabs and rows after it). Numbers, and strings that are numbers
+	// ("-3.25"), never are. Tabs and line breaks inside a value become spaces.
+	const FORMULA_START = /^(?:[=@"]|[+-](?:[\d.(]|[+\-*/^=@&<>%]))/;
 
 	function cellText(c: Column, row: Row): string {
 		const v = row[c.id];

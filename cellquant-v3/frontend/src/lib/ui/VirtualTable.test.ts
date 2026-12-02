@@ -12,6 +12,7 @@ import { readable, writable } from 'svelte/store';
 import { cleanup, click, html, key, render } from './test-utils';
 import { arraySource, pagedSource, type PageResult, type Row, type RowSource } from './sources';
 import { reactive } from './test-state.svelte';
+import { _resetPersistedForTests, flushPersisted } from '$lib/shell/persist';
 import VirtualTable, { type Column } from './VirtualTable.svelte';
 
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
@@ -37,6 +38,7 @@ beforeEach(() => {
 	clipboard = null;
 	toastMock.mockReset();
 	localStorage.clear();
+	_resetPersistedForTests();
 	Object.defineProperty(navigator, 'clipboard', {
 		configurable: true,
 		value: { writeText: vi.fn(async (t: string) => void (clipboard = t)) }
@@ -339,7 +341,84 @@ describe('VirtualTable selection after a change, re-review N-1 and N-2', () => {
 	});
 });
 
+describe('VirtualTable: a second change while rows are still being looked for (batch B I-4)', () => {
+	const keyOf = (r: Row) => r.CellID as number;
+	const SORTED = ROWS.slice(0, 3000);
+
+	function keyedTable(first: Row[]) {
+		const props = reactive({
+			id: 'results',
+			label: 'Results',
+			columns: COLUMNS,
+			source: { ...pagedRows(first, { perPage: 100, maxPages: 2 }).source, keyOf } as RowSource,
+			onselect: vi.fn()
+		});
+		const m = render(VirtualTable, props);
+		const grid = m.target.querySelector('[role=grid]') as HTMLElement;
+		const rows = () => [...grid.querySelectorAll('[role=row][data-row]')] as HTMLElement[];
+		const swap = (next: Row[]) => (props.source = { ...pagedRows(next, { perPage: 100, maxPages: 2 }).source, keyOf });
+		return { props, grid, rows, swap };
+	}
+
+	it('one selected row: pending after the first change, a second change clears it with the toast', async () => {
+		const t = keyedTable(SORTED);
+		await tickAll();
+		click(t.rows()[2]); // CellID 3
+		t.swap([...SORTED].reverse()); // CellID 3 is now row 2997: not loaded, pending
+		await tickAll();
+		expect(toastMock).not.toHaveBeenCalled();
+		t.swap([...SORTED].reverse().slice(1)); // another change before it loaded
+		await tickAll();
+		expect(t.props.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+		expect(toastMock).toHaveBeenLastCalledWith('Selection cleared because the table changed', 'info');
+	});
+
+	it('two selected rows, one found and one pending: the second change clears both, Ctrl+C copies nothing', async () => {
+		const t = keyedTable(SORTED);
+		await tickAll();
+		click(t.rows()[0]); // CellID 1
+		click(t.rows()[1], { ctrlKey: true }); // CellID 2
+		// CellID 2 first (loaded, found); CellID 1 last (not loaded, pending)
+		const second = [SORTED[1], ...SORTED.slice(2).reverse(), SORTED[0]];
+		t.swap(second);
+		await tickAll();
+		expect(t.props.onselect).toHaveBeenLastCalledWith(new Set([0]), expect.any(Number));
+		t.swap([...second]); // e.g. a re-sort again
+		await tickAll();
+		expect(t.props.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+		expect(toastMock).toHaveBeenLastCalledWith('Selection cleared because the table changed', 'info');
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		expect(clipboard).toBeNull();
+	});
+});
+
 describe('VirtualTable copy is safe to paste into a spreadsheet', () => {
+	it.each([
+		['=SUM(A1)', "'=SUM(A1)"],
+		['@SUM(A1)', "'@SUM(A1)"],
+		['+(1+2)', "'+(1+2)"],
+		['-1x', "'-1x"],
+		['+.5x', "'+.5x"],
+		['--x', "'--x"],
+		['+=1', "'+=1"],
+		['-*x', "'-*x"],
+		['"quoted', "'\"quoted"],
+		['+FCCP', '+FCCP'],
+		['-Dox', '-Dox'],
+		['-x', '-x'],
+		['+', '+'],
+		['-', '-'],
+		['H2O2_100uM', 'H2O2_100uM'],
+		['\tTabbed', ' Tabbed']
+	])('copies the condition name %j as %j', async (name, copied) => {
+		const t = table({ source: arraySource([{ CellID: 1, Condition: name, TMRM_CTCF: 1, is_dim: false }]), columns: COLUMNS.map((c) => ({ ...c, format: undefined })) });
+		key(t.grid, 'a', { ctrlKey: true });
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		expect(clipboard!.split('\n')[1].split('\t')[1]).toBe(copied);
+	});
+
 	it('text that a spreadsheet would run as a formula gets a leading apostrophe; numbers never do', async () => {
 		const rows: Row[] = [
 			{ CellID: 1, Condition: '=HYPERLINK("http://x","y")', TMRM_CTCF: -12.5, is_dim: false },
@@ -357,10 +436,10 @@ describe('VirtualTable copy is safe to paste into a spreadsheet', () => {
 		const cells = clipboard!.split('\n').slice(1).map((l) => l.split('\t'));
 		expect(cells.map((c) => c[1])).toEqual([
 			"'=HYPERLINK(\"http://x\",\"y\")",
-			"'+cmd",
+			'+cmd', // + or - before a letter is a name, not a formula (M-14)
 			"'@SUM(A1)",
-			"'-x",
-			"' Tabbed",
+			'-x',
+			' Tabbed',
 			"'\"quoted",
 			'Control'
 		]);
@@ -573,7 +652,7 @@ describe('VirtualTable columns', () => {
 		key(handle, 'ArrowRight');
 		key(handle, 'ArrowRight', { shiftKey: true });
 		expect(handle.getAttribute('aria-valuenow')).toBe('180');
-		expect(JSON.parse(localStorage.getItem('cq.v1.table.results.columns')!)).toEqual({ Condition: 180 });
+		expect((flushPersisted(), JSON.parse(localStorage.getItem('cq.v1.table.results.columns')!))).toEqual({ Condition: 180 });
 		expect((t.grid.style.getPropertyValue('--cq-vt-cols'))).toBe('60px 180px 100px 70px');
 		key(handle, 'ArrowLeft', { shiftKey: true });
 		key(handle, 'ArrowLeft', { shiftKey: true });
@@ -609,6 +688,6 @@ describe('VirtualTable columns', () => {
 		expect(localStorage.getItem('cq.v1.table.results.columns')).toBeNull();
 		handle.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 130, pointerId: 1 }));
 		flushSync();
-		expect(JSON.parse(localStorage.getItem('cq.v1.table.results.columns')!)).toEqual({ CellID: 90 });
+		expect((flushPersisted(), JSON.parse(localStorage.getItem('cq.v1.table.results.columns')!))).toEqual({ CellID: 90 });
 	});
 });
