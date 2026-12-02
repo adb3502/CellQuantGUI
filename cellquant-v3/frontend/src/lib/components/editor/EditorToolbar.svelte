@@ -20,7 +20,7 @@
 	} from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
 	import type { MenuOp } from '$lib/editor/protocol';
-	import { editBlockedReason, editor } from '$lib/editor/state';
+	import { conflictReason, editBlockedReason, editor, saveStates } from '$lib/editor/state';
 	import type { Tool } from '$lib/editor/tools';
 	import MaskMenu from './MaskMenu.svelte';
 	import SaveIndicator from './SaveIndicator.svelte';
@@ -37,11 +37,13 @@
 	let display = $derived($editor.display);
 	let open = $derived($editor.info !== null);
 	let blocked = $derived(editBlockedReason($editor));
+	/** A save conflict waits for the person: nothing edits until it is settled. */
+	let conflict = $derived(conflictReason($editor.handle, $saveStates));
 	/**
 	 * Why edit buttons are off: no image, a view-only mask, the cell index not
-	 * ready, or a Mask-menu operation running on the image.
+	 * ready, a Mask-menu operation running on the image, or a save conflict.
 	 */
-	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null || $editor.opRunning !== null);
+	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null || $editor.opRunning !== null || conflict !== null);
 	let selected = $derived($editor.selection.size);
 	let brushing = $derived($editor.tool === 'brush' || $editor.tool === 'erase');
 
@@ -76,7 +78,7 @@
 			data-tool={t.tool}
 			disabled={editOff}
 			onclick={() => pick($editor.tool === t.tool ? 'select' : t.tool)}
-			title={t.title}
+			title={conflict ?? t.title}
 		>
 			<t.icon size={16} />
 			<span class="tool-label">{t.label}</span>

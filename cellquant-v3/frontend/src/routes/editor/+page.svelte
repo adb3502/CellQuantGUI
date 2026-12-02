@@ -11,7 +11,11 @@
 		fillHoles, cleanSmall
 	} from '$api/client';
 	import { isDesktop } from '$api/base';
+	import { onMount } from 'svelte';
 	import { closeAll } from '$lib/editor/core';
+	import { editor } from '$lib/editor/state';
+	import { watchJournalEvents } from '$lib/editor/recovery';
+	import JournalNotice from '$components/editor/JournalNotice.svelte';
 	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
 	import ThumbnailGrid from '$components/viewer/ThumbnailGrid.svelte';
 	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
@@ -29,14 +33,18 @@
 	const desktop = isDesktop();
 	let canvasRef = $state<EditorCanvas | null>(null);
 
-	// Another session (or none): save what the previous one's images hold,
-	// then close every one of them. Edits that cannot be saved stay in their journals.
+	// Another session (or none): save what the previous one's images hold, then
+	// give up that session's stores (not one the canvas reopens meanwhile under
+	// the new session). Edits that cannot be saved stay in their journals.
 	let lastSession: string | null | undefined;
 	$effect(() => {
 		const current = $sessionId;
-		if (desktop && lastSession !== undefined && current !== lastSession) void closeAll().catch(() => {});
+		if (desktop && lastSession && current !== lastSession) void closeAll(lastSession).catch(() => {});
 		lastSession = current;
 	});
+
+	// Journal warnings (edits not protected against a crash) for the notice.
+	onMount(() => (desktop ? watchJournalEvents() : undefined));
 
 	// Another condition has its own image sets: the old choice does not carry over.
 	$effect(() => {
@@ -230,6 +238,7 @@
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
 					onDiscarded={() => canvasRef?.reloadLabels()}
 				/>
+				<JournalNotice handle={$editor.handle} onUndone={() => canvasRef?.reloadLabels()} />
 				<div class="editor-stage">
 					{#if selectedImage && $sessionId && $selectedCondition}
 						<EditorCanvas

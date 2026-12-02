@@ -93,6 +93,8 @@ export interface CellsEvent {
 export interface JournalEvent {
 	handle: number;
 	message: string;
+	/** Only because the unsaved edits no longer fit the journal: the next save protects them again. */
+	until_saved?: boolean;
 }
 
 /** Where a store's saving stands (Rust `save::SaveState`). */

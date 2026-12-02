@@ -1136,7 +1136,11 @@ def test_editor_recovers_unsaved_edits_after_the_app_is_killed(app, project):
     toast = f"Recovered 1 unsaved edit(s) on {condition}/{base}"
     page.wait_for(f"document.body.innerText.includes({json.dumps(toast)})", "the recovery toast", timeout=60)
     page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
-    assert not page.eval("!!document.querySelector('[data-testid=\"journal-notice\"]')"), "nothing else to tell"
+    # The editor page's notice says it too, offers to take it back, and has nothing else to tell.
+    notice = "document.querySelector('[data-testid=\"journal-notice\"]')"
+    page.wait_for(f"{notice} && {notice}.innerText.includes('Recovered 1 unsaved edit(s)')"
+                  f" && {notice}.innerText.includes('Undo recovered edits')", "the recovery notice", timeout=30)
+    assert "only" not in page.eval(f"{notice}.querySelector('.text').innerText"), "no other login's edits"
     assert _rust_pick(page, x, y) == 0, "the deleted cell is still deleted"
     page.wait_for("(async () => (await window.__cqEditor.pick(%f, %f)) === 0)()" % _screen_point(page, x, y),
                   "the webview to show the recovered edit", timeout=30)
@@ -1145,6 +1149,15 @@ def test_editor_recovers_unsaved_edits_after_the_app_is_killed(app, project):
     after = np.load(mask_file)
     assert after.dtype == before.dtype and np.array_equal(after, np.where(before == cell, 0, before))
     assert _journal_records(journal) == 0, "the journal is emptied by the save"
+    # "Undo recovered edits" takes it back in one step, and that saves too.
+    page.eval(f"[...{notice}.querySelectorAll('button')].find(b => b.innerText.includes('Undo recovered edits')).click()")
+    page.wait_for(f"!{notice} || !{notice}.innerText.includes('Undo recovered edits')", "the action to end", timeout=30)
+    assert _rust_pick(page, x, y) == cell, "the recovered delete is undone"
+    page.wait_for(f"{SAVE_STATE} === 'saved'", "the undo to be saved", timeout=30)
+    deadline = time.monotonic() + 30
+    while not np.array_equal(np.load(mask_file), before) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert np.array_equal(np.load(mask_file), before), "the file is as before the kill"
     assert page.console_errors() == []
 
 

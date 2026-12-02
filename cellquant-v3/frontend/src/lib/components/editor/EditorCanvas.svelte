@@ -15,7 +15,6 @@
 		getCells,
 		idsInRect,
 		onCellsReady,
-		onJournalEvent,
 		openImage,
 		redo,
 		runOp,
@@ -42,11 +41,13 @@
 		applyEditResult,
 		clearSelection,
 		closeEditor,
+		conflictReason,
 		editor,
 		idToIndex,
 		pickAt,
 		pickCoarse,
 		refreshIndexState,
+		saveStates,
 		select,
 		selectMany,
 		setCells,
@@ -86,8 +87,6 @@
 	let renderer: EditorRenderer | null = null;
 	let noWebgl = $state(false);
 	let message = $state<string | null>(null);
-	/** What the person must know about this image's edit journal; stays until another image opens. */
-	let journalNotice = $state<string | null>(null);
 	let opening = $state(false);
 	let band = $state<{ left: number; top: number; width: number; height: number } | null>(null);
 	/** The active tool's preview in CSS pixels of the canvas, redrawn with every frame. */
@@ -229,7 +228,6 @@
 		loadFailed = false;
 		viewOnlyToastShown = false;
 		message = null;
-		journalNotice = null;
 		opening = true;
 		closeEditor();
 		renderer?.setImage(null);
@@ -257,7 +255,7 @@
 		handle = opened.handle;
 		setOpened(opened);
 		if (!opened.preview) {
-			journalNotice = opened.journal_notice;
+			// The editor page's JournalNotice says the rest (and offers to undo them).
 			if (opened.recovered_edits > 0) {
 				showToast(`Recovered ${opened.recovered_edits} unsaved edit(s) on ${req.condition}/${req.base_name}`, 'info');
 			}
@@ -300,7 +298,7 @@
 	function runEdit(action: EditorAction, fromKey: boolean) {
 		const s = get(editor);
 		if (!info || handle === null) return;
-		if (refuseViewOnly(fromKey) || refuseWhileOperating(fromKey)) return;
+		if (refuseViewOnly(fromKey) || refuseWhileOperating(fromKey) || refuseInConflict()) return;
 		const ids = [...s.selection];
 		if (action === 'delete' && ids.length === 0) return;
 		const t0 = performance.now();
@@ -343,9 +341,24 @@
 		return true;
 	}
 
+	/** A save conflict waits for the person: refuse an edit, saying why (once per conflict). */
+	let conflictToastShown = false;
+	function refuseInConflict(): boolean {
+		const why = conflictReason(handle, get(saveStates));
+		if (why === null) {
+			conflictToastShown = false;
+			return false;
+		}
+		if (!conflictToastShown) {
+			conflictToastShown = true;
+			showToast(why, 'info');
+		}
+		return true;
+	}
+
 	/** A drawing tool's op: run it in turn, and mark the latency from its earliest input (`t0`). */
 	function runToolOp(op: EditOp, t0: number): Promise<void> {
-		if (!info || handle === null || refuseViewOnly(true) || refuseWhileOperating(true)) return Promise.resolve();
+		if (!info || handle === null || refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
 		const h = handle;
 		return queueEdit(() => edit(h, op).then((r) => ({ r })), op.op, t0, op.op === 'brush');
 	}
@@ -421,7 +434,7 @@
 	 */
 	export function runMaskOp(req: MenuOp) {
 		if (!info || handle === null) return;
-		if (refuseViewOnly(true) || refuseWhileOperating(true)) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 		const h = handle;
 		editor.update((s) => ({ ...s, opRunning: req.op }));
 		const run = () =>
@@ -584,7 +597,7 @@
 		}
 		if (e.button !== 0) return;
 		if (tool && activeTool !== 'select') {
-			if (refuseViewOnly(true)) return;
+			if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 			e.preventDefault();
 			canvas.setPointerCapture?.(e.pointerId);
 			gesture = { kind: 'tool', id: e.pointerId };
@@ -620,6 +633,15 @@
 			g.y = sy;
 			return;
 		}
+		if (g?.kind === 'tool') {
+			// Another pointer (a second finger, a hovering mouse) is not this gesture.
+			if (g.id !== e.pointerId) return;
+			// The press was lost (Alt+Tab mid-drag, a system dialog): never paint on hover.
+			if ((e.buttons & 1) === 0) {
+				endToolGesture();
+				return;
+			}
+		}
 		if (g?.kind === 'tool' || (!g && activeTool !== 'select')) {
 			for (const c of e.getCoalescedEvents?.() ?? [e]) tool?.move(toolPointer(c));
 			if (!g) hoverAt(...screenToImage(view, sx, sy));
@@ -642,12 +664,30 @@
 		hoverAt(...screenToImage(view, sx, sy));
 	}
 
-	/** The pointer was taken away: the gesture ends without acting (a cancelled press is not a click). */
+	/**
+	 * The pointer was taken away (`pointercancel`, or `lostpointercapture`
+	 * without a `pointerup`): the gesture ends without acting (a cancelled
+	 * press is not a click). A brush stroke is closed as it is.
+	 */
 	function onPointerCancel(e: PointerEvent) {
 		if (gesture?.id !== e.pointerId) return;
 		if (gesture.kind === 'tool') tool?.cancel();
 		gesture = null;
 		band = null;
+	}
+
+	/** End a tool gesture whose press was lost (no button, window blurred or hidden). */
+	function endToolGesture() {
+		if (gesture?.kind !== 'tool') return;
+		const id = gesture.id;
+		gesture = null;
+		tool?.cancel();
+		if (canvas?.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+	}
+
+	function onWindowBlur() {
+		spaceDown = false;
+		endToolGesture();
 	}
 
 	async function onPointerUp(e: PointerEvent) {
@@ -762,6 +802,7 @@
 				: createToolController(next, {
 						run: runToolOp,
 						endStroke: (id) => (handle === null ? Promise.resolve() : endStroke(handle, id)),
+						failed: (err) => showToast(toEditorError(err).message, 'error'),
 						selection: () => [...get(editor).selection],
 						radius: () => get(editor).brushRadius,
 						setRadius: (r) => editor.update((s) => ({ ...s, brushRadius: r })),
@@ -814,7 +855,6 @@
 	// ── lifecycle ──────────────────────────────────────────
 
 	let unlistenCells: (() => void) | null = null;
-	let unlistenJournal: (() => void) | null = null;
 	let uninstallHooks = () => {};
 	let resizer: ResizeObserver | null = null;
 	let stopDprWatch = () => {};
@@ -883,15 +923,7 @@
 			})
 			.catch(() => {});
 
-		onJournalEvent((ev) => {
-			if (ev.handle !== handle || info?.preview) return;
-			journalNotice = journalNotice ? `${journalNotice} ${ev.message}` : ev.message;
-		})
-			.then((fn) => {
-				if (stopped) fn();
-				else unlistenJournal = fn;
-			})
-			.catch(() => {});
+
 
 		const unsubscribe = editor.subscribe((s) => {
 			useTool(s.tool);
@@ -929,7 +961,6 @@
 		if (handle !== null) closeImage(handle).catch(() => {});
 		handle = null;
 		unlistenCells?.();
-		unlistenJournal?.();
 		uninstallHooks();
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);
@@ -942,7 +973,8 @@
 	});
 </script>
 
-<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={() => (spaceDown = false)} />
+<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={onWindowBlur} />
+<svelte:document onvisibilitychange={() => document.hidden && endToolGesture()} />
 
 <div class="editor-canvas" bind:this={host}>
 	<canvas
@@ -953,6 +985,7 @@
 		onpointermove={onPointerMove}
 		onpointerup={onPointerUp}
 		onpointercancel={onPointerCancel}
+		onlostpointercapture={onPointerCancel}
 		onpointerleave={onPointerLeave}
 		onmousedown={(e) => e.button === 1 && e.preventDefault()}
 		oncontextmenu={(e) => e.preventDefault()}
@@ -983,9 +1016,7 @@
 			style="left: {band.left}px; top: {band.top}px; width: {band.width}px; height: {band.height}px"
 		></div>
 	{/if}
-	{#if journalNotice}
-		<div class="journal-notice font-ui" role="status" data-testid="journal-notice">{journalNotice}</div>
-	{/if}
+
 	{#if noWebgl}
 		<div class="canvas-notice font-ui">{NO_WEBGL2}</div>
 	{:else if message}
@@ -1079,22 +1110,5 @@
 
 	.canvas-error {
 		color: var(--error);
-	}
-
-	.journal-notice {
-		position: absolute;
-		left: 12px;
-		right: 12px;
-		bottom: 12px;
-		padding: 8px 12px;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--warning, #d29922);
-		background: var(--bg-elevated);
-		color: var(--text);
-		font-size: 12px;
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-		box-shadow: var(--shadow-dropdown);
-		pointer-events: none;
 	}
 </style>
