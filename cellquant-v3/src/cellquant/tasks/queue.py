@@ -359,6 +359,17 @@ class TaskQueue:
         failed.sort(key=lambda t: t.completed_at or t.started_at or 0.0, reverse=True)
         return failed[:max(0, limit)]
 
+    def latest_result(self, session_id: str, task_type: str) -> Optional[dict]:
+        """The result of this session's newest complete task of ``task_type`` (read-only,
+        for the assistant); failed, cancelled and running tasks are ignored."""
+        with self._in_flight_guard:
+            done = [t for t in self._tasks.values() if t.session_id == session_id and t.task_type == task_type
+                    and t.status == "complete" and isinstance(t.result, dict)]
+        if not done:
+            return None
+        newest = max(done, key=lambda t: t.completed_at or t.started_at or 0.0)
+        return dict(newest.result)
+
     def cancel_task(self, task_id: str) -> bool:
         """Cancel a queued task, or ask a running one to stop.
 

@@ -14,8 +14,9 @@ means no experiment is open):
 * ``masks``: ``"normal"`` for every image set, or a table
   ``{default = "normal", "<condition>/<set>" = "over" | "under" | "none"}``;
 * ``results``: a results table (``markers``, ``conditions`` with ``n``,
-  ``mean``, ``sd``, ``outliers`` fraction, ``background`` method; ``jc1``
-  ratios per condition);
+  ``mean`` (or ``means`` per marker), ``sd`` (0 gives exact values a case can
+  quote), ``outliers`` fraction, ``background`` method, ``sets``; ``jc1``
+  ratios per condition with ``jc1_sd`` as a fraction of the ratio, default 0);
 * ``read_only``: open the experiment read-only;
 * ``log_lines``: lines in today's engine log (``write_log_lines``).
 
@@ -230,7 +231,7 @@ def results_table(spec: dict, rng: np.random.Generator):
         bg = c.get("background", "masked_annular_ring")
         df["background_method"] = bg
         if cond in jc1:
-            df["JC1_Ratio"] = rng.normal(jc1[cond], 0.1 * jc1[cond], n).round(3)
+            df["JC1_Ratio"] = rng.normal(jc1[cond], float(spec.get("jc1_sd", 0.0)) * jc1[cond], n).round(3)
         frames.append(df)
     return pd.concat(frames, ignore_index=True) if frames else None
 

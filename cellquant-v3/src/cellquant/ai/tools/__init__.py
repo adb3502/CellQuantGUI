@@ -138,4 +138,4 @@ async def execute(ctx: ToolContext, call: ToolCall) -> tuple[ToolResult, Proposa
 
 
 # Tool modules register themselves on import.
-from cellquant.ai.tools import context, preview, proposals  # noqa: E402,F401
+from cellquant.ai.tools import context, preview, proposals, results  # noqa: E402,F401

@@ -20,7 +20,6 @@ from cellquant.ai.tools.naming import name_tokens
 MAX_CONDITIONS = 50
 MAX_EXAMPLE_FILES = 12
 MAX_SUFFIXES = 40
-MAX_MARKERS = 20
 MAX_LOG_LINES = 20
 LOG_TAIL_BYTES = 2_000_000
 
@@ -474,76 +473,3 @@ async def get_recent_errors(ctx: ToolContext, args: ErrorsInput) -> ToolOutput:
             tasks.append({"task_type": t.task_type, "message": (t.message or "")[:1500],
                           "traceback": tb[-1500:]})
     return ToolOutput({"tasks": tasks, "log_lines": _log_lines()}, categories={"names", "log_text"})
-
-
-# ── get_results_summary ────────────────────────────────────────────
-
-
-class ResultsInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    condition: Optional[str] = Field(default=None, max_length=300)
-
-
-def read_results(session):
-    """The results table, from memory or from disk, without changing the session."""
-    df = getattr(session, "results_df", None)
-    if df is not None:
-        return df
-    path = Path(session.directory) / "results" / "ctcf_results.parquet"
-    if not path.exists():
-        return None
-    import pandas as pd
-
-    return pd.read_parquet(path)
-
-
-def _stats(series) -> dict:
-    s = series.dropna()
-    if len(s) == 0:
-        return {"n": 0}
-    return {"n": int(len(s)), "mean": _num(s.mean()), "median": _num(s.median()),
-            "sd": _num(s.std()) if len(s) > 1 else None}
-
-
-@register("get_results_summary", "Summary of the quantification results: cell totals, per-condition statistics "
-          "of each marker's CTCF, outlier counts, background methods used and the JC-1 ratio if present.",
-          ResultsInput, "read")
-async def get_results_summary(ctx: ToolContext, args: ResultsInput) -> ToolOutput:
-    s = ctx.session
-    if s is None:
-        return ToolOutput({"has_experiment": False})
-    if args.condition is not None and args.condition not in conditions_of(s):
-        raise ToolError("condition is not a condition of the open experiment")
-    df = read_results(s)
-    if df is None or len(df) == 0 or "Condition" not in df.columns:
-        return ToolOutput({"has_results": False})
-    if args.condition is not None:
-        df = df[df["Condition"] == args.condition]
-    markers = sorted(c for c in df.columns if str(c).endswith("_CTCF"))[:MAX_MARKERS]
-    flags = sorted(c for c in df.columns if str(c).startswith("is_outlier_"))
-    per_condition = []
-    for cond, grp in sorted(df.groupby("Condition"), key=lambda kv: str(kv[0]))[:MAX_CONDITIONS]:
-        row = {"condition": str(cond), "cells": int(len(grp)),
-               "ctcf": {m[:-5]: _stats(grp[m]) for m in markers}}
-        if "Area" in grp.columns:
-            row["area"] = _stats(grp["Area"])
-        if flags:
-            row["outliers"] = {f[len("is_outlier_"):]: int(grp[f].fillna(False).astype(bool).sum()) for f in flags}
-        if "JC1_Ratio" in grp.columns:
-            row["jc1_ratio"] = _stats(grp["JC1_Ratio"])
-        per_condition.append(row)
-    out = {
-        "has_results": True,
-        "total_cells": int(len(df)),
-        "n_conditions": int(df["Condition"].nunique()),
-        "markers": [m[:-5] for m in markers],
-        "per_condition": per_condition,
-        "truncated": int(df["Condition"].nunique()) > MAX_CONDITIONS,
-    }
-    if "background_method" in df.columns:
-        if "ImageSet" in df.columns:
-            per_image = df.drop_duplicates(["Condition", "ImageSet"])["background_method"]
-        else:
-            per_image = df["background_method"]
-        out["background_methods_per_image"] = {str(k): int(v) for k, v in per_image.value_counts().items()}
-    return ToolOutput(out, categories={"results_numbers", "names"})
