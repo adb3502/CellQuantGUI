@@ -321,9 +321,23 @@ def test_first_run_offers_admin_setup(app):
 
 def test_no_external_requests(app):
     # After the login page has loaded: fonts, styles and scripts all come from the app itself (spec §4).
-    app.page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
-    app.page.pump(1.0)
-    assert app.page.responses(r"^https?://(?!tauri\.localhost|127\.0\.0\.1)") == []
+    # Read in the page, not from CDP events: Resource Timing lists every request since navigation,
+    # including ones made before the debugger attached and ones that failed (an offline console
+    # never gets a response from fonts.googleapis.com, so a response-based check would pass).
+    page = app.page
+    page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
+    page.wait_for("document.fonts.status === 'loaded'", "the fonts to settle")
+    assert page.eval("document.fonts.check(\"12px 'Geist Variable'\")"), "the bundled Geist font did not load"
+    entries = json.loads(page.eval(
+        "JSON.stringify([...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')]"
+        ".map(e => e.name))"))
+    assert entries, "no navigation or resource entries: the check would pass on nothing"
+    assert any("geist" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
+    app_origin = page.eval("location.origin")
+    foreign = [url for url in entries
+               if not (url.startswith(app_origin + "/") or re.match(r"^https?://127\.0\.0\.1(:\d+)?/", url)
+                       or url.startswith(("data:", "blob:")))]
+    assert foreign == [], foreign
 
 
 def _create_admin(page):
