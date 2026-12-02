@@ -65,6 +65,10 @@ class CellFlagsResponse(BaseModel):
     stale: bool
     # cell id -> ["outlier:<x>", ...] or ["qc_rejected"]; JSON keys are strings.
     flags: Dict[int, List[str]]
-    # The project has results at all: an image without rows in a quantified
+    # The project has CTCF results at all: an image without rows in a quantified
     # project may have had every cell rejected by QC (nothing records which).
     project_quantified: bool
+    # "ctcf", "other" (results without CTCF columns: Nellie's alone) or None.
+    results_source: Optional[str] = None
+    # The saved mask is newer than the results (or they cannot be dated): stale.
+    results_older_than_mask: bool = False

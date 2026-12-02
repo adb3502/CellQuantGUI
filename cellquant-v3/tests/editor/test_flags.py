@@ -1,5 +1,7 @@
 """editor.flags and ``GET /editor/{sid}/flags``: outlier and qc_rejected flags
 for the editor's cell list."""
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -75,7 +77,8 @@ def test_flags_unquantified_image(tiny_project):
     client, sid, _ = tiny_project
     r = get_flags(client, sid)
     assert {k: r[k] for k in ("quantified", "stale", "flags")} == {"quantified": False, "stale": False, "flags": {}}
-    assert r["project_quantified"] is False
+    assert r["project_quantified"] is False and r["results_source"] is None
+    assert r["results_older_than_mask"] is False
 
 
 def test_an_image_with_no_rows_in_a_quantified_project_says_so(tiny_project_quantified):
@@ -116,6 +119,70 @@ def test_unreadable_state_is_a_clear_error_not_a_500(tiny_project_quantified, mo
     r = client.get(f"{API}/editor/{sid}/flags", params={"condition": COND, "base_name": BASE})
     assert r.status_code == 503
     assert "cannot tell whether" in r.json()["detail"]
+
+
+def _newer_than(path, reference, seconds=2):
+    """Give ``path`` an mtime ``seconds`` after ``reference``'s (filesystem clocks are coarse)."""
+    ref = reference.stat()
+    os.utime(path, ns=(ref.st_atime_ns, ref.st_mtime_ns + seconds * 1_000_000_000))
+
+
+def _mask(out, cond=COND, base=BASE):
+    return out / "masks" / cond / f"{base}_masks.npy"
+
+
+def test_a_mask_newer_than_the_results_is_stale(tiny_project_quantified):
+    """Re-segmented outside the editor (no state.json mark): a cell without a row may be new, so no
+    cell is called QC-rejected, and the answer says the results are older than the mask."""
+    client, sid, out = tiny_project_quantified
+    resegmented = make_mask()
+    resegmented[110:130, 20:60] = 4
+    np.save(_mask(out), resegmented)
+    _newer_than(_mask(out), session_of(sid).get_results_path())
+    r = get_flags(client, sid)
+    assert r["stale"] is True and r["results_older_than_mask"] is True and r["quantified"] is True
+    assert all("qc_rejected" not in f for f in r["flags"].values()), r["flags"]
+    assert 4 not in r["flags"] and REJECTED_ID not in r["flags"]
+    # Another image, untouched, is not affected.
+    other = get_flags(client, sid, "c2", BASE)
+    assert other["stale"] is False and other["results_older_than_mask"] is False
+
+
+def test_results_without_a_timestamp_count_as_older(tiny_project_quantified):
+    """Results held only in memory (no results file to date them) cannot vouch for the mask."""
+    client, sid, out = tiny_project_quantified
+    session_of(sid).get_results_path().unlink()
+    r = get_flags(client, sid)
+    assert r["quantified"] is True and r["stale"] is True and r["results_older_than_mask"] is True
+    assert REJECTED_ID not in r["flags"]
+
+
+def test_a_pending_mark_makes_the_route_stale(tiny_project_quantified):
+    client, sid, _ = tiny_project_quantified
+    state.begin_save(session_of(sid), "cell", COND, BASE, "bob")
+    r = get_flags(client, sid)
+    assert r["stale"] is True and REJECTED_ID not in r["flags"]
+
+
+def test_nellie_only_results_are_not_ctcf_results(tiny_project):
+    """A project whose only results are Nellie's (mitochondria) has no CTCF rows, outliers or QC."""
+    client, sid, _ = tiny_project
+    session_of(sid).results_df = pd.DataFrame({
+        "Condition": [COND], "ImageSet": [BASE], "CellID": [1], "nellie_branch_length": [3.5]})
+    r = get_flags(client, sid)
+    assert r["quantified"] is False and r["project_quantified"] is False and r["flags"] == {}
+    assert r["results_source"] == "other"
+
+
+def test_ctcf_results_are_named_as_such(tiny_project_quantified):
+    client, sid, _ = tiny_project_quantified
+    assert get_flags(client, sid)["results_source"] == "ctcf"
+
+
+def test_unknown_session_is_404(tiny_project):
+    client, _, _ = tiny_project
+    r = client.get(f"{API}/editor/no-such-session/flags", params={"condition": COND, "base_name": BASE})
+    assert r.status_code == 404
 
 
 def test_unknown_image_is_404(tiny_project):
@@ -188,16 +255,21 @@ def test_no_results_table_at_all():
     assert compute_flags(None, "c", "i", [1], stale=False)["quantified"] is False
 
 
-def test_mask_ids_are_cached_by_fingerprint(tmp_path):
+def test_mask_ids_are_cached_by_fingerprint(tmp_path, monkeypatch):
     p = tmp_path / "m.npy"
     np.save(p, make_mask())
+    loads = []
+    real_load = np.load
+    monkeypatch.setattr(flags_mod.np, "load", lambda *a, **k: loads.append(a[0]) or real_load(*a, **k))
     assert flags_mod.mask_ids(p) == [1, 2, 3]
+    assert flags_mod.mask_ids(p) == [1, 2, 3]
+    assert len(loads) == 1, "the second read is a cache hit"
     m = make_mask()
     m[0:5, 0:5] = 7
     np.save(p, m)
     # A changed file (size or mtime) is read again.
-    import os
     st = p.stat()
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert flags_mod.mask_ids(p) == [1, 2, 3, 7]
+    assert len(loads) == 2
     assert flags_mod.mask_ids(tmp_path / "missing.npy") == []
