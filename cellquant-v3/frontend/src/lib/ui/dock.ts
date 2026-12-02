@@ -61,7 +61,8 @@ export function clampSizes(
 /** A stored layout with anything malformed dropped: never throws, never trusts the shape. */
 export function sanitizeLayout(raw: unknown): Layout {
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
-	const out: Layout = {};
+	// No prototype: a stored "__proto__" key is an ordinary entry, never the object's prototype.
+	const out: Layout = Object.create(null);
 	for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
 		if (typeof v !== 'object' || v === null || Array.isArray(v)) continue;
 		const item: ItemLayout = {};

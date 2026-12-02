@@ -7,10 +7,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { cleanup, click, html, key, render } from './test-utils';
-import { arraySource, type Row } from './sources';
+import { arraySource, type Row, type RowSource } from './sources';
 import type { Column } from './VirtualTable.svelte';
 import DockFixture from './__fixtures__/DockFixture.svelte';
 import Panel from './Panel.svelte';
+import { _resetPersistedForTests, clearPersisted, flushPersisted } from '$lib/shell/persist';
+import { authUser } from '$stores/auth';
+import { reactive } from './test-state.svelte';
 
 const ROWS: Row[] = Array.from({ length: 50_000 }, (_, i) => ({ CellID: i + 1, Area: 100 + i }));
 const COLUMNS: Column[] = [
@@ -33,6 +36,8 @@ function setWindow(width: number, height: number) {
 
 beforeEach(() => {
 	localStorage.clear();
+	_resetPersistedForTests();
+	authUser.set(null);
 	frames = [];
 	vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
 	vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -45,14 +50,21 @@ afterEach(() => {
 	setWindow(1024, 768);
 });
 
-function dock(workspace = 'edit') {
-	const { target } = render(DockFixture, { workspace, source: arraySource(ROWS), columns: COLUMNS });
+function dock(workspace = 'edit', extra: Record<string, unknown> = {}) {
+	const props = reactive<{ workspace: string; source: RowSource; columns: Column[]; forceCollapsed?: string[]; onexpandrequest?: (id: string) => void }>({
+		workspace,
+		source: arraySource(ROWS),
+		columns: COLUMNS,
+		...extra
+	});
+	const { target } = render(DockFixture, props);
 	const root = target.querySelector('[data-testid=dock]') as HTMLElement;
 	const sizeOf = (id: string) => root.style.getPropertyValue(`--cq-size-${id}`);
 	const splitter = (name: string) => target.querySelector(`[role=separator][aria-label="Resize ${name}"]`) as HTMLElement;
 	const column = (id: string) => target.querySelector(`.cq-dock-column[data-dock-item=${id}]`) as HTMLElement;
-	const saved = (k = `cq.v1.layout.${workspace}`) => JSON.parse(localStorage.getItem(k) ?? 'null');
-	return { target, root, sizeOf, splitter, column, saved };
+	// Writes are debounced 200 ms; flush them before reading storage.
+	const saved = (k = `cq.v1.layout.${workspace}`) => (flushPersisted(), JSON.parse(localStorage.getItem(k) ?? 'null'));
+	return { target, root, sizeOf, splitter, column, saved, props };
 }
 
 const pointer = (el: Element, type: string, x: number, y = 0) =>
@@ -226,7 +238,24 @@ describe('Panel', () => {
 		expect((again.target.querySelector('[data-dock-item=navigator] .cq-panel-body') as HTMLElement).hidden).toBe(true);
 	});
 
-	it('a panel outside a dock remembers its own collapsed state; a double-click on a header button does not toggle', () => {
+	it('a panel directly in a column remembers its collapsed state under its workspace, cleared by a reset', () => {
+		// Review I-3: not a key shared by every workspace.
+		const d = dock();
+		const cells = d.target.querySelector('[data-dock-item=cells]') as HTMLElement;
+		click(cells.querySelector('button.chevron')!);
+		expect((cells.querySelector('.cq-panel-body') as HTMLElement).hidden).toBe(true);
+		expect(d.saved('cq.v1.layout.edit.panel.cells')).toBe(true);
+		expect(localStorage.getItem('cq.v1.layout.panel.cells')).toBeNull();
+		clearPersisted('layout.edit');
+		flushSync();
+		expect((cells.querySelector('.cq-panel-body') as HTMLElement).hidden).toBe(false);
+		expect(d.saved('cq.v1.layout.edit.panel.cells')).toBeNull();
+		cleanup();
+		const other = dock('results');
+		expect((other.target.querySelector('[data-dock-item=cells] .cq-panel-body') as HTMLElement).hidden).toBe(false);
+	});
+
+	it('a panel with no workspace collapses but stores nothing; a double-click on a header button does not toggle', () => {
 		const props = { id: 'about', title: 'About', collapsible: true, children: html('<p>Enhanced CTCF pipeline</p>'), actions: html('<button class="act">Help</button>') };
 		const { target } = render(Panel, props);
 		(target.querySelector('.act') as HTMLElement).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -234,7 +263,90 @@ describe('Panel', () => {
 		expect((target.querySelector('.cq-panel-body') as HTMLElement).hidden).toBe(false);
 		click(target.querySelector('button.chevron')!);
 		expect((target.querySelector('.cq-panel-body') as HTMLElement).hidden).toBe(true);
-		expect(localStorage.getItem('cq.v1.layout.panel.about')).toBe('true');
+		flushPersisted();
+		expect(localStorage.length).toBe(0);
+	});
+});
+
+describe('Dock layout follows the store (review I-2)', () => {
+	const user = (username: string) => ({ id: 1, username, email: '', role: 'user', is_active: true });
+
+	it('a login switch shows the new person\'s layout and never writes the old one under their key', () => {
+		localStorage.setItem('cq.v1.u:bob.layout.edit', JSON.stringify({ right: { size: 380 } }));
+		authUser.set(user('alice'));
+		const d = dock();
+		key(d.splitter('Navigator column'), 'ArrowRight');
+		flushSync();
+		expect(d.sizeOf('left')).toBe('230px');
+		authUser.set(user('bob'));
+		flushSync();
+		expect(d.sizeOf('left')).toBe('220px');
+		expect(d.sizeOf('right')).toBe('380px');
+		expect(d.saved('cq.v1.u:alice.layout.edit')).toEqual({ left: { size: 230 } });
+		expect(d.saved('cq.v1.u:bob.layout.edit')).toEqual({ right: { size: 380 } });
+		key(d.splitter('Inspector column'), 'ArrowLeft');
+		expect(d.saved('cq.v1.u:bob.layout.edit')).toEqual({ right: { size: 390 } });
+		authUser.set(null);
+	});
+
+	it('Reset layout on a mounted dock puts the defaults back at once', () => {
+		const d = dock();
+		key(d.splitter('Navigator column'), 'End');
+		key(d.splitter('Navigator'), 'ArrowDown');
+		key(d.splitter('Inspector column'), 'Enter');
+		flushSync();
+		clearPersisted('layout.edit');
+		flushSync();
+		expect(d.sizeOf('left')).toBe('220px');
+		expect(d.sizeOf('right')).toBe('300px');
+		const stack = d.target.querySelector('[data-dock="layout.edit.left"]') as HTMLElement;
+		expect(stack.style.getPropertyValue('--cq-size-navigator')).toBe('168px');
+		expect(d.saved()).toBeNull();
+	});
+});
+
+describe('Focus when a column collapses or expands (review I-5)', () => {
+	it('collapsing moves focus to the expand button; expanding moves it to the column\'s splitter', async () => {
+		const d = dock();
+		const splitter = d.splitter('Inspector column');
+		splitter.focus();
+		key(splitter, 'Enter');
+		await new Promise((r) => setTimeout(r, 0));
+		flushSync();
+		const expand = d.target.querySelector('button[aria-label="Expand Inspector column"]') as HTMLButtonElement;
+		expect(document.activeElement).toBe(expand);
+		expand.click();
+		await new Promise((r) => setTimeout(r, 0));
+		flushSync();
+		expect(document.activeElement).toBe(d.splitter('Inspector column'));
+		expect(document.activeElement).not.toBe(document.body);
+	});
+});
+
+describe('The shell can collapse side columns without touching the person\'s layout', () => {
+	it('forceCollapsed collapses a column, keeps its saved size and state, and asks before expanding', () => {
+		const onexpandrequest = vi.fn();
+		const d = dock('edit', { forceCollapsed: ['right'], onexpandrequest });
+		expect(d.sizeOf('right')).toBe('24px');
+		expect(d.sizeOf('left')).toBe('220px');
+		const expand = d.target.querySelector('button[aria-label="Expand Inspector column"]') as HTMLButtonElement;
+		expand.click();
+		flushSync();
+		expect(onexpandrequest).toHaveBeenCalledWith('right');
+		expect(d.sizeOf('right')).toBe('24px'); // still collapsed: the shell decides
+		key(d.splitter('Inspector column'), 'Enter');
+		expect(onexpandrequest).toHaveBeenCalledTimes(2);
+		expect(d.saved()).toBeNull(); // nothing written
+
+		// The window grows again: the shell lifts it, and the person's own size comes back.
+		localStorage.setItem('cq.v1.layout.edit', JSON.stringify({ right: { size: 360 } }));
+		cleanup();
+		const again = dock('edit', { forceCollapsed: ['right'], onexpandrequest });
+		expect(again.sizeOf('right')).toBe('24px');
+		again.props.forceCollapsed = [];
+		flushSync();
+		expect(again.sizeOf('right')).toBe('360px');
+		expect(again.saved()).toEqual({ right: { size: 360 } });
 	});
 });
 

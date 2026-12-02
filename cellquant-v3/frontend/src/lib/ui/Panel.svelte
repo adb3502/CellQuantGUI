@@ -2,7 +2,7 @@
 	import { onDestroy, type Snippet } from 'svelte';
 	import { ChevronDown, ChevronRight } from 'lucide-svelte';
 	import Splitter from './Splitter.svelte';
-	import { endGroup, groupOf, sizeVar } from './dock-group.svelte';
+	import { dockPath, endGroup, groupOf, sizeVar } from './dock-group.svelte';
 	import { persisted } from './seams';
 
 	let {
@@ -42,20 +42,28 @@
 	const bodyId = `${uid}-body`;
 
 	const group = groupOf();
+	const path = dockPath();
 	endGroup();
 	// svelte-ignore state_referenced_locally
 	if (group) onDestroy(group.register({ id, label: title, size: fill ? 'fill' : size, min: fill ? 0 : min, max, collapsible }));
 
-	// A panel outside a stack remembers its own collapsed state.
+	// A panel outside a stack but inside a workspace's dock remembers its collapsed state under
+	// that workspace (layout.{workspace}.panel.{id}, cleared with the workspace's layout). With no
+	// workspace around it, it collapses for the session only (review I-3).
 	// svelte-ignore state_referenced_locally
-	const own = group ? null : persisted<boolean>(`layout.panel.${id}`, false, { validate: (v): v is boolean => typeof v === 'boolean' });
+	const own =
+		!group && path
+			? persisted<boolean>(`layout.${path}.panel.${id}`, false, { validate: (v): v is boolean => typeof v === 'boolean' })
+			: null;
+	let sessionCollapsed = $state(false);
 
-	const collapsed = $derived(collapsible && (group ? group.isCollapsed(id) : own ? $own === true : false));
+	const collapsed = $derived(collapsible && (group ? group.isCollapsed(id) : own ? $own === true : sessionCollapsed));
 
 	function toggle() {
 		if (!collapsible) return;
 		if (group) group.toggle(id);
-		else own?.update((c) => !c);
+		else if (own) own.update((c) => !c);
+		else sessionCollapsed = !sessionCollapsed;
 	}
 
 	function onheaddblclick(e: MouseEvent) {
@@ -105,7 +113,7 @@
 			class="cq-split-{side}"
 			orientation="horizontal"
 			label="Resize {title}"
-			value={group.sizeOf(id)}
+			value={group.expandedSize(id)}
 			{min}
 			max={group.maxFor(id)}
 			invert={side === 'after'}

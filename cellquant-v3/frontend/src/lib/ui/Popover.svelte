@@ -57,7 +57,10 @@
 		background: var(--cq-p2);
 		color: var(--cq-ink);
 	}
+	/* Positioned, so its z-index is a real value: bits-ui copies the computed z-index onto its
+	   floating wrapper, and a non-positioned element may report auto (menus must sit over dialogs). */
 	:global(.cq-popover) {
+		position: relative;
 		z-index: var(--cq-z-menu);
 		min-width: 220px;
 		max-width: min(420px, calc(100vw - 16px));

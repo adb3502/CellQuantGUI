@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, type Snippet } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { ChevronLeft, ChevronRight } from 'lucide-svelte';
 	import Splitter from './Splitter.svelte';
 	import { endGroup, groupOf, sizeVar } from './dock-group.svelte';
@@ -38,9 +38,25 @@
 
 	const collapsed = $derived(group?.isCollapsed(id) ?? false);
 	const side = $derived(group?.side(id) ?? 'before');
+	let el: HTMLElement;
+
+	// The control that was used disappears (the expand strip) or becomes inert (the splitter):
+	// keep keyboard focus in the column (review I-5).
+	async function toggle() {
+		if (!group) return;
+		const was = collapsed;
+		group.toggle(id);
+		await tick();
+		if (collapsed === was) return; // the shell kept it collapsed
+		const target = collapsed
+			? el.querySelector<HTMLElement>('.cq-dock-expand')
+			: el.querySelector<HTMLElement>(':scope > [role=separator]');
+		target?.focus({ preventScroll: true });
+	}
 </script>
 
 <div
+	bind:this={el}
 	class="cq-dock-item cq-dock-column {klass}"
 	class:fill
 	class:collapsed
@@ -54,7 +70,7 @@
 			class="cq-dock-expand"
 			aria-label="Expand {label}"
 			aria-expanded="false"
-			onclick={() => group?.toggle(id)}
+			onclick={toggle}
 		>
 			{#if side === 'before'}<ChevronRight size={13} aria-hidden="true" />{:else}<ChevronLeft size={13} aria-hidden="true" />{/if}
 		</button>
@@ -65,14 +81,14 @@
 			class="cq-split-{side}"
 			orientation="vertical"
 			label="Resize {label}"
-			value={group.sizeOf(id)}
+			value={group.expandedSize(id)}
 			min={min}
 			max={group.maxFor(id)}
 			invert={side === 'after'}
 			disabled={collapsed}
 			onchange={(v) => group.preview(id, v)}
 			oncommit={(v) => group.commit(id, v)}
-			ontoggle={collapsible ? () => group.toggle(id) : undefined}
+			ontoggle={collapsible ? toggle : undefined}
 			onreset={() => group.reset(id)}
 		/>
 	{/if}

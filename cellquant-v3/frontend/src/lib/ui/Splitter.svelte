@@ -37,6 +37,13 @@
 	} = $props();
 
 	let el: HTMLElement;
+
+	// Removed mid-drag: no frame may run against a detached element.
+	$effect(() => () => {
+		if (frame !== null) cancelAnimationFrame(frame);
+		frame = null;
+		drag = null;
+	});
 	let drag: { start: number; from: number; pointerId: number } | null = null;
 	let pending: number | null = null;
 	let sent: number | null = null; // the last value onchange had during this drag
@@ -49,6 +56,7 @@
 	// The value shown during a drag, written straight to the attribute: the drag never re-renders Svelte.
 	function show(v: number) {
 		el.setAttribute('aria-valuenow', String(v));
+		el.setAttribute('aria-valuetext', `${v} pixels`);
 	}
 
 	function flush() {
@@ -67,17 +75,21 @@
 		frame = null;
 		el.classList.remove('dragging');
 		if (el.hasPointerCapture?.(d.pointerId)) el.releasePointerCapture?.(d.pointerId);
-		const final = commit && pending !== null ? pending : d.from;
+		// A click with no movement changes nothing and saves nothing.
+		const moved = pending !== null;
+		const final = commit && moved ? pending! : d.from;
 		const last = sent ?? d.from;
 		pending = sent = null;
 		show(final);
 		if (final !== last) onchange(final);
-		if (commit) oncommit(final);
+		if (commit && moved) oncommit(final);
 	}
 
 	function onpointerdown(e: PointerEvent) {
-		if (disabled || e.button !== 0) return;
+		if (disabled || e.button !== 0 || drag) return; // one pointer drives a drag
 		e.preventDefault(); // no text selection, no focus theft by whatever is under the line
+		// preventDefault may also stop the browser focusing us; Esc and the arrows need focus.
+		el.focus({ preventScroll: true });
 		// Capture: the drag keeps its events over a WebGL canvas, an iframe, or outside the window.
 		el.setPointerCapture?.(e.pointerId);
 		drag = { start: axis(e), from: value, pointerId: e.pointerId };
@@ -85,7 +97,7 @@
 	}
 
 	function onpointermove(e: PointerEvent) {
-		if (!drag) return;
+		if (!drag || e.pointerId !== drag.pointerId) return;
 		pending = clamp(drag.from + sign() * (axis(e) - drag.start));
 		frame ??= requestAnimationFrame(flush);
 	}
@@ -125,14 +137,15 @@
 	aria-valuenow={value}
 	aria-valuemin={min}
 	aria-valuemax={max}
+	aria-valuetext={disabled ? 'Collapsed' : `${value} pixels`}
 	aria-label={label}
 	aria-disabled={disabled || undefined}
 	data-testid={testid}
 	{onpointerdown}
 	{onpointermove}
-	onpointerup={() => end(true)}
-	onlostpointercapture={() => end(true)}
-	onpointercancel={() => end(false)}
+	onpointerup={(e) => e.pointerId === drag?.pointerId && end(true)}
+	onlostpointercapture={(e) => e.pointerId === drag?.pointerId && end(true)}
+	onpointercancel={(e) => e.pointerId === drag?.pointerId && end(false)}
 	ondblclick={() => !disabled && onreset?.()}
 	{onkeydown}
 ></div>

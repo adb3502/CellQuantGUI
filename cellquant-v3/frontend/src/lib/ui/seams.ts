@@ -8,10 +8,9 @@
  *   export { type ExplainTarget, assistantAvailable, explainRequests, requestExplain } from '$lib/shell/explain';
  *   export { persisted } from '$lib/shell/persist';
  *
- * The stand-ins below follow the plan's signatures for those modules (plan Tasks 2 and 5) and do
- * just enough for the components and their tests:
- * - keysFor reads the editor KEYMAP for scope 'editor'; app bindings (Task 2) are not known yet.
- * - persisted keeps a value in localStorage under 'cq.v1.{key}' (no per-login scope, no debounce).
+ * `persisted` already comes from the real lib/shell/persist.ts. The other names are stand-ins
+ * following the plan's Task 2 signatures, doing just enough for the components and their tests:
+ * keysFor reads the editor KEYMAP for scope 'editor'; app bindings (Task 2) are not known yet.
  */
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 import { KEYMAP } from '$lib/editor/keys';
@@ -54,52 +53,6 @@ export function requestExplain(t: ExplainTarget): void {
 	if (get(assistantAvailable)) requests.set(t);
 }
 
-// ── Task 5: lib/shell/persist.ts ───────────────────────────────────
+// ── Task 5: lib/shell/persist.ts (built) ───────────────────────────
 
-export function persisted<T>(
-	key: string,
-	initial: T,
-	opts?: { scope?: 'login' | 'user'; validate?: (v: unknown) => v is T }
-): Writable<T> & { reset(): void } {
-	const storageKey = `cq.v1.${key}`;
-	let start = initial;
-	try {
-		const raw = localStorage.getItem(storageKey);
-		if (raw !== null) {
-			const v: unknown = JSON.parse(raw);
-			if (!opts?.validate || opts.validate(v)) start = v as T;
-		}
-	} catch {
-		// unreadable storage or malformed JSON: start from the initial value
-	}
-	const store = writable<T>(start);
-	const save = (v: T) => {
-		try {
-			localStorage.setItem(storageKey, JSON.stringify(v));
-		} catch {
-			// full or blocked storage: the value lives in memory only
-		}
-	};
-	return {
-		subscribe: store.subscribe,
-		set: (v) => {
-			store.set(v);
-			save(v);
-		},
-		update: (fn) => {
-			store.update((v) => {
-				const next = fn(v);
-				save(next);
-				return next;
-			});
-		},
-		reset: () => {
-			store.set(initial);
-			try {
-				localStorage.removeItem(storageKey);
-			} catch {
-				// ignore
-			}
-		}
-	};
-}
+export { persisted } from '$lib/shell/persist';

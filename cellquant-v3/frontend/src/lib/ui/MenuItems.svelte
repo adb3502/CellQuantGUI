@@ -43,7 +43,10 @@
 
 <style>
 	/* Shared by Menu, ContextMenu and the menu bar (Task 24). */
+	/* Positioned, so its z-index is a real value: bits-ui copies the computed z-index onto its
+	   floating wrapper, and a non-positioned element may report auto (menus must sit over dialogs). */
 	:global(.cq-menu) {
+		position: relative;
 		z-index: var(--cq-z-menu);
 		min-width: 180px;
 		max-height: calc(100vh - 16px);

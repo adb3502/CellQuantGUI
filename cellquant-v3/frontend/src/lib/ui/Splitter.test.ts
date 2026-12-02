@@ -141,6 +141,42 @@ describe('Splitter', () => {
 		expect(c.oncommit).not.toHaveBeenCalled();
 	});
 
+	it('a click without moving commits nothing; a second pointer cannot take over the drag', () => {
+		const s = splitter();
+		pointer(s.el, 'pointerdown', 100);
+		pointer(s.el, 'pointerup', 100);
+		expect(s.oncommit).not.toHaveBeenCalled();
+		expect(s.onchange).not.toHaveBeenCalled();
+
+		pointer(s.el, 'pointerdown', 100);
+		s.el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 300, pointerId: 8, button: 0 }));
+		s.el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 330, pointerId: 8 }));
+		pointer(s.el, 'pointermove', 120);
+		runFrame();
+		expect(s.onchange).toHaveBeenLastCalledWith(240);
+		s.el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 330, pointerId: 8 }));
+		expect(s.oncommit).not.toHaveBeenCalled();
+		pointer(s.el, 'pointerup', 120);
+		expect(s.oncommit).toHaveBeenLastCalledWith(240);
+	});
+
+	it('takes focus on pointerdown, says its size in words, and stops its frame when removed', () => {
+		const s = splitter();
+		pointer(s.el, 'pointerdown', 100);
+		expect(document.activeElement).toBe(s.el);
+		expect(s.el.getAttribute('aria-valuetext')).toBe('220 pixels');
+		pointer(s.el, 'pointermove', 150);
+		const cancel = vi.fn();
+		vi.stubGlobal('cancelAnimationFrame', cancel);
+		cleanup();
+		expect(cancel).toHaveBeenCalled();
+	});
+
+	it('a collapsed (disabled) splitter says so instead of a size', () => {
+		const s = splitter({ disabled: true });
+		expect(s.el.getAttribute('aria-valuetext')).toBe('Collapsed');
+	});
+
 	it('double-click resets; a right button or a disabled splitter does nothing', () => {
 		const s = splitter();
 		s.el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));

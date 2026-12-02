@@ -32,6 +32,10 @@ export class DockGroup {
 	layout = $state<Layout>({});
 	/** The group's length along its axis, once measured; 0 before. */
 	measured = $state(0);
+	/** Collapsed by the shell (a narrow window), on top of the person's own state; never saved. */
+	forced = $state<ReadonlySet<string>>(new Set());
+	/** Asked when the person tries to expand a column the shell has collapsed. */
+	onexpandrequest: ((id: string) => void) | undefined = undefined;
 	root: HTMLElement | null = null;
 	private store: ReturnType<typeof persisted<unknown>>;
 
@@ -41,6 +45,14 @@ export class DockGroup {
 		this.store = persisted<unknown>(key, {}, { scope: 'login' });
 		// Anything malformed in storage is dropped item by item, never trusted (Review Focus 4).
 		this.layout = sanitizeLayout(get(this.store));
+	}
+
+	/**
+	 * Follow the store while mounted (review I-2): a login change re-reads the new person's layout
+	 * and a cleared store (Reset layout) puts the defaults back on a live dock. Returns the cleanup.
+	 */
+	connect(): () => void {
+		return this.store.subscribe((v) => (this.layout = sanitizeLayout(v)));
 	}
 
 	register(item: DockItem): () => void {
@@ -60,7 +72,11 @@ export class DockGroup {
 	});
 
 	collapsed = $derived(
-		new Set(this.items.filter((i) => i.collapsible && this.layout[i.id]?.collapsed).map((i) => i.id))
+		new Set(
+			this.items
+				.filter((i) => i.collapsible && (this.forced.has(i.id) || this.layout[i.id]?.collapsed))
+				.map((i) => i.id)
+		)
 	);
 
 	private specs = $derived(this.items.map<ColumnSpec>((i) => ({ id: i.id, size: i.size, min: i.min, max: i.max })));
@@ -86,6 +102,15 @@ export class DockGroup {
 
 	sizeOf(id: string): number {
 		return this.isCollapsed(id) ? COLLAPSED_SIZE : (this.sizes[id] ?? 0);
+	}
+
+	/** The size an item has, or comes back to when expanded: what its splitter reports. */
+	expandedSize(id: string): number {
+		const item = this.items.find((i) => i.id === id);
+		if (!item || item.size === 'fill') return 0;
+		if (this.sizes[id] !== undefined) return this.sizes[id];
+		const v = this.layout[id]?.size ?? item.size;
+		return Math.round(Math.min(item.max ?? Infinity, Math.max(item.min, v)));
 	}
 
 	/** An item's largest size now: its max, and never so big the fill item drops under FILL_MIN. */
@@ -117,6 +142,11 @@ export class DockGroup {
 	}
 
 	toggle(id: string) {
+		if (this.forced.has(id)) {
+			// The shell collapsed it for the window size: it decides (e.g. opens it as an overlay).
+			this.onexpandrequest?.(id);
+			return;
+		}
 		const cur = this.layout[id] ?? {};
 		this.save({ ...this.layout, [id]: { ...cur, collapsed: !cur.collapsed } });
 	}
@@ -140,6 +170,11 @@ export function provideGroup(id: string, direction: 'row' | 'column'): DockGroup
 	const group = new DockGroup(`layout.${path}`, direction);
 	setContext(GROUP, group);
 	return group;
+}
+
+/** The dock path (workspace, then nested stack ids) of whatever is inside a Dock; null outside any. */
+export function dockPath(): string | null {
+	return getContext<string | undefined>(PATH) ?? null;
 }
 
 /** The group an item belongs to, if it sits directly in one. */

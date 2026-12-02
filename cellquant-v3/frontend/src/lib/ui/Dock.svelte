@@ -5,13 +5,23 @@
 	let {
 		id,
 		direction = 'row',
+		forceCollapsed = [],
+		onexpandrequest,
 		children,
 		class: klass = '',
 		'data-testid': testid
 	}: {
 		/** The workspace (top level) or this stack's name: sizes persist under layout.{id}. */
 		id: string;
+		/** Read once: a Dock's id and direction are fixed for its life. */
 		direction?: 'row' | 'column';
+		/**
+		 * Columns the shell collapses for the window size (spec 8.1, below 1100 px). They show
+		 * collapsed without changing what the person saved; lifting it brings their layout back.
+		 */
+		forceCollapsed?: readonly string[];
+		/** The person tried to expand a column in forceCollapsed (e.g. open it as an overlay). */
+		onexpandrequest?: (id: string) => void;
 		/** DockColumns (row) or Panels (column), in order; exactly one should fill. */
 		children: Snippet;
 		class?: string;
@@ -21,6 +31,12 @@
 	// svelte-ignore state_referenced_locally
 	const group = provideGroup(id, direction);
 	let root: HTMLElement;
+
+	$effect(() => group.connect());
+	$effect.pre(() => {
+		group.forced = new Set(forceCollapsed);
+		group.onexpandrequest = onexpandrequest;
+	});
 
 	$effect(() => {
 		group.root = root;

@@ -44,6 +44,13 @@ describe('clampSizes', () => {
 });
 
 describe('sanitizeLayout', () => {
+	it('a __proto__ key in stored JSON stays an ordinary entry', () => {
+		const out = sanitizeLayout(JSON.parse('{"__proto__": {"size": 5}, "left": {"size": 250}}'));
+		expect(Object.getPrototypeOf(out)).toBeNull();
+		expect(Object.keys(out).sort()).toEqual(['__proto__', 'left']);
+		expect(out.left).toEqual({ size: 250 });
+	});
+
 	it('keeps only finite sizes and boolean collapsed flags; anything else is ignored', () => {
 		expect(sanitizeLayout(null)).toEqual({});
 		expect(sanitizeLayout('garbage')).toEqual({});
