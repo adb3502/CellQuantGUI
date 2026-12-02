@@ -5,7 +5,7 @@
 	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus } from '$api/client';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
-	import { DEFAULT_QC_SETTINGS, qcFilterRequest } from '../quantification/request';
+	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantChannels as quantRequestChannels } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
@@ -48,16 +48,9 @@
 	let availableChannels = $derived($detection?.suggested_markers ?? []);
 
 	// Use the user's channel config (quantify checkbox) — fall back to auto-detection
-	let markerSuffixes = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.suffix)
-			: ($detection?.suggested_markers ?? [])
-	);
-	let markerNames = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.name || r.suffix)
-			: markerSuffixes.map((s: string) => s)
-	);
+	// Same source and same rules as the Quantification page's Run.
+	let channelsToQuantify = $derived(quantRequestChannels($channelRoles, $detection?.suggested_markers ?? []));
+	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	// Mask status (existing masks on disk)
 	let maskStatus = $state<MaskStatusResponse | null>(null);
@@ -408,9 +401,7 @@
 
 			const { task_id } = await runQuantification($sessionId, {
 				background_method: 'auto',
-				marker_suffixes: markerSuffixes,
-				marker_names: markerNames,
-				mitochondrial_markers: $channelRoles.filter(r => r.isMitochondrial && !r.excluded).map(r => r.name),
+				...channelsToQuantify,
 				qc_filters: defaultQC,
 				outlier_threshold: 3.5,
 				use_gpu: $segParams.use_gpu,

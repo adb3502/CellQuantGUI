@@ -2,7 +2,30 @@
  * The quantification request, built in one place for both ways of running it:
  * the Quantification page's Run and the Segmentation page's "Run Quantification After".
  */
-import type { QCFilterParams } from '$api/types';
+import type { ChannelRole, QCFilterParams } from '$api/types';
+
+/**
+ * Which channels to quantify, under which names, and which of them get the
+ * mitochondrial (nuclear-signal) correction: all from the channel table of the
+ * Experiment page. Without a channel table, the scan's suggested markers are
+ * quantified and none is corrected.
+ */
+export function quantChannels(
+	roles: ChannelRole[],
+	suggestedMarkers: string[] = []
+): { marker_suffixes: string[]; marker_names: string[]; mitochondrial_markers: string[] } {
+	const quantified = roles.filter((r) => r.quantify && !r.excluded);
+	if (quantified.length === 0) {
+		return { marker_suffixes: [...suggestedMarkers], marker_names: [...suggestedMarkers], mitochondrial_markers: [] };
+	}
+	const name = (r: ChannelRole) => r.name || r.suffix;
+	return {
+		marker_suffixes: quantified.map((r) => r.suffix),
+		marker_names: quantified.map(name),
+		// Must be the same names as marker_names: the engine matches them by name.
+		mitochondrial_markers: quantified.filter((r) => r.isMitochondrial).map(name)
+	};
+}
 
 /** What the QC Filters panel shows: a checkbox and a value per filter. */
 export interface QCSettings {

@@ -35,7 +35,8 @@ vi.mock('$api/client', async (orig) => ({
 }));
 
 import { sessionId } from '$stores/session';
-import { setProjectAccess } from '$stores/experiment';
+import { setProjectAccess, channelRoles } from '$stores/experiment';
+import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantChannels } from '../quantification/request';
 import {
 	resetSegState, segParams, segRunning, segTaskId, segWsStatus, segMessage,
 	nellieRunning, nellieTaskId, nellieStage, nellieMessage, nellieStatus
@@ -173,6 +174,27 @@ describe('segmentation page', () => {
 		expect(target.textContent).not.toMatch(/batch \d/);
 		expect(body).not.toHaveProperty('batch_size');
 		segParams.update((p) => ({ ...p, batch_size: 4 }));
+	});
+
+	it('the combined run sends the same markers and mitochondrial markers as the Quantification page', async () => {
+		const roles = [
+			{ suffix: 'w2', role: 'marker' as const, name: 'TOM20', color: '#0f0', useForSegmentation: false, quantify: true,
+				isMitochondrial: true, isNuclearQuant: false, isCytoQuant: false, excluded: false },
+			{ suffix: 'w4', role: 'marker' as const, name: '', color: '#0f0', useForSegmentation: false, quantify: true,
+				isMitochondrial: true, isNuclearQuant: false, isCytoQuant: false, excluded: false }
+		];
+		channelRoles.set(roles);
+		runQuantMock.mockReset();
+		runQuantMock.mockResolvedValue({ task_id: 'q-1' });
+		await runAndConfirm();
+		sockets[sockets.length - 1].handler!({ type: 'task_complete', task_id: 'seg-1', status: 'complete' });
+		await tick();
+		channelRoles.set([]);
+		expect(runQuantMock).toHaveBeenCalledTimes(1);
+		const body = runQuantMock.mock.calls[0][1];
+		expect(body).toMatchObject(quantChannels(roles));
+		expect(body.mitochondrial_markers).toEqual(['TOM20', 'w4']);
+		expect(body.qc_filters).toEqual(qcFilterRequest(DEFAULT_QC_SETTINGS));
 	});
 
 	it('leaves the run button enabled for a writable project', () => {

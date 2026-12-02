@@ -5,7 +5,7 @@
 	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
-	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest } from './request';
+	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest, quantChannels } from './request';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
@@ -48,16 +48,8 @@
 	let negControlPath = $state('');
 	let manualBgValue = $state<string>('');
 
-	let markerSuffixes = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.suffix)
-			: ($detection?.suggested_markers ?? [])
-	);
-	let markerNames = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.name || r.suffix)
-			: markerSuffixes.map((s: string) => s)
-	);
+	let channelsToQuantify = $derived(quantChannels($channelRoles, $detection?.suggested_markers ?? []));
+	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	function connectWebSocket() {
 		if (!$sessionId || socket) return;
@@ -116,9 +108,7 @@
 		try {
 			const { task_id } = await runQuantification($sessionId, {
 				background_method: bgMethod,
-				marker_suffixes: markerSuffixes,
-				marker_names: markerNames,
-				mitochondrial_markers: [],
+				...channelsToQuantify,
 				qc_filters: qcFilters,
 				negative_control_path: negControlPath || null,
 				manual_background_value: manualBgValue ? parseFloat(manualBgValue) : null,

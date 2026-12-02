@@ -19,6 +19,7 @@ import { setEngineForTest } from '$api/base';
 import { sessionId } from '$stores/session';
 import { toasts } from '$stores/toast';
 import { quantTaskId } from '$stores/quantification';
+import { channelRoles } from '$stores/experiment';
 import Page from './+page.svelte';
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -89,6 +90,19 @@ describe('quantification page', () => {
 		expect(body.qc_filters.use_eccentricity).toBe(true);
 		expect(body.qc_filters.max_eccentricity).toBe(0.9);
 		expect(body.qc_filters.use_solidity).toBe(false);
+	});
+
+	it('sends the mitochondrial markers marked in the channel table', async () => {
+		channelRoles.set([
+			{ suffix: 'w2', role: 'marker', name: 'TOM20', color: '#0f0', useForSegmentation: false, quantify: true,
+				isMitochondrial: true, isNuclearQuant: false, isCytoQuant: false, excluded: false },
+			{ suffix: 'w3', role: 'marker', name: 'GFP', color: '#0f0', useForSegmentation: false, quantify: true,
+				isMitochondrial: false, isNuclearQuant: false, isCytoQuant: false, excluded: false }
+		]);
+		const body = await runAndCaptureBody(() => {});
+		channelRoles.set([]);
+		expect(body.marker_names).toEqual(['TOM20', 'GFP']);
+		expect(body.mitochondrial_markers).toEqual(['TOM20']);
 	});
 
 	it('ticking the Area Filter sends it as ticked with its IQR factor', async () => {
