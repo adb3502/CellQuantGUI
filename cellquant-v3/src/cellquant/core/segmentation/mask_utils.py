@@ -413,6 +413,49 @@ def erode_masks(
     return new_masks
 
 
+# Largest label for which scipy's find_objects (a list as long as the largest
+# label) is used directly; above it the labels are first made dense.
+DENSE_LABELS_ABOVE = 20_000_000
+
+
+def cell_bounding_boxes(masks: np.ndarray) -> list:
+    """
+    The bounding box of every cell, in ascending id.
+
+    Args:
+        masks: Label mask, with no negative labels
+
+    Returns:
+        ``[(cell_id, (rows, cols)), ...]`` where ``rows`` and ``cols`` are the
+        slices of the cell's box. Costs one pass over the image (plus one more
+        for labels above 20 million), whatever the number of cells.
+    """
+    from scipy.ndimage import find_objects
+
+    if masks.size == 0:
+        return []
+    top = int(masks.max())
+    if int(masks.min()) < 0:
+        raise ValueError("labels must not be negative")
+    if top == 0:
+        return []
+    if top <= DENSE_LABELS_ABOVE:
+        counts = np.zeros(top + 1, np.int64)
+        for r in range(0, masks.shape[0], 1024):
+            counts += np.bincount(masks[r:r + 1024].ravel(), minlength=top + 1)
+        boxes = find_objects(masks)
+        return [(int(i), boxes[i - 1]) for i in np.flatnonzero(counts[1:]) + 1]
+    # Sparse huge ids: boxes of the labels' ranks, found chunk by chunk.
+    ids = np.unique(masks)
+    ids = ids[ids > 0]
+    dense = np.zeros(masks.shape, np.int32)
+    for r in range(0, masks.shape[0], 1024):
+        chunk = masks[r:r + 1024]
+        dense[r:r + 1024] = np.where(chunk > 0, np.searchsorted(ids, chunk) + 1, 0)
+    boxes = find_objects(dense)
+    return [(int(i), boxes[k]) for k, i in enumerate(ids)]
+
+
 def smooth_boundaries(
     masks: np.ndarray,
     sigma: float = 1.0
@@ -444,11 +487,9 @@ def smooth_boundaries(
     Each cell is worked on in its own padded bounding box, so the cost follows
     the cells' sizes, not cells times the image.
     """
-    from scipy.ndimage import binary_dilation as dilate, binary_erosion as erode, find_objects
+    from scipy.ndimage import binary_dilation as dilate, binary_erosion as erode
 
     new_masks = np.zeros_like(masks)
-    if masks.size == 0 or not masks.any():
-        return new_masks
     radius = max(1, int(sigma))
     # A disk of radius r + 0.5 pixels: (2r + 1) wide, so a protrusion or a notch
     # up to 2r pixels wide is shaved or filled.
@@ -457,9 +498,7 @@ def smooth_boundaries(
     pad = 2 * radius + 1
     height, width = masks.shape
 
-    for cell_id, box in enumerate(find_objects(masks.astype(np.int64, copy=False)), start=1):
-        if box is None:
-            continue
+    for cell_id, box in cell_bounding_boxes(masks):
         y0, x0 = max(box[0].start - pad, 0), max(box[1].start - pad, 0)
         y1, x1 = min(box[0].stop + pad, height), min(box[1].stop + pad, width)
         window = masks[y0:y1, x0:x1]

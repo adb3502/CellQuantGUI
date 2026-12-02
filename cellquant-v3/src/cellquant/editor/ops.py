@@ -38,7 +38,7 @@ STALE_STAGED_SECONDS = 3600
 # What the editor reads (see desktop/src-tauri/src/editor/npy.rs).
 EDITOR_DTYPES = {np.dtype(t) for t in ("u1", "u2", "i2", "i4", "u4", "i8", "u8")}
 NO_MASK = "This image has no mask yet"
-NOT_LABELS = "The mask is not a 2-D integer label image"
+NOT_LABELS = "The mask is not a 2-D image of non-negative integer labels"
 OPS = ("dilate", "erode", "smooth", "fill_holes", "clean_small")
 
 
@@ -67,8 +67,90 @@ def apply_op(
     raise ValueError(f"unknown mask operation: {op!r}")
 
 
+# ── bounding-box-local dilate, erode and fill holes ──────
+#
+# ``mask_utils.dilate_masks``, ``erode_masks`` and ``fill_holes`` handle each cell
+# with a pass over the WHOLE image (``masks == id``, then a full-image binary
+# operation), so their cost is cells times image pixels: hours on a 16k x 16k
+# mask with thousands of cells. The versions below do the same morphology on
+# each cell's own bounding box (grown by what the operation can reach), so the
+# cost follows the cells' sizes. They give exactly the legacy result, cell by
+# cell in ascending id (an earlier cell wins contested background, a later
+# fill overwrites what lies in a hole): tests/editor/test_ops_fast.py compares
+# them with the legacy functions on random masks, and the captured reference
+# of tests/editor/test_ops.py is unchanged.
+
+def _cell_windows(masks: np.ndarray, pad: int):
+    """``(cell_id, (rows, cols))`` for every cell in ascending id: the cell's
+    bounding box grown by ``pad`` and clipped to the image, as slices."""
+    from cellquant.core.segmentation.mask_utils import cell_bounding_boxes
+
+    height, width = masks.shape
+    for cell_id, box in cell_bounding_boxes(masks):
+        yield cell_id, (
+            slice(max(box[0].start - pad, 0), min(box[0].stop + pad, height)),
+            slice(max(box[1].start - pad, 0), min(box[1].stop + pad, width)),
+        )
+
+
+def _fast_dilate_masks(masks: np.ndarray, iterations: int = 1) -> np.ndarray:
+    """``mask_utils.dilate_masks``, one bounding box at a time."""
+    from skimage.morphology import binary_dilation, disk
+
+    if masks.size and masks.min() < 0:
+        from cellquant.core.segmentation.mask_utils import dilate_masks
+        return dilate_masks(masks, iterations=iterations)
+    new_masks = masks.copy()
+    selem = disk(1)
+    for cell_id, window in _cell_windows(masks, max(iterations, 0)):
+        view = new_masks[window]
+        cell = view == cell_id
+        for _ in range(iterations):
+            expansion = binary_dilation(cell, selem) & (view == 0)  # only into background
+            view[expansion] = cell_id
+            cell = view == cell_id
+    return new_masks
+
+
+def _fast_erode_masks(masks: np.ndarray, iterations: int = 1) -> np.ndarray:
+    """``mask_utils.erode_masks``, one bounding box at a time. The window keeps a
+    margin of background, so every cell edge erodes as in the whole image."""
+    from skimage.morphology import binary_erosion, disk
+
+    if masks.size and masks.min() < 0:
+        from cellquant.core.segmentation.mask_utils import erode_masks
+        return erode_masks(masks, iterations=iterations)
+    new_masks = np.zeros_like(masks)
+    selem = disk(1)
+    for cell_id, window in _cell_windows(masks, 1):
+        cell = masks[window] == cell_id
+        for _ in range(iterations):
+            cell = binary_erosion(cell, selem)
+        new_masks[window][cell] = cell_id
+    return new_masks
+
+
+def _fast_fill_holes(masks: np.ndarray, max_hole_size: Optional[int] = None) -> np.ndarray:
+    """``mask_utils.fill_holes``, one bounding box at a time (a bay open to the
+    outside always reaches the box's edge, which scipy counts as outside; the
+    one-pixel margin is kept for certainty)."""
+    from scipy.ndimage import binary_fill_holes
+
+    if masks.size and masks.min() < 0:
+        from cellquant.core.segmentation.mask_utils import fill_holes
+        return fill_holes(masks, max_hole_size=max_hole_size)
+    new_masks = masks.copy()
+    for cell_id, window in _cell_windows(masks, 1):
+        cell = masks[window] == cell_id
+        filled = binary_fill_holes(cell)
+        if max_hole_size is not None and (filled & ~cell).sum() > max_hole_size:
+            continue  # only small holes are filled
+        new_masks[window][filled] = cell_id
+    return new_masks
+
+
 def _dilate(masks, cell_ids, iterations):
-    from cellquant.core.segmentation.mask_utils import dilate_masks
+    dilate_masks = _fast_dilate_masks
 
     if cell_ids:
         # Dilate only selected cells: extract subset, dilate, merge back
@@ -82,16 +164,16 @@ def _dilate(masks, cell_ids, iterations):
 
 
 def _erode(masks, cell_ids, iterations):
-    from cellquant.core.segmentation.mask_utils import erode_masks
+    erode_masks = _fast_erode_masks
 
     if cell_ids:
-        subset = np.where(np.isin(masks, cell_ids), masks, 0)
+        selected = np.isin(masks, cell_ids)
+        subset = np.where(selected, masks, 0)
         eroded_subset = erode_masks(subset, iterations=iterations)
         new_masks = masks.copy()
-        for cid in cell_ids:
-            was_cell = masks == cid
-            still_cell = eroded_subset == cid
-            new_masks[was_cell & ~still_cell] = 0
+        # A selected cell's pixel the erosion no longer gives to that cell goes (the eroded
+        # subset holds only selected cells, so this is each selected cell's lost pixels).
+        new_masks[selected & (eroded_subset != masks)] = 0
         return new_masks
     return erode_masks(masks, iterations=iterations)
 
@@ -114,7 +196,7 @@ def _smooth(masks, cell_ids, sigma):
 
 
 def _fill_holes(masks, cell_ids, max_hole_size):
-    from cellquant.core.segmentation.mask_utils import fill_holes
+    fill_holes = _fast_fill_holes
 
     if not cell_ids:
         return fill_holes(masks, max_hole_size=max_hole_size)
@@ -195,7 +277,7 @@ def stage_op(session, condition: str, base_name: str, kind: str, op: Op, cell_id
         masks = np.load(target, allow_pickle=False)
         if commit.fingerprint(target) != current:
             raise commit.Conflict(commit.fingerprint(target))
-    if masks.ndim != 2 or masks.dtype.kind not in "iu":
+    if masks.ndim != 2 or masks.dtype.kind not in "iu" or (masks.size and masks.min() < 0):
         raise HTTPException(422, NOT_LABELS)
     out = _editor_dtype(np.ascontiguousarray(apply_op(masks, op, cell_ids, **params)), masks.dtype)
     del masks

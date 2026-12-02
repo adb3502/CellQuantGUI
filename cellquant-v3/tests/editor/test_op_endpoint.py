@@ -140,3 +140,12 @@ def test_op_leaves_the_sessions_in_memory_mask_alone(tiny_project):
     before = session.masks["c1"]["A1"].copy()
     assert post_op(client, sid, fp=fingerprint(mask_path(out))).status_code == 200
     assert np.array_equal(session.masks["c1"]["A1"], before)
+
+
+def test_op_refuses_negative_labels(tiny_project):
+    client, sid, out = tiny_project
+    mask = mask_path(out)
+    bad = make_mask()
+    bad[0, 0] = -1
+    np.save(mask, bad)
+    assert post_op(client, sid, fp=fingerprint(mask)).status_code == 422
