@@ -1193,3 +1193,49 @@ fn temp_names_carry_the_pid_and_a_random_part() {
     assert!(name.starts_with(&prefix) && name.ends_with(".tmp") && name.len() == prefix.len() + 16 + 4, "{name}");
     assert_eq!(a.parent(), mask.parent());
 }
+
+// ── a commit whose answer was lost ───────────────────────
+
+/// The engine replaced the mask but its answer never arrived (a timeout):
+/// the save counts as done, and the next save is not a 409 for our own write.
+#[test]
+fn a_commit_whose_answer_was_lost_counts_when_the_file_is_ours() {
+    let mut model = four_cells();
+    let f = fixture("cq save lost answer ", &model);
+    let mask = f.mask.clone();
+    let lost = Arc::new(AtomicUsize::new(1));
+    let left = Arc::clone(&lost);
+    f.set_commit(move |req| {
+        let committed = engine_commit(&mask, req)?;
+        if left.load(Ordering::SeqCst) > 0 {
+            left.fetch_sub(1, Ordering::SeqCst);
+            return Err(EditorError::EngineUnavailable("the engine did not answer: timed out".into()));
+        }
+        Ok(committed)
+    });
+    f.delete(1);
+    let status = f.host.save(f.handle).unwrap();
+    assert_eq!(status.state, SaveState::Saved);
+    assert_eq!(status.fingerprint, fingerprint_of(&f.mask).unwrap());
+    model.delete(1);
+    assert!(f.on_disk() == model && !f.dirty());
+
+    // The next save goes through: no conflict with our own file.
+    f.delete(2);
+    assert_eq!(f.host.save(f.handle).unwrap().state, SaveState::Saved);
+    model.delete(2);
+    assert!(f.on_disk() == model);
+    assert!(!f.states().contains(&"conflict".to_string()));
+}
+
+/// The answer was lost and nothing was replaced: still a failure, retried.
+#[test]
+fn a_lost_answer_without_a_replace_is_still_a_failure() {
+    let model = four_cells();
+    let f = fixture("cq save lost nothing ", &model);
+    f.set_commit(|_| Err(EditorError::EngineUnavailable("the engine did not answer: timed out".into())));
+    f.delete(1);
+    assert!(matches!(f.host.save(f.handle), Err(EditorError::EngineUnavailable(_))));
+    assert_eq!(f.last_save_event()["state"], "error");
+    assert!(f.dirty() && f.on_disk() == model && no_tmp(&f.mask));
+}

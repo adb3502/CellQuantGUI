@@ -698,10 +698,13 @@ impl EditorHost {
                 EditorError::Conflict(_) if force => EditorError::Conflict(CANNOT_KEEP.into()),
                 e => e,
             })?;
+            // What was written: `os.replace` keeps size and mtime, so the mask
+            // has exactly this fingerprint if the engine committed it.
+            let written = super::labels::fingerprint_of(&tmp)?;
             store.labels.begin_commit();
             let _window = CommitWindow(&store.labels);
             let (session_id, condition, base_name, kind) = store.key.clone();
-            let committed = self.0.engine.commit(&CommitRequest {
+            let committed = match self.0.engine.commit(&CommitRequest {
                 session_id,
                 condition,
                 base_name,
@@ -709,7 +712,18 @@ impl EditorHost {
                 tmp_name,
                 base_fingerprint: snapshot.base,
                 force,
-            })?;
+            }) {
+                Ok(c) => c,
+                // The answer was lost (a timeout, the engine stopping), but the
+                // replace happened: the temp file is gone and the mask is it.
+                // Taking that as committed avoids a later 409 for our own write.
+                Err(EditorError::EngineUnavailable(_))
+                    if written.is_some() && !tmp.exists() && super::labels::fingerprint_of(&mask)? == written =>
+                {
+                    Committed { fingerprint: written.unwrap(), n_cells: 0, saved_at: chrono::Utc::now().to_rfc3339() }
+                }
+                Err(e) => return Err(e),
+            };
             // The fingerprint the engine answered, never one read afterwards:
             // a file changed after the commit is someone else's.
             store.labels.rebase(committed.fingerprint).map_err(|e| match e {
