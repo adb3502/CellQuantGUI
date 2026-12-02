@@ -134,17 +134,46 @@ export function onFolderDropped(
 /** The longest the window waits for exit cleanup before closing anyway. */
 export const EXIT_CLEANUP_TIMEOUT_MS = 1000;
 
+/** The longest the window waits for the editor to save unsaved edits before closing anyway. */
+export const EDITOR_FLUSH_TIMEOUT_MS = 3000;
+
+/** Run `work`, but stop waiting for it after `ms`. Its failure goes to `onError`, never further. */
+async function capped(work: () => Promise<unknown>, ms: number, onError?: (e: unknown) => void): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			Promise.resolve()
+				.then(work)
+				.catch((e) => onError?.(e)),
+			new Promise((resolve) => {
+				timer = setTimeout(resolve, ms);
+			})
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
- * Run `cleanup` when the person closes the window, then close it. Only when
- * `pending()` says there is something to clean up is the close held back, and
- * never for longer than {@link EXIT_CLEANUP_TIMEOUT_MS}: an engine that is down
- * or slow must not stop the app from closing. Uses the window's own
- * close-requested event, not `beforeunload` (which hangs WebView2).
+ * Run the exit work when the person closes the window, then close it. Only
+ * when `pending()` says there is something to do is the close held back:
+ *
+ * 1. `flush` (the editor saving unsaved edits), for at most
+ *    {@link EDITOR_FLUSH_TIMEOUT_MS}. It runs first, while the experiment is
+ *    still open: saving needs it. Edits not saved in time stay in the journal.
+ * 2. `cleanup` (releasing the experiment), for at most {@link EXIT_CLEANUP_TIMEOUT_MS}.
+ * 3. If cleanup says a job is still running (409), the person decides, with
+ *    no time limit, whether to close anyway.
+ *
+ * An engine that is down or slow must not stop the app from closing: neither
+ * cap can keep the window open. Uses the window's own close-requested event,
+ * not `beforeunload` (which hangs WebView2).
  *
  * Returns a function that stops listening; a no-op in browser dev.
  */
 export function onExitRequested(opts: {
 	pending: () => boolean;
+	flush?: () => Promise<unknown>;
 	cleanup: () => Promise<unknown>;
 }): () => void {
 	if (!isDesktop()) return () => {};
@@ -156,23 +185,12 @@ export function onExitRequested(opts: {
 		.onCloseRequested(async (event) => {
 			if (!opts.pending()) return;
 			event.preventDefault();
-			let timer: ReturnType<typeof setTimeout> | undefined;
+			if (opts.flush) await capped(opts.flush, EDITOR_FLUSH_TIMEOUT_MS);
 			let busy = false;
-			try {
-				await Promise.race([
-					Promise.resolve()
-						.then(opts.cleanup)
-						.catch((e) => {
-							// 409: the engine still has tasks queued, running or waiting for the GPU.
-							if ((e as { status?: number } | null)?.status === 409) busy = true;
-						}),
-					new Promise((resolve) => {
-						timer = setTimeout(resolve, EXIT_CLEANUP_TIMEOUT_MS);
-					})
-				]);
-			} finally {
-				clearTimeout(timer);
-			}
+			await capped(opts.cleanup, EXIT_CLEANUP_TIMEOUT_MS, (e) => {
+				// 409: the engine still has tasks queued, running or waiting for the GPU.
+				if ((e as { status?: number } | null)?.status === 409) busy = true;
+			});
 			// Closing stops the engine and with it the job. The person decides, with no time limit.
 			if (busy) {
 				let close = false;

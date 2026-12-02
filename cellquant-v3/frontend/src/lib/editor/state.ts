@@ -3,19 +3,25 @@
  * between Rust's dense display indices and label ids, and the CPU tile cache
  * that picking reads.
  */
-import { get, writable } from 'svelte/store';
-import { pickExact } from './core';
+import { derived, get, writable, type Readable } from 'svelte/store';
+import { onSaveEvent, pickExact } from './core';
 import { defaultDisplay, hashColor, type DisplaySettings } from './display';
-import { patchTile, type CellsInfo, type EditResult, type LabelPatch, type OpenInfo, type Tile } from './protocol';
+import {
+	patchTile,
+	type CellsInfo,
+	type EditResult,
+	type LabelPatch,
+	type OpenInfo,
+	type SaveEvent,
+	type SaveState,
+	type Tile
+} from './protocol';
 import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
 import { CPU_CACHE_BYTES, TileCache, tileKey } from './tilecache';
 import { levelFor, type Viewport } from './viewport';
 
 /** The active tool. Later tasks add the editing tools. */
 export type Tool = 'select' | 'brush';
-
-/** Saving state; Task 5 fills it in. */
-export type SaveState = 'idle';
 
 export interface EditorState {
 	handle: number | null;
@@ -33,7 +39,6 @@ export interface EditorState {
 	/** Flagged label ids. */
 	flags: Set<number>;
 	onlyFlagged: boolean;
-	save: SaveState;
 	/** Why this mask cannot be edited, when it cannot (not for previews). */
 	viewOnly: string | null;
 }
@@ -51,7 +56,6 @@ function empty(): EditorState {
 		cellsReady: false,
 		flags: new Set(),
 		onlyFlagged: false,
-		save: 'idle',
 		viewOnly: null
 	};
 }
@@ -292,4 +296,37 @@ export function pickCoarse(x: number, y: number): number {
 		return indexToId[labelAt(t, lx - tx * T, ly - ty * T)];
 	}
 	return 0;
+}
+
+// ── saving ─────────────────────────────────────────────────
+
+/** The last save event of every store of the window, by handle (closing stores too). */
+export const saveStates = writable<ReadonlyMap<number, SaveEvent>>(new Map());
+
+const UNSAVED: ReadonlySet<SaveState> = new Set(['dirty', 'saving', 'error', 'conflict']);
+
+/** True while any store's last save event says its edits are not all on disk. */
+export const unsavedEdits: Readable<boolean> = derived(saveStates, (m) =>
+	[...m.values()].some((e) => UNSAVED.has(e.state))
+);
+
+export function recordSaveEvent(e: SaveEvent): void {
+	saveStates.update((m) => new Map(m).set(e.handle, e));
+}
+
+/** Follow every store's save events for the life of the window (desktop; a no-op in a browser). */
+export function watchSaveEvents(): () => void {
+	let stopped = false;
+	let unlisten: (() => void) | null = null;
+	onSaveEvent(recordSaveEvent)
+		.then((fn) => {
+			if (stopped) fn();
+			else unlisten = fn;
+		})
+		.catch(() => {});
+	return () => {
+		stopped = true;
+		unlisten?.();
+		unlisten = null;
+	};
 }

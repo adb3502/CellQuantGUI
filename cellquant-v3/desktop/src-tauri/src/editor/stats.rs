@@ -7,9 +7,11 @@
 //! A scan ends in exactly one of two states: ready (the index is complete) or
 //! failed (an error, and no index at all: no cells and no `max_id`). Closing
 //! the store cancels its scan, which then fails with [`cancelled`].
+//! [`CellStats::rescan`] starts over on the same handle (a discard reloads the
+//! labels from disk); a scan it replaced can no longer finish anything.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use super::labels::{LabelStore, MaskSource};
@@ -39,7 +41,10 @@ enum Phase {
 struct Inner {
     phase: Mutex<Phase>,
     done: Condvar,
-    cancel: AtomicBool,
+    /// The running scan's cancel flag (each scan has its own).
+    cancel: Mutex<Arc<AtomicBool>>,
+    /// Which scan may finish: a replaced scan's result is dropped.
+    generation: AtomicU64,
 }
 
 /// A handle on one store's cell index; clones share it.
@@ -58,12 +63,12 @@ pub fn cancelled() -> EditorError {
 const BAND_BYTES: usize = 8 << 20;
 
 /// Ends the scan as failed if its thread stops without finishing (a panic).
-struct FinishGuard(CellStats);
+struct FinishGuard(CellStats, u64);
 
 impl Drop for FinishGuard {
     fn drop(&mut self) {
         let mut phase = self.0.lock();
-        if matches!(*phase, Phase::Scanning) {
+        if matches!(*phase, Phase::Scanning) && self.0.inner.generation.load(Ordering::SeqCst) == self.1 {
             *phase = Phase::Failed(EditorError::Io("the cell scan stopped unexpectedly".into()));
             self.0.inner.done.notify_all();
         }
@@ -74,34 +79,56 @@ impl CellStats {
     /// Start scanning `store`'s mask on a background thread and return at once.
     pub fn scan(store: &LabelStore) -> CellStats {
         let stats = CellStats::default();
+        stats.start(store);
+        stats
+    }
+
+    /// Start again from the store's file as it is now: the index is not ready
+    /// until this scan ends, and the scan it replaces is cancelled.
+    pub fn rescan(&self, store: &LabelStore) {
+        self.cancel();
+        self.start(store);
+    }
+
+    fn start(&self, store: &LabelStore) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let generation = {
+            // Under the phase lock, so no old scan finishes in between.
+            let mut phase = self.lock();
+            *phase = Phase::Scanning;
+            *self.inner.cancel.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&cancel);
+            self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1
+        };
         let source = store.source();
         if source.header.is_none() {
-            stats.finish(Ok(HashMap::new()));
-            return stats;
+            self.finish(generation, Ok(HashMap::new()));
+            return;
         }
-        let guard = FinishGuard(stats.clone());
+        let guard = FinishGuard(self.clone(), generation);
         let spawned = std::thread::Builder::new().name("editor cell scan".into()).spawn(move || {
             let mut cells = HashMap::new();
-            let result = scan_file(&source, &guard.0.inner.cancel, &mut cells).map(|()| cells);
+            let result = scan_file(&source, &cancel, &mut cells).map(|()| cells);
             if let Err(e) = &result {
                 if *e != cancelled() {
                     eprintln!("editor: cell scan failed: {e}");
                 }
             }
-            guard.0.finish(result);
+            guard.0.finish(guard.1, result);
         });
         if let Err(e) = spawned {
-            stats.finish(Err(EditorError::Io(format!("could not start the cell scan: {e}"))));
+            self.finish(generation, Err(EditorError::Io(format!("could not start the cell scan: {e}"))));
         }
-        stats
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Phase> {
         self.inner.phase.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn finish(&self, result: Result<HashMap<u32, CellStat>, EditorError>) {
+    fn finish(&self, generation: u64, result: Result<HashMap<u32, CellStat>, EditorError>) {
         let mut phase = self.lock();
+        if self.inner.generation.load(Ordering::SeqCst) != generation {
+            return; // replaced by a newer scan
+        }
         *phase = match result {
             Ok(cells) => Phase::Ready { max_id: cells.keys().copied().max().unwrap_or(0), cells },
             Err(e) => Phase::Failed(e),
@@ -109,13 +136,17 @@ impl CellStats {
         self.inner.done.notify_all();
     }
 
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.inner.cancel.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Stop the scan at its next step; it then fails with [`cancelled`].
     pub fn cancel(&self) {
-        self.inner.cancel.store(true, Ordering::SeqCst);
+        self.cancel_flag().store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.inner.cancel.load(Ordering::SeqCst)
+        self.cancel_flag().load(Ordering::SeqCst)
     }
 
     /// The scan finished and the index is complete.
@@ -262,7 +293,7 @@ mod tests {
     #[test]
     fn a_scan_thread_that_dies_still_ends_the_scan() {
         let stats = CellStats::default();
-        let guard = FinishGuard(stats.clone());
+        let guard = FinishGuard(stats.clone(), 0);
         let died = std::thread::spawn(move || {
             let _guard = guard;
             panic!("scan thread died");

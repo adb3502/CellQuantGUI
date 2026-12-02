@@ -20,7 +20,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 	})
 }));
 
-import { EXIT_CLEANUP_TIMEOUT_MS, onExitRequested } from './desktop';
+import { EDITOR_FLUSH_TIMEOUT_MS, EXIT_CLEANUP_TIMEOUT_MS, onExitRequested } from './desktop';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -119,6 +119,93 @@ describe('onExitRequested', () => {
 			await flush();
 			await closeHandler.current!({ preventDefault: vi.fn() });
 			expect(askMock).not.toHaveBeenCalled();
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('with the editor holding unsaved edits', () => {
+		it('close with unsaved edits but no session still flushes', async () => {
+			const order: string[] = [];
+			let unsaved = true;
+			const session: string | null = null;
+			const flushEdits = vi.fn(async () => {
+				order.push('flush');
+				unsaved = false;
+			});
+			const cleanup = vi.fn(async () => void order.push('cleanup'));
+			destroyMock.mockImplementation(async () => void order.push('destroy'));
+			// As +layout.svelte: a session to release, or edits to save.
+			onExitRequested({ pending: () => session !== null || unsaved, flush: flushEdits, cleanup });
+			await flush();
+			const preventDefault = vi.fn();
+			await closeHandler.current!({ preventDefault });
+			expect(preventDefault).toHaveBeenCalled();
+			expect(order).toEqual(['flush', 'cleanup', 'destroy']);
+		});
+
+		it('flush that hangs is abandoned after 3 s and the window closes', async () => {
+			vi.useFakeTimers();
+			expect(EDITOR_FLUSH_TIMEOUT_MS).toBe(3000);
+			const cleanup = vi.fn(async () => {});
+			onExitRequested({ pending: () => true, flush: () => new Promise(() => {}), cleanup });
+			await vi.advanceTimersByTimeAsync(0);
+			const closing = closeHandler.current!({ preventDefault: vi.fn() });
+			await vi.advanceTimersByTimeAsync(EDITOR_FLUSH_TIMEOUT_MS - 1);
+			expect(cleanup).not.toHaveBeenCalled();
+			expect(destroyMock).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(2);
+			await closing;
+			expect(cleanup).toHaveBeenCalledTimes(1);
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('a hanging flush and a hanging cleanup hold the window 4 s at most', async () => {
+			vi.useFakeTimers();
+			const hang = () => new Promise(() => {});
+			onExitRequested({ pending: () => true, flush: hang, cleanup: hang });
+			await vi.advanceTimersByTimeAsync(0);
+			const closing = closeHandler.current!({ preventDefault: vi.fn() });
+			await vi.advanceTimersByTimeAsync(EDITOR_FLUSH_TIMEOUT_MS + EXIT_CLEANUP_TIMEOUT_MS - 1);
+			expect(destroyMock).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(2);
+			await closing;
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('a flush that fails still releases and closes', async () => {
+			const cleanup = vi.fn(async () => {});
+			const failing = async () => {
+				throw new Error('engine down');
+			};
+			onExitRequested({ pending: () => true, flush: failing, cleanup });
+			await flush();
+			await closeHandler.current!({ preventDefault: vi.fn() });
+			expect(cleanup).toHaveBeenCalledTimes(1);
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+
+		// The flush runs while the experiment is still open (saving needs it);
+		// releasing the experiment is what reports a running job. The person's
+		// answer still decides, with no time limit, before the window closes.
+		it('running job confirmation still comes after the flush and before the window closes', async () => {
+			const order: string[] = [];
+			askMock.mockImplementation(async () => {
+				order.push('ask');
+				return false;
+			});
+			const flushEdits = vi.fn(async () => void order.push('flush'));
+			const busy = async () => {
+				order.push('cleanup');
+				throw Object.assign(new Error('tasks'), { status: 409 });
+			};
+			onExitRequested({ pending: () => true, flush: flushEdits, cleanup: busy });
+			await flush();
+			await closeHandler.current!({ preventDefault: vi.fn() });
+			expect(order).toEqual(['flush', 'cleanup', 'ask']);
+			expect(destroyMock).not.toHaveBeenCalled(); // "Keep working"
+
+			askMock.mockImplementation(async () => true);
+			await closeHandler.current!({ preventDefault: vi.fn() });
 			expect(destroyMock).toHaveBeenCalledTimes(1);
 		});
 	});

@@ -148,10 +148,23 @@ impl History {
 
     /// The state `point` (taken when the save's snapshot was) is now the file
     /// on disk, `base`. Edits made since stay unsaved; if `point` can no
-    /// longer be reached (undone past and replaced), no state is saved.
+    /// longer be reached (undone past and replaced), no state is saved, and
+    /// no state of this history is the file: `base` becomes `None`, so the
+    /// history is not reused for that file after the store closes (it still
+    /// serves the open store, whose labels it describes).
     pub fn mark_saved_at(&mut self, point: SavePoint, base: Option<Fingerprint>) {
+        let reachable = self.reachable(point);
+        self.base = if reachable { base } else { None };
+        self.saved = reachable.then_some(point);
+    }
+
+    /// Forget every edit: the labels are the file `base` again (a discard).
+    /// Serials keep counting, so a save point taken before never matches.
+    pub fn reset(&mut self, base: Option<Fingerprint>) {
         self.base = base;
-        self.saved = self.reachable(point).then_some(point);
+        self.undo.clear();
+        self.redo.clear();
+        self.saved = Some(SavePoint { depth: 0, serial: 0 });
     }
 }
 
@@ -210,10 +223,33 @@ mod tests {
         let a = h.pop_undo().unwrap();
         h.undone(a);
         h.push(entry("c")); // same depth, another state
-        h.mark_saved_at(at_save, None);
+        let fp = Some(Fingerprint { size: 1, mtime_ns: 2 });
+        h.mark_saved_at(at_save, fp);
         assert!(h.is_dirty());
+        assert_eq!(h.base, None, "no state of the history is the file");
         let c = h.pop_undo().unwrap();
         h.undone(c);
         assert!(h.is_dirty(), "the file holds a, which is gone");
+
+        // Reachable: the base is the committed file.
+        let mut h = History::new(None);
+        h.push(entry("a"));
+        let at_save = h.save_point();
+        h.mark_saved_at(at_save, fp);
+        assert_eq!(h.base, fp);
+    }
+
+    #[test]
+    fn reset_forgets_every_edit_and_old_save_points() {
+        let mut h = History::new(None);
+        h.push(entry("a"));
+        let old = h.save_point();
+        let fp = Some(Fingerprint { size: 3, mtime_ns: 4 });
+        h.reset(fp);
+        assert_eq!((h.undo_len(), h.redo_len(), h.base, h.is_dirty()), (0, 0, fp, false));
+        h.push(entry("b"));
+        assert_ne!(h.save_point(), old, "serials keep counting");
+        h.mark_saved_at(old, fp);
+        assert!(h.is_dirty());
     }
 }

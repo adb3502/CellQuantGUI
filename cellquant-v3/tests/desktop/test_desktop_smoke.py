@@ -753,6 +753,106 @@ def _edit_and_undo(page, a, b, a_at, b_at, pick, pixel, wait_ids):
     wait_ids(a, b, "the merge undone again")
 
 
+SAVE_STATE = "document.querySelector('.save-indicator')?.dataset.state"
+CONFLICT_TEXT = "This mask was changed outside the editor (for example re-segmented) since you opened it."
+
+
+def _leave_and_reopen(page):
+    """Leave the editor (its store closes) and open the same image again."""
+    page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
+    page.wait_for("!window.__cqEditor", "the editor to close", timeout=20)
+    return _open_first_image(page)
+
+
+def test_editor_saves_a_deleted_cell_to_the_mask_file(app, project):
+    """Delete a cell: the indicator goes to Saved, the mask file on disk (the temp copy) no longer has the
+    cell and keeps its dtype, and the image opened again shows it gone."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    # Nothing left to save from the edits of the test before.
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "earlier edits to be saved", timeout=30)
+    before = np.load(mask_file)
+    ids, counts = np.unique(before[before > 0], return_counts=True)
+    cell = int(ids[counts.argmax()])
+    y, x = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(before == cell).argmax(), before.shape))
+
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+    _key(page, "Delete", "Delete")
+    page.wait_for(f"{SAVE_STATE} === 'dirty' || {SAVE_STATE} === 'saving'", "Unsaved changes", timeout=10)
+    page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=30)
+    assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
+
+    after = np.load(mask_file)
+    assert after.dtype == before.dtype and after.shape == before.shape
+    assert cell not in np.unique(after)
+    assert np.array_equal(after, np.where(before == cell, 0, before)), "only that cell changed"
+    assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
+    state = json.loads((project.output / "editor" / "state.json").read_text(encoding="utf-8"))
+    assert base in state["edited"]["cell"][condition] and base in state["stale"]["cell"][condition]
+
+    _leave_and_reopen(page)
+    assert _rust_pick(page, x, y) == 0
+    assert page.eval("window.__cqEditor.pick(%f, %f)" % _screen_point(page, x, y)) == 0
+    assert page.eval(f"{SAVE_STATE} ?? 'clean'") in ("saved", "clean")
+    assert page.console_errors() == []
+
+
+def test_editor_conflict_when_the_mask_changes_on_disk_and_discard_reloads_it(app, project):
+    """The mask is replaced underneath the open editor (as a re-segmentation would): the next save does
+    not overwrite it, the person is asked, and Discard loads the file on disk."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=30)
+    labels = np.load(mask_file)
+    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    mine, theirs = (int(v) for v in ids[np.argsort(counts)[-2:]])
+    inner = lambda c: tuple(int(v) for v in np.unravel_index(ndi.distance_transform_edt(labels == c).argmax(), labels.shape))
+    (my, mx), (ty, tx) = inner(mine), inner(theirs)
+
+    # My edit, made and undone before the file changes, so the tiles it needs are in memory (the editor
+    # cannot read anything new from a mask that changed underneath it).
+    _click_image(page, mx, my)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "my cell selected")
+    _key(page, "Delete", "Delete")
+    page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle, x: {mx}, y: {my}}})) === 0)()",
+                  "my cell deleted", timeout=30)
+    _key(page, "z", "KeyZ", ctrl=True)
+    page.wait_for(f"['saved', 'clean'].includes({SAVE_STATE})", "the delete undone", timeout=30)
+    assert np.array_equal(np.load(mask_file), labels)
+
+    # Someone else rewrites the mask: "theirs" is gone in their version.
+    replaced = np.where(labels == theirs, 0, labels).astype(labels.dtype)
+    time.sleep(0.05)
+    np.save(mask_file, replaced)
+
+    _key(page, "y", "KeyY", ctrl=True)  # my delete again: now the save must not go through
+    page.wait_for(f"{SAVE_STATE} === 'conflict'", "the conflict", timeout=30)
+    page.wait_for(f"document.body.innerText.includes({json.dumps(CONFLICT_TEXT)})", "the conflict dialog")
+    assert np.array_equal(np.load(mask_file), replaced), "their file is not overwritten"
+    assert not list(mask_file.parent.glob(".*.cq-*.tmp"))
+
+    page.click_text("button", "Discard my edits")
+    page.wait_for(f"{SAVE_STATE} === 'clean'", "the mask to be reloaded", timeout=30)
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cells indexed again")
+    assert not page.eval(f"document.body.innerText.includes({json.dumps(CONFLICT_TEXT)})")
+    assert (_rust_pick(page, mx, my), _rust_pick(page, tx, ty)) == (mine, 0), "the file on disk, not my edit"
+    page.wait_for("(async () => (await window.__cqEditor.pick(%f, %f)) === %d)()" % (*_screen_point(page, mx, my), mine),
+                  "the webview's labels reloaded", timeout=30)
+    assert np.array_equal(np.load(mask_file), replaced)
+    assert page.console_errors() == []
+
+
 def test_results_export_downloads_a_file(app, project, tmp_path):
     page = app.page
     downloads = tmp_path / "downloads"

@@ -17,6 +17,39 @@ use crate::engine::{EngineInfo, EngineState};
 pub trait EngineApi: Send + Sync {
     /// `GET /api/v1/editor/{session_id}/prepare`.
     fn prepare(&self, req: &OpenRequest) -> Result<Prepared, EditorError>;
+
+    /// `POST /api/v1/editor/{session_id}/commit`: replace the mask with the
+    /// temp file the editor wrote beside it. `ReadOnly` (423) for a read-only
+    /// session, `Conflict` (409) when the mask is not `base_fingerprint` any
+    /// more (unless `force`), `Invalid` (400) for a tracked mask or a temp
+    /// file that is not the editor's.
+    fn commit(&self, req: &CommitRequest) -> Result<Committed, EditorError>;
+}
+
+/// What a commit asks the engine (the body, plus the session in the path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitRequest {
+    #[serde(skip)]
+    pub session_id: String,
+    pub condition: String,
+    pub base_name: String,
+    pub kind: MaskKind,
+    /// `.<mask file name>.cq-<pid>.tmp`, in the mask's own folder.
+    pub tmp_name: String,
+    /// The mask file the store was reading; `None` when there was none.
+    pub base_fingerprint: Option<Fingerprint>,
+    /// Replace the mask even if it changed since (the person chose to keep their edits).
+    pub force: bool,
+}
+
+/// The engine's answer to a successful commit.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Committed {
+    /// The mask file now on disk: the store's new base.
+    pub fingerprint: Fingerprint,
+    pub n_cells: u32,
+    /// When it was saved (ISO 8601, UTC).
+    pub saved_at: String,
 }
 
 /// The mask file's identity when `prepare` answered.
@@ -84,6 +117,25 @@ impl HttpEngine {
 
     /// `GET <base>/api/v1/<segments...>?<query>` with the launch token.
     fn get(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Vec<u8>, EditorError> {
+        self.send(segments, |http, mut url| {
+            url.query_pairs_mut().extend_pairs(query);
+            http.get(url)
+        })
+    }
+
+    /// `POST <base>/api/v1/<segments...>` with a JSON body and the launch token.
+    fn post(&self, segments: &[&str], body: &impl Serialize) -> Result<Vec<u8>, EditorError> {
+        let json = serde_json::to_vec(body).map_err(|e| EditorError::Invalid(format!("cannot encode the request: {e}")))?;
+        self.send(segments, |http, url| {
+            http.post(url).header("content-type", "application/json").body(json)
+        })
+    }
+
+    fn send(
+        &self,
+        segments: &[&str],
+        build: impl FnOnce(&reqwest::blocking::Client, reqwest::Url) -> reqwest::blocking::RequestBuilder,
+    ) -> Result<Vec<u8>, EditorError> {
         let info = (self.info)();
         if info.state != EngineState::Ready || info.base_url.is_empty() {
             return Err(EditorError::EngineUnavailable("the engine is not running".into()));
@@ -95,10 +147,7 @@ impl HttpEngine {
             .pop_if_empty()
             .extend(["api", "v1"])
             .extend(segments);
-        url.query_pairs_mut().extend_pairs(query);
-        let response = self
-            .http
-            .get(url)
+        let response = build(&self.http, url)
             .header("X-CellQuant-Launch", &info.token)
             .send()
             .map_err(|e| EditorError::EngineUnavailable(format!("the engine did not answer: {e}")))?;
@@ -137,6 +186,11 @@ impl EngineApi for HttpEngine {
         )?;
         serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected prepare answer: {e}")))
     }
+
+    fn commit(&self, req: &CommitRequest) -> Result<Committed, EditorError> {
+        let body = self.post(&["editor", &req.session_id, "commit"], req)?;
+        serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected commit answer: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +208,17 @@ mod tests {
             let mut request = Vec::new();
             let mut buf = [0u8; 4096];
             while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                request.extend(&buf[..n]);
+            }
+            // Then the body, if the request has one.
+            let head_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+            while request.len() < head_end + length {
                 let n = stream.read(&mut buf).unwrap();
                 request.extend(&buf[..n]);
             }
@@ -208,6 +273,35 @@ mod tests {
         assert_eq!(prepared.mask_fingerprint, Some(Fingerprint { size: 10, mtime_ns: -5 }));
         assert_eq!(prepared.channels[0].levels, 2);
         assert_eq!((prepared.channels[0].plane_min, prepared.channels[0].plane_max), (-0.5, 12.0));
+    }
+
+    #[test]
+    fn commit_posts_the_body_with_the_token_and_parses_the_answer() {
+        let answer = r#"{"fingerprint":{"size":120,"mtime_ns":1700000000000000001},"n_cells":2,"saved_at":"2026-12-02T10:00:00+00:00"}"#;
+        let (base, server) = serve_once(200, answer);
+        let committed = engine_at(base)
+            .commit(&CommitRequest {
+                session_id: "s/1".into(),
+                condition: "cond A".into(),
+                base_name: "img&1".into(),
+                kind: MaskKind::Cell,
+                tmp_name: ".img&1_masks.npy.cq-7.tmp".into(),
+                base_fingerprint: Some(Fingerprint { size: 10, mtime_ns: -5 }),
+                force: false,
+            })
+            .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "POST /api/v1/editor/s%2F1/commit HTTP/1.1");
+        assert!(request.to_ascii_lowercase().contains("x-cellquant-launch: tok 1"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("content-type: application/json"), "{request}");
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "cell",
+                "tmp_name": ".img&1_masks.npy.cq-7.tmp", "base_fingerprint": {"size": 10, "mtime_ns": -5}, "force": false})
+        );
+        assert_eq!(committed.fingerprint, Fingerprint { size: 120, mtime_ns: 1_700_000_000_000_000_001 });
+        assert_eq!((committed.n_cells, committed.saved_at.as_str()), (2, "2026-12-02T10:00:00+00:00"));
     }
 
     #[test]

@@ -6,8 +6,13 @@
 * ``tiny_project_read_only`` yields the same triple for the same files, but
   another process holds the project lock as login ``alice`` before the scan,
   so the session is read-only with ``locked_by == "alice"``.
+* ``tiny_project_signed_in`` is ``tiny_project`` after first-run setup made
+  ``bob`` a real user and signed him in, so ``get_current_login()`` names him.
 * ``holder`` is a factory, ``holder(output_dir, login)``. It must be called
   BEFORE a scan: a scan in this process takes the lock first.
+
+The editor routes exist only behind the desktop app's per-launch token, so
+every engine here is started with one and every request sends it.
 """
 import os
 import subprocess
@@ -27,6 +32,8 @@ from cellquant.editor import pyramid
 
 API = "/api/v1"
 ME = "bob"
+LAUNCH_TOKEN = "editor-test-launch-token-0123456789"
+LAUNCH_HEADER = "X-CellQuant-Launch"
 CHILD = Path(__file__).resolve().parents[1] / "desktop" / "project_holder_child.py"
 SRC = Path(__file__).resolve().parents[2] / "src"
 CONDITIONS = ("c1", "c2")
@@ -100,12 +107,13 @@ def prepare_raw(client, sid, cond, base, kind="cell"):
 def engine_client(tmp_path, monkeypatch):
     monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
     monkeypatch.setenv("CELLQUANT_CACHE_DIR", str(tmp_path / "local cache"))
-    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS",
-                "CELLQUANT_LAUNCH_TOKEN"):
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS"):
         monkeypatch.delenv(var, raising=False)
+    # Started by the desktop app: the launch-token gate is on, and the token is sent.
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", LAUNCH_TOKEN)
     database._WAL_ENABLED.clear()
     current.set_current_login(ME)
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(), headers={LAUNCH_HEADER: LAUNCH_TOKEN}) as c:
         yield c
         pyramid.wait_idle()
     get_session_manager().release_all_locks()
@@ -124,6 +132,17 @@ def tiny_project(engine_client, tiny_files):
     """(client, session_id, output_dir) of a scanned, writable tiny project."""
     sid = open_project(engine_client, tiny_files)
     yield engine_client, sid, output_of(tiny_files)
+
+
+@pytest.fixture
+def tiny_project_signed_in(tiny_project):
+    """``tiny_project`` with ``bob`` created by first-run setup and signed in."""
+    client, sid, out = tiny_project
+    r = client.post(f"{API}/auth/setup",
+                    json={"username": ME, "email": "bob@example.com", "password": "correct-horse"})
+    assert r.status_code == 200, r.text
+    assert current.get_current_login() == ME
+    yield client, sid, out
 
 
 @pytest.fixture

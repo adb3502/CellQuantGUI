@@ -3,9 +3,13 @@
 	import { Eye, EyeOff, Maximize, Merge, MousePointer2, Layers, Redo2, Trash2, Undo2 } from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
 	import { editBlockedReason, editor } from '$lib/editor/state';
+	import SaveIndicator from './SaveIndicator.svelte';
 	import ViewOnlyBadge from './ViewOnlyBadge.svelte';
 
-	let { onAction }: { onAction: (action: EditorAction) => void } = $props();
+	let {
+		onAction,
+		onDiscarded
+	}: { onAction: (action: EditorAction) => void; onDiscarded?: () => void } = $props();
 
 	const MODE_LABEL = { fill: 'Fill', outline: 'Outline', both: 'Both' } as const;
 
@@ -94,6 +98,7 @@
 			<span class="font-mono">{$editor.selection.size} selected</span>
 		{/if}
 		<ViewOnlyBadge />
+		<SaveIndicator {onDiscarded} />
 	</div>
 </div>
 

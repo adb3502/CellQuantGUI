@@ -7,7 +7,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { showToast } from '$stores/toast';
-	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, openImage, redo, undo } from '$lib/editor/core';
+	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, openImage, redo, save, undo } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
@@ -355,8 +355,25 @@
 		requestDraw();
 	}
 
+	/**
+	 * The mask was reloaded from disk under this image (a discarded conflict):
+	 * every label tile and the cell list are fetched again.
+	 */
+	export function reloadLabels() {
+		if (handle === null) return;
+		// A tile that failed to load (the mask had changed) can load now.
+		loadFailed = false;
+		message = null;
+		resyncLabels(handle, generation);
+	}
+
 	export function runAction(action: EditorAction, fromKey = false) {
 		if (!info) return;
+		if (action === 'save') {
+			// Nothing to save on a view-only mask. The outcome shows in the save indicator.
+			if (handle !== null && !get(editor).viewOnly) save(handle).catch(() => {});
+			return;
+		}
 		if (EDIT_ACTIONS.has(action)) {
 			runEdit(action, fromKey);
 			return;

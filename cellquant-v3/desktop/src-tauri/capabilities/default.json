@@ -26,6 +26,10 @@
     "allow-editor-edit",
     "allow-editor-undo",
     "allow-editor-redo",
+    "allow-editor-save",
+    "allow-editor-resolve-conflict",
+    "allow-editor-flush-all",
+    "allow-editor-has-unsaved",
     "core:window:allow-destroy"
   ]
 }

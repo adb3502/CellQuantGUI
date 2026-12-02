@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cellquant_desktop_lib::editor::engine_api::{EngineApi, Prepared};
+use cellquant_desktop_lib::editor::engine_api::{CommitRequest, Committed, EngineApi, Prepared};
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
 use cellquant_desktop_lib::editor::ops::{EditMeta, EditOp, EditResult};
 use cellquant_desktop_lib::editor::protocol::LabelPatch;
@@ -88,6 +88,10 @@ impl EngineApi for FakeEngine {
     fn prepare(&self, req: &OpenRequest) -> Result<Prepared, EditorError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         (self.answer)(req)
+    }
+
+    fn commit(&self, _req: &CommitRequest) -> Result<Committed, EditorError> {
+        Err(EditorError::EngineUnavailable("these tests do not commit".into()))
     }
 }
 
@@ -1069,31 +1073,8 @@ fn perf_delete_merge_undo_2048() {
 
 // ── closing during an edit; saving during edits; failures change nothing ──
 
-#[test]
-fn close_during_edit_fails_the_edit_and_leaves_no_history() {
-    let dir = spaced_dir("cq edit close race ");
-    let mask = dir.path().join("A1_masks.npy");
-    let original = three_cells();
-    write_mask(&mask, "<u2", 600, 300, &original.px);
-    let (host, h, engine) = open_ready(&mask, 600, 300, 1 << 30);
-
-    // The close lands after the edit has its store, before it takes the
-    // store's history lock: exactly the window of the race.
-    let closer = host.clone();
-    host.set_edit_hook(Some(Arc::new(move |handle| closer.close(handle).unwrap())));
-    let refused = host.edit(h, &delete(&[2]));
-    host.set_edit_hook(None);
-    assert!(matches!(refused, Err(EditorError::NotFound(_))), "{refused:?}");
-    assert!(host.store(h).is_err(), "the clean store was closed");
-
-    // Nothing was applied to the history the next open of the image reuses.
-    let h2 = host.open(request("A1", false)).unwrap().handle;
-    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
-    host.store(h2).unwrap().stats.wait_ready().unwrap();
-    assert!(store_labels(&host, h2) == original.px);
-    assert_eq!(host.undo(h2).unwrap().meta.edit_id, 0);
-    assert_eq!(host.redo(h2).unwrap().meta.edit_id, 0);
-}
+// `close_during_edit_fails_the_edit_and_leaves_no_history` is in
+// `src/editor/tests.rs`: it needs the crate's test-only edit hook.
 
 #[test]
 fn close_waiting_for_an_edit_does_not_block_other_images() {

@@ -208,11 +208,17 @@ pub fn run() {
             editor::editor_mem_stats,
             editor::editor_edit,
             editor::editor_undo,
-            editor::editor_redo
+            editor::editor_redo,
+            editor::editor_save,
+            editor::editor_resolve_conflict,
+            editor::editor_flush_all,
+            editor::editor_has_unsaved
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.
-            app.manage(editor_host(app.handle()));
+            let editor = editor_host(app.handle());
+            editor.start_autosave();
+            app.manage(editor);
             // Paint the UI first; Python takes a while to boot.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.show()?;

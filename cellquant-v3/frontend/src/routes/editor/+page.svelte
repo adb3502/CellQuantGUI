@@ -215,7 +215,7 @@
 
 		{#if desktop}
 			<div class="editor-main">
-				<EditorToolbar onAction={(a) => canvasRef?.runAction(a)} />
+				<EditorToolbar onAction={(a) => canvasRef?.runAction(a)} onDiscarded={() => canvasRef?.reloadLabels()} />
 				<div class="editor-stage">
 					{#if selectedImage && $sessionId && $selectedCondition}
 						<EditorCanvas

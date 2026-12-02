@@ -13,7 +13,11 @@ pub mod ops;
 pub mod protocol;
 pub mod pyramid;
 pub mod rle;
+pub mod save;
 pub mod stats;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,10 +30,11 @@ use tauri::State;
 use engine_api::{EngineApi, Fingerprint, Prepared};
 use history::{History, SavePoint};
 use index::DisplayIndex;
-use labels::{LabelStore, LabelTile, MemBudget};
+use labels::{LabelStore, LabelTile, MaskSource, MemBudget};
 use npy::LabelDtype;
 use ops::{EditOp, EditResult};
 use pyramid::{Pyramid, TileData, TILE};
+use save::{Clock, FlushReport, SaveSlot, SaveStatus, SystemClock, Wake};
 use stats::CellStats;
 
 /// Every editor command. Each must also be in the `lib.rs` invoke handler,
@@ -46,6 +51,10 @@ pub const COMMANDS: &[&str] = &[
     "editor_edit",
     "editor_undo",
     "editor_redo",
+    "editor_save",
+    "editor_resolve_conflict",
+    "editor_flush_all",
+    "editor_has_unsaved",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -218,6 +227,14 @@ pub struct Store {
     /// This image's undo and redo, shared with the host (it outlives the store).
     /// Holding it serialises the store's edits.
     history: Arc<Mutex<History>>,
+    /// Saves that took a snapshot and have not finished: changed only under
+    /// the history lock, where `close` reads it (a store with a save in
+    /// flight is not removed).
+    in_flight: AtomicU32,
+    /// Where saving stands ([`save`]). Taken after the history lock, never before.
+    save: Mutex<SaveSlot>,
+    /// Held for the whole of a save, a discard or an overwrite: one at a time.
+    save_lock: Mutex<()>,
 }
 
 impl Store {
@@ -241,13 +258,20 @@ impl Store {
 
     /// What a save writes, taken at one instant between edits: every level-0
     /// tile as it is now (the `Arc`s, no pixel copy), and the history's state.
-    pub fn snapshot(&self) -> StoreSnapshot {
+    /// Waits for the cell index (the dtype is chosen from its exact `max_id`).
+    /// The save is in flight from here until it is finished or aborted.
+    pub fn snapshot(&self) -> Result<StoreSnapshot, EditorError> {
+        self.stats.wait_ready()?;
         let history = self.history();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(EditorError::NotFound(format!("editor store {} was closed", self.handle)));
+        }
         let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
         let (cols, rows) = self.labels.tile_grid(0);
         let tiles = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).map(|(tx, ty)| self.labels.resident(tx, ty)).collect();
         let source = self.labels.source();
-        StoreSnapshot {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        Ok(StoreSnapshot {
             width: self.labels.width(),
             height: self.labels.height(),
             dtype: source.header.map(|h| h.dtype),
@@ -257,7 +281,8 @@ impl Store {
             tiles,
             base: source.fingerprint,
             point: history.save_point(),
-        }
+            source,
+        })
     }
 
     pub fn index(&self) -> MutexGuard<'_, DisplayIndex> {
@@ -400,6 +425,8 @@ pub struct StoreSnapshot {
     pub base: Option<Fingerprint>,
     /// The history state the tiles show.
     pub point: SavePoint,
+    /// The mask file as it was: where the tiles not held are read from.
+    pub(crate) source: MaskSource,
 }
 
 /// The [`CELLS_EVENT`] payload: `{handle, ready, max_id, error}`, with
@@ -431,13 +458,19 @@ struct HostInner {
     histories: Mutex<HashMap<StoreKey, Arc<Mutex<History>>>>,
     /// The next edit id (0 means "nothing changed").
     next_edit: AtomicU64,
+    /// The time autosave runs on.
+    clock: Arc<dyn Clock>,
+    /// Wakes the autosave thread when a save becomes due sooner.
+    wake: Wake,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
+    #[cfg(test)]
     edit_hook: Mutex<Option<EditHook>>,
 }
 
 /// See [`EditorHost::set_edit_hook`].
-pub type EditHook = Arc<dyn Fn(u32) + Send + Sync>;
+#[cfg(test)]
+pub(crate) type EditHook = Arc<dyn Fn(u32) + Send + Sync>;
 
 /// All open stores of the window. Cheap to clone; clones share the stores.
 #[derive(Clone)]
@@ -445,6 +478,16 @@ pub struct EditorHost(Arc<HostInner>);
 
 impl EditorHost {
     pub fn new(engine: Arc<dyn EngineApi>, budget: Arc<MemBudget>, events: EventSink) -> EditorHost {
+        EditorHost::with_clock(engine, budget, events, Arc::new(SystemClock))
+    }
+
+    /// [`EditorHost::new`] with autosave on `clock`'s time.
+    pub fn with_clock(
+        engine: Arc<dyn EngineApi>,
+        budget: Arc<MemBudget>,
+        events: EventSink,
+        clock: Arc<dyn Clock>,
+    ) -> EditorHost {
         EditorHost(Arc::new(HostInner {
             engine,
             budget,
@@ -454,6 +497,9 @@ impl EditorHost {
             next_handle: AtomicU32::new(1),
             histories: Mutex::default(),
             next_edit: AtomicU64::new(1),
+            clock,
+            wake: Wake::default(),
+            #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
     }
@@ -510,8 +556,9 @@ impl EditorHost {
             let _history = store.history();
             if !store.closed.load(Ordering::SeqCst) {
                 store.closing.store(false, Ordering::SeqCst);
-                if !req.preview {
-                    store.preview.store(false, Ordering::SeqCst);
+                if !req.preview && store.preview.swap(false, Ordering::SeqCst) && store.prepared.editable {
+                    // A preview opened for real: as a new non-preview open.
+                    save::remove_stale_tmps(&store.prepared.mask_path);
                 }
                 return Ok(store.info());
             }
@@ -540,6 +587,10 @@ impl EditorHost {
             }
             channels.push(pyr);
         }
+        if !req.preview && prepared.editable {
+            // Temp files of saves that a crash cut short.
+            save::remove_stale_tmps(&prepared.mask_path);
+        }
         let history = self.history_for(&key, prepared.mask_fingerprint);
         let handle = self.0.next_handle.fetch_add(1, Ordering::SeqCst);
         let store = Arc::new(Store {
@@ -555,10 +606,22 @@ impl EditorHost {
             closed: AtomicBool::new(false),
             batch: Mutex::default(),
             history,
+            in_flight: AtomicU32::new(0),
+            save: Mutex::new(SaveSlot::new(fingerprint)),
+            save_lock: Mutex::default(),
         });
         let info = store.info();
+        self.announce_cells(handle, &store.stats)?;
 
-        let (stats, events) = (store.stats.clone(), Arc::clone(&self.0.events));
+        let mut stores = self.stores();
+        stores.by_key.insert(key, handle);
+        stores.by_handle.insert(handle, store);
+        Ok(info)
+    }
+
+    /// Fire [`CELLS_EVENT`] for `handle` when its cell scan ends.
+    fn announce_cells(&self, handle: u32, stats: &CellStats) -> Result<(), EditorError> {
+        let (stats, events) = (stats.clone(), Arc::clone(&self.0.events));
         std::thread::Builder::new()
             .name("editor cells event".into())
             .spawn(move || {
@@ -567,12 +630,8 @@ impl EditorHost {
                     events(CELLS_EVENT, cells_event(handle, result, stats.max_id()));
                 }
             })
-            .map_err(|e| EditorError::Io(format!("could not start the cell scan: {e}")))?;
-
-        let mut stores = self.stores();
-        stores.by_key.insert(key, handle);
-        stores.by_handle.insert(handle, store);
-        Ok(info)
+            .map(drop)
+            .map_err(|e| EditorError::Io(format!("could not start the cell scan: {e}")))
     }
 
     /// The history of `key`, kept if it was built on the mask file `base`
@@ -613,43 +672,64 @@ impl EditorHost {
     ) -> Result<EditResult, EditorError> {
         let store = self.editable_store(handle)?;
         store.stats.wait_ready()?;
-        let hook = self.0.edit_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(hook) = hook {
-            hook(handle);
+        #[cfg(test)]
+        {
+            let hook = self.0.edit_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(hook) = hook {
+                hook(handle);
+            }
         }
         let mut history = store.history();
         if store.closed.load(Ordering::SeqCst) {
             return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
         }
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
-        run(&store, &mut history)
+        let result = run(&store, &mut history)?;
+        if result.meta.edit_id != 0 {
+            // Under the history lock, so save states follow the edits' order.
+            self.after_edit(&store, result.meta.dirty);
+        }
+        Ok(result)
     }
 
-    #[doc(hidden)]
     /// Tests only: run `hook(handle)` in every edit, undo and redo after it
     /// has its store and before it takes the store's history lock.
-    pub fn set_edit_hook(&self, hook: Option<EditHook>) {
+    #[cfg(test)]
+    pub(crate) fn set_edit_hook(&self, hook: Option<EditHook>) {
         *self.0.edit_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
     /// What a save of `handle` writes ([`Store::snapshot`]). Refused for a
-    /// store that may not be edited (it is never saved).
+    /// store that may not be edited (it is never saved). The save is in
+    /// flight until [`EditorHost::finish_save`] or [`EditorHost::abort_save`].
     pub fn snapshot(&self, handle: u32) -> Result<StoreSnapshot, EditorError> {
-        Ok(self.editable_store(handle)?.snapshot())
+        self.editable_store(handle)?.snapshot()
     }
 
     /// The save of `snapshot` is committed: the mask file is now `committed`
     /// and holds exactly the snapshot's labels. The store reads that file
     /// from now on, the tiles the save wrote are no longer pinned, and the
     /// history's saved state is the snapshot's. Tiles and edits changed
-    /// after the snapshot stay dirty (pinned) and unsaved.
-    pub fn finish_save(&self, handle: u32, snapshot: &StoreSnapshot, committed: Fingerprint) -> Result<(), EditorError> {
+    /// after the snapshot stay dirty (pinned) and unsaved. If the rebase
+    /// fails, nothing changes and the save is still in flight.
+    pub fn finish_save(&self, handle: u32, snapshot: &StoreSnapshot, committed: Fingerprint) -> Result<SaveStatus, EditorError> {
         let store = self.store(handle)?;
-        let mut history = store.history();
-        let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
         store.labels.rebase(committed)?;
-        store.labels.unpin_saved(&snapshot.tiles);
-        history.mark_saved_at(snapshot.point, Some(committed));
+        let saved_at = chrono::Utc::now().to_rfc3339();
+        let status = self.saved(&store, snapshot, &engine_api::Committed { fingerprint: committed, n_cells: 0, saved_at });
+        if store.closing.load(Ordering::SeqCst) {
+            self.close_if_done(&store);
+        }
+        Ok(status)
+    }
+
+    /// A save that took a snapshot gave up: it is no longer in flight.
+    pub fn abort_save(&self, handle: u32) -> Result<(), EditorError> {
+        let store = self.store(handle)?;
+        self.abort_store_save(&store);
+        if store.closing.load(Ordering::SeqCst) {
+            self.close_if_done(&store);
+        }
         Ok(())
     }
 
@@ -686,30 +766,47 @@ impl EditorHost {
         self.store(handle)?.ids_in_rect(x0, y0, x1, y1)
     }
 
-    /// Close a store. Returns at once. A store with unsaved edits stays alive
-    /// with them (saving it in the background is Task 5), and reopening the
-    /// image returns it. Unknown handles are ignored.
+    /// Close a store. Returns at once. A store with unsaved edits, or with a
+    /// save in flight, stays alive: it saves at once in the background and is
+    /// removed when that save succeeds (or when it is discarded). Reopening
+    /// the image meanwhile returns it. Unknown handles are ignored.
     pub fn close(&self, handle: u32) -> Result<(), EditorError> {
         let Some(store) = self.stores().by_handle.get(&handle).cloned() else { return Ok(()) };
         store.closing.store(true, Ordering::SeqCst);
+        self.close_if_done(&store);
+        Ok(())
+    }
+
+    /// Remove a closing store if nothing keeps it: no unsaved edit, no save
+    /// in flight, and no reopen since it was closed. A store kept for its
+    /// edits is saved as soon as possible. Returns whether it was removed.
+    pub(crate) fn close_if_done(&self, store: &Arc<Store>) -> bool {
         {
             // Waits for a running edit, without holding the host's stores.
             let history = store.history();
-            // Unsaved edits keep the store; so does a reopen since `closing` was set.
-            if history.is_dirty() || !store.closing.load(Ordering::SeqCst) {
-                return Ok(());
+            // A reopen since `closing` was set keeps the store.
+            if !store.closing.load(Ordering::SeqCst) {
+                return false;
+            }
+            if history.is_dirty() {
+                self.save_soon(store);
+                return false;
+            }
+            if store.in_flight.load(Ordering::SeqCst) > 0 {
+                return false;
             }
             store.closed.store(true, Ordering::SeqCst);
             store.stats.cancel();
         }
+        let handle = store.handle;
         let mut stores = self.stores();
-        if stores.by_handle.get(&handle).is_some_and(|s| Arc::ptr_eq(s, &store)) {
+        if stores.by_handle.get(&handle).is_some_and(|s| Arc::ptr_eq(s, store)) {
             stores.by_handle.remove(&handle);
         }
         if stores.by_key.get(&store.key) == Some(&handle) {
             stores.by_key.remove(&store.key);
         }
-        Ok(())
+        true
     }
 
     pub fn mem_stats(&self) -> MemStats {
@@ -819,6 +916,37 @@ pub async fn editor_redo(host: State<'_, EditorHost>, handle: u32) -> Result<tau
 #[tauri::command]
 pub fn editor_close(host: State<'_, EditorHost>, handle: u32) -> Result<(), EditorError> {
     host.close(handle)
+}
+
+/// Save one store now (`Ctrl+S`).
+#[tauri::command]
+pub async fn editor_save(host: State<'_, EditorHost>, handle: u32) -> Result<SaveStatus, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.save(handle)).await
+}
+
+/// `choice`: `"overwrite"` (keep the edits) or `"discard"` (reload from disk).
+#[tauri::command]
+pub async fn editor_resolve_conflict(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    choice: String,
+) -> Result<SaveStatus, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.resolve_conflict(handle, &choice)).await
+}
+
+/// Save every store with unsaved edits (the window is closing).
+#[tauri::command]
+pub async fn editor_flush_all(host: State<'_, EditorHost>) -> Result<FlushReport, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || Ok(host.flush_all())).await
+}
+
+#[tauri::command]
+pub async fn editor_has_unsaved(host: State<'_, EditorHost>) -> Result<bool, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || Ok(host.has_unsaved())).await
 }
 
 #[tauri::command]

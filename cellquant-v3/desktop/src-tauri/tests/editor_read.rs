@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cellquant_desktop_lib::editor::engine_api::{EngineApi, Prepared};
+use cellquant_desktop_lib::editor::engine_api::{CommitRequest, Committed, EngineApi, Prepared};
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, LabelStore, MemBudget};
 use cellquant_desktop_lib::editor::npy::{self, LabelDtype};
 use cellquant_desktop_lib::editor::pyramid::{Pyramid, TileData};
@@ -122,6 +122,10 @@ impl EngineApi for FakeEngine {
     fn prepare(&self, req: &OpenRequest) -> Result<Prepared, EditorError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         (self.answer)(req)
+    }
+
+    fn commit(&self, _req: &CommitRequest) -> Result<Committed, EditorError> {
+        Err(EditorError::EngineUnavailable("these tests do not commit".into()))
     }
 }
 

@@ -1,6 +1,6 @@
 """Schemas for the ROI editor endpoints."""
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -38,3 +38,21 @@ class PrepareResponse(BaseModel):
     fiji_image_path: Optional[str] = None
     staged_dir: str
     channels: List[EditorChannel]
+
+
+class CommitRequest(BaseModel):
+    condition: str
+    base_name: str
+    kind: Literal["cell", "nuclear", "video", "tracked"]
+    # ".<mask file name>.cq-<pid>.tmp", in the mask's own folder.
+    tmp_name: str
+    # The mask file the editor opened; None when there was none.
+    base_fingerprint: Optional[MaskFingerprint] = None
+    # Replace the mask even if it changed since (the person chose "Keep my edits").
+    force: bool = False
+
+
+class CommitResponse(BaseModel):
+    fingerprint: MaskFingerprint
+    n_cells: int
+    saved_at: str

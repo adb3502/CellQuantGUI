@@ -56,6 +56,14 @@ describe('keys', () => {
 		for (const [init, action] of cases) expect(actionFor(key(init), ctx), JSON.stringify(init)).toBe(action);
 	});
 
+	it('Ctrl+S saves; S alone and Ctrl+Shift+S do not', () => {
+		expect(actionFor(key({ key: 's', code: 'KeyS', ctrlKey: true }), ctx)).toBe('save');
+		expect(actionFor(key({ key: 'S', code: 'KeyS', ctrlKey: true }), ctx)).toBe('save'); // caps lock
+		expect(actionFor(key({ key: 's', code: 'KeyS', ctrlKey: true }), { ...ctx, typing: true })).toBeNull();
+		expect(actionFor(key({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true }), ctx)).toBeNull();
+		expect(KEYMAP.find((b) => b.action === 'save')?.keys).toBe('Ctrl+S');
+	});
+
 	it('no action while typing in an input', () => {
 		const input = document.createElement('input');
 		for (const init of [

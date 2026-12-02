@@ -13,6 +13,13 @@
 //! checks that the file is still the one the store was opened on (see
 //! [`MaskSource::read`]).
 //!
+//! A save replaces the file under the store: between the engine's replace and
+//! [`LabelStore::rebase`] every file read would see a "changed" file. The
+//! saver brackets that window with [`LabelStore::begin_commit`] and
+//! [`LabelStore::end_commit`]; a read that meets the changed file meanwhile
+//! waits for the commit to end and reads again from the file the store now
+//! has. Only a change nobody committed is a `Conflict`.
+//!
 //! Edits ([`LabelStore::write`]) change level-0 tiles in memory only, copy on
 //! write, and mark them dirty: a dirty tile is the truth for its pixels and
 //! stays resident until saved. Every tile read from the file afterwards (a
@@ -25,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use super::engine_api::Fingerprint;
 use super::npy::{self, NpyHeader};
@@ -304,7 +311,7 @@ impl MaskSource {
     /// target, even one that allows deletion.
     pub(crate) fn read<T>(
         &self,
-        read: impl FnOnce(&File, &NpyHeader) -> Result<T, EditorError>,
+        mut read: impl FnMut(&File, &NpyHeader) -> Result<T, EditorError>,
     ) -> Result<Option<T>, EditorError> {
         let (Some(header), Some(expected)) = (&self.header, self.fingerprint) else {
             return match fingerprint_of(&self.path)? {
@@ -350,10 +357,19 @@ impl MaskSource {
     }
 }
 
+/// Commits in flight on a store's file, and how often its source changed.
+#[derive(Default)]
+struct CommitGate {
+    commits: u32,
+    version: u64,
+}
+
 /// The label image of one mask, read tile by tile.
 pub struct LabelStore {
     id: u64,
     source: RwLock<MaskSource>,
+    gate: Mutex<CommitGate>,
+    gate_open: Condvar,
     width: u32,
     height: u32,
     levels: u8,
@@ -381,6 +397,8 @@ impl LabelStore {
         Ok(LabelStore {
             id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
             source: RwLock::new(MaskSource::current(path, fingerprint, width, height)?),
+            gate: Mutex::default(),
+            gate_open: Condvar::new(),
             width,
             height,
             levels: level_count(width, height),
@@ -396,8 +414,78 @@ impl LabelStore {
     /// differ from before. Resident tiles are kept: they equal the file.
     pub fn rebase(&self, fingerprint: Fingerprint) -> Result<(), EditorError> {
         let source = MaskSource::current(self.path(), Some(fingerprint), self.width, self.height)?;
-        *self.source.write().unwrap_or_else(|e| e.into_inner()) = source;
+        self.set_source(source);
         Ok(())
+    }
+
+    fn set_source(&self, source: MaskSource) {
+        *self.source.write().unwrap_or_else(|e| e.into_inner()) = source;
+        self.gate().version += 1;
+    }
+
+    /// Throw away everything in memory, edits included, and read the file now
+    /// at the mask path from now on (a discard). The file may be another one
+    /// than before (that is the point), but must have the store's shape.
+    pub(crate) fn reload(&self) -> Result<(), EditorError> {
+        let path = self.path();
+        let mut attempt = 0;
+        let source = loop {
+            // The file may be replaced between the two looks; look again.
+            match MaskSource::current(path.clone(), fingerprint_of(&path)?, self.width, self.height) {
+                Err(EditorError::Conflict(_)) if attempt < 3 => attempt += 1,
+                result => break result?,
+            }
+        };
+        let mut dirty = self.dirty_set();
+        self.budget.remove_store(self.id);
+        dirty.clear();
+        self.set_source(source);
+        Ok(())
+    }
+
+    fn gate(&self) -> std::sync::MutexGuard<'_, CommitGate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A save is about to have the engine replace the file. Until the
+    /// matching [`LabelStore::end_commit`], a read that finds the file changed
+    /// waits instead of failing.
+    pub(crate) fn begin_commit(&self) {
+        self.gate().commits += 1;
+    }
+
+    /// The commit ended: rebased onto the new file, or failed (the file is
+    /// then what it was, or changed by someone else).
+    pub(crate) fn end_commit(&self) {
+        let mut gate = self.gate();
+        gate.commits = gate.commits.saturating_sub(1);
+        if gate.commits == 0 {
+            self.gate_open.notify_all();
+        }
+    }
+
+    /// [`MaskSource::read`] on the store's file. A `Conflict` met while a
+    /// commit is in flight, or after the source changed under this read, is
+    /// the store's own save: wait for it to end and read again, once.
+    fn read_source<T>(
+        &self,
+        mut read: impl FnMut(&File, &NpyHeader) -> Result<T, EditorError>,
+    ) -> Result<Option<T>, EditorError> {
+        let version = self.gate().version;
+        match self.source().read(&mut read) {
+            Err(EditorError::Conflict(message)) => {
+                let mut gate = self.gate();
+                while gate.commits > 0 {
+                    gate = self.gate_open.wait(gate).unwrap_or_else(|e| e.into_inner());
+                }
+                if gate.version == version {
+                    return Err(EditorError::Conflict(message));
+                }
+                drop(gate);
+                self.source().read(&mut read)
+            }
+            result => result,
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -474,7 +562,7 @@ impl LabelStore {
         let mut region = vec![0u32; cw as usize * ch as usize];
         let step = 1u32 << level;
         // No file (an empty store) reads as all zero.
-        self.source().read(|file, header| {
+        self.read_source(|file, header| {
             npy::read_sampled(file, header, ax0 * step, ay0 * step, step, cw, ch, &mut region)
         })?;
         self.overlay_dirty(step, (ax0, ay0, ax1, ay1), &mut region);
@@ -573,7 +661,7 @@ impl LabelStore {
             return Ok(tile.ids[(y - ty * TILE + 1) as usize * stride + (x - tx * TILE + 1) as usize]);
         }
         let mut v = [0u32];
-        self.source().read(|file, header| npy::read_rect(file, header, x, y, 1, 1, &mut v))?;
+        self.read_source(|file, header| npy::read_rect(file, header, x, y, 1, 1, &mut v))?;
         Ok(v[0])
     }
 
@@ -607,7 +695,7 @@ impl LabelStore {
         // Read without caching: a box select over a large image must not
         // flush the tiles being displayed.
         let mut region = vec![0u32; w as usize * h as usize];
-        let read = self.source().read(|file, header| npy::read_rect(file, header, x0, y0, w, h, &mut region))?;
+        let read = self.read_source(|file, header| npy::read_rect(file, header, x0, y0, w, h, &mut region))?;
         if read.is_some() {
             region.chunks_exact(w as usize).for_each(&mut push_run);
         }

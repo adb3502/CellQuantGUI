@@ -771,6 +771,8 @@ def _dummy(annotation, scratch: str):
 
     origin = typing.get_origin(annotation)
     args = [a for a in typing.get_args(annotation) if a is not type(None)]
+    if origin is typing.Literal and args:
+        return args[0]
     if origin is typing.Union and args:
         return _dummy(args[0], scratch)
     if origin is list or annotation is list:
@@ -807,7 +809,7 @@ ROUTES = list(_mutating_routes())
 
 @pytest.mark.parametrize("item", ROUTES, ids=[f"{m} {r.path}" for m, r in ROUTES])
 def test_every_mutating_route_refuses_read_only_session(
-        client, tmp_project, tmp_path, holder, item):
+        client, tmp_project, tmp_path, holder, item, monkeypatch):
     """Keeps future routes honest: a mutating route that resolves a read-only
     session and goes on fails here."""
     from pydantic import BaseModel
@@ -816,6 +818,11 @@ def test_every_mutating_route_refuses_read_only_session(
     key = (method, route.path)
     if key in NO_SESSION_ROUTES:
         return
+    if route.path.startswith(f"{API}/editor/"):
+        # The editor routes exist only behind the desktop app's launch gate
+        # (404 otherwise). Turn the gate's flag on for them; this client's app
+        # was built without the token middleware, so requests need no token.
+        monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", "route-coverage-test")
     dependant = route.dependant
     path_names = {p.name for p in dependant.path_params}
     query_names = {p.name for p in dependant.query_params}

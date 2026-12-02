@@ -30,6 +30,7 @@ export type EditorAction =
 	| 'merge'
 	| 'undo'
 	| 'redo'
+	| 'save'
 	| `toggle-channel-${number}`;
 
 /** Actions that change the mask (refused on a view-only mask). */
@@ -63,6 +64,7 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'Ctrl+Z', action: 'undo', label: 'Undo' },
 	{ keys: 'Ctrl+Y', action: 'redo', label: 'Redo' },
 	{ keys: 'Ctrl+Shift+Z', action: 'redo', label: 'Redo' },
+	{ keys: 'Ctrl+S', action: 'save', label: 'Save now' },
 	...channelKeys
 ];
 

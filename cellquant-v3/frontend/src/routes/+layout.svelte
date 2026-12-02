@@ -11,6 +11,8 @@
 	import { getMe } from '$api/client';
 	import { engine, isDesktop } from '$api/base';
 	import { onExitRequested } from '$lib/desktop';
+	import { flushAll } from '$lib/editor/core';
+	import { unsavedEdits, watchSaveEvents } from '$lib/editor/state';
 	import { watchEngineRestart } from '$lib/engineRestart';
 	import { releaseCurrentExperiment } from '$lib/signout';
 	import { get } from 'svelte/store';
@@ -47,10 +49,15 @@
 	// A restarted engine has forgotten the open folder: start over from Experiment.
 	onMount(() => watchEngineRestart());
 
-	// Closing the window releases the open experiment's lock (never for long).
+	// The editor's save states, for every image (closing ones save in the background).
+	onMount(() => watchSaveEvents());
+
+	// Closing the window saves the editor's unsaved edits, then releases the
+	// open experiment's lock (never for long).
 	onMount(() =>
 		onExitRequested({
-			pending: () => get(sessionId) !== null && get(authToken) !== null,
+			pending: () => (get(sessionId) !== null && get(authToken) !== null) || get(unsavedEdits),
+			flush: flushAll,
 			cleanup: releaseCurrentExperiment
 		})
 	);

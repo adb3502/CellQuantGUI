@@ -4,22 +4,28 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { isDesktop } from '$api/base';
 import {
 	decodeEditResult,
 	decodeTiles,
 	toEditorError,
 	type CellsEvent,
 	type CellsInfo,
+	type ConflictChoice,
 	type EditOp,
 	type EditResult,
+	type FlushReport,
 	type MemStats,
 	type OpenInfo,
 	type OpenRequest,
+	type SaveEvent,
+	type SaveStatus,
 	type TileBatch,
 	type TileReq
 } from './protocol';
 
 export const CELLS_EVENT = 'editor://cells';
+export const SAVE_EVENT = 'editor://save';
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	try {
@@ -88,4 +94,37 @@ export function undo(handle: number): Promise<EditResult> {
 /** Redo the image's last undone edit (`edit_id` 0 when there is none). */
 export function redo(handle: number): Promise<EditResult> {
 	return editCall('editor_redo', { handle });
+}
+
+// ── saving ─────────────────────────────────────────────────
+// Everything below is a no-op in browser mode, where there is no Rust core.
+
+/** Save the store now (`Ctrl+S`). Resolves `null` in browser mode. A failure rejects and is also sent as a save event. */
+export async function save(handle: number): Promise<SaveStatus | null> {
+	if (!isDesktop()) return null;
+	return call('editor_save', { handle });
+}
+
+/** Save every store with unsaved edits, closing ones included (the window is closing). */
+export async function flushAll(): Promise<FlushReport> {
+	if (!isDesktop()) return { saved: 0, failed: [] };
+	return call('editor_flush_all', {});
+}
+
+/** The person's answer to a conflict: keep their edits (`overwrite`) or reload the mask (`discard`). */
+export async function resolveConflict(handle: number, choice: ConflictChoice): Promise<SaveStatus | null> {
+	if (!isDesktop()) return null;
+	return call('editor_resolve_conflict', { handle, choice });
+}
+
+/** Whether any store holds edits not yet in its mask file. */
+export async function hasUnsaved(): Promise<boolean> {
+	if (!isDesktop()) return false;
+	return call('editor_has_unsaved', {});
+}
+
+/** Hear every store's save state changes. */
+export async function onSaveEvent(cb: (e: SaveEvent) => void): Promise<UnlistenFn> {
+	if (!isDesktop()) return () => {};
+	return listen<SaveEvent>(SAVE_EVENT, (e) => cb(e.payload));
 }

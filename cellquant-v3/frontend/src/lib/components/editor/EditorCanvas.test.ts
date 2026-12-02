@@ -14,7 +14,9 @@ const core = vi.hoisted(() => ({
 	onCellsReady: vi.fn(),
 	edit: vi.fn(),
 	undo: vi.fn(),
-	redo: vi.fn()
+	redo: vi.fn(),
+	save: vi.fn(),
+	onSaveEvent: vi.fn(async () => () => {})
 }));
 vi.mock('$lib/editor/core', () => core);
 
@@ -164,6 +166,38 @@ describe('EditorCanvas', () => {
 	});
 
 	const press = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+
+	it('Ctrl+S saves the open image now; a view-only mask has nothing to save', async () => {
+		core.openImage.mockResolvedValue(info(6));
+		core.save.mockResolvedValue({ state: 'saved', saved_at: 'now', fingerprint: null });
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		press({ key: 's', code: 'KeyS', ctrlKey: true });
+		await settle();
+		expect(core.save).toHaveBeenCalledWith(6);
+		unmount(app);
+
+		core.save.mockReset();
+		core.openImage.mockResolvedValue({ ...info(7), editable: false, view_only_reason: 'the output folder cannot be written' });
+		const viewOnly = mount(EditorCanvas, { target, props });
+		await settle();
+		press({ key: 's', code: 'KeyS', ctrlKey: true });
+		await settle();
+		expect(core.save).not.toHaveBeenCalled();
+		unmount(viewOnly);
+	});
+
+	it('after a discard the labels and the cell list are fetched again', async () => {
+		core.openImage.mockResolvedValue(info(8));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const cellsCalls = core.getCells.mock.calls.length;
+		(app as unknown as { reloadLabels: () => void }).reloadLabels();
+		await settle();
+		expect(dropLabelsSpy).toHaveBeenCalled();
+		expect(core.getCells.mock.calls.length).toBe(cellsCalls + 1);
+		unmount(app);
+	});
 
 	it('a view-only mask refuses edit shortcuts with one toast and no IPC', async () => {
 		toasts.set([]);

@@ -89,6 +89,39 @@ export interface CellsEvent {
 	error: EditorErrorInfo | null;
 }
 
+/** Where a store's saving stands (Rust `save::SaveState`). */
+export type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict';
+
+/** Payload of the `editor://save` event, sent on every change of a store's save state. */
+export interface SaveEvent {
+	handle: number;
+	state: SaveState;
+	/** Why the last save failed (`error`, `conflict`). */
+	message: string | null;
+	/** When the store last saved (ISO 8601). */
+	saved_at: string | null;
+}
+
+export interface MaskFingerprint {
+	size: number;
+	mtime_ns: number;
+}
+
+/** What `editor_save` and `editor_resolve_conflict` report. */
+export interface SaveStatus {
+	state: SaveState;
+	saved_at: string | null;
+	fingerprint: MaskFingerprint | null;
+}
+
+/** What `editor_flush_all` did: stores saved, and `"<cond>/<base> (<kind>): <why>"` for each that was not. */
+export interface FlushReport {
+	saved: number;
+	failed: string[];
+}
+
+export type ConflictChoice = 'overwrite' | 'discard';
+
 export interface MemStats {
 	label_bytes: number;
 	dirty_bytes: number;
