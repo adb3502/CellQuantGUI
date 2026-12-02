@@ -401,3 +401,13 @@ def test_concurrent_import_exactly_one_wins(tmp_path, old_db):
         assert con.execute("SELECT COUNT(*) FROM activity_log").fetchone()[0] == 3
     finally:
         con.close()
+
+
+def test_restored_token_records_the_current_login(client, old_db):
+    """'Stay signed in' / engine restart: /auth/me alone must name the login."""
+    client.post(f"{BASE}/import-db", json={"path": str(old_db)})
+    token = _login(client).json()["access_token"]
+    current.set_current_login(None)  # a restarted engine has no login
+    r = client.get(f"{BASE}/me", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    assert current.get_current_login() == "alice"

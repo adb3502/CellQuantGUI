@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from cellquant.auth.auth import decode_access_token
+from cellquant.auth.current import set_current_login
 from cellquant.auth.database import get_user_by_id
 
 _bearer = HTTPBearer(auto_error=False)
@@ -55,6 +56,9 @@ async def get_current_user(
             detail="User not found or deactivated",
         )
 
+    # A restored or post-restart token never went through /login: name the login
+    # here so other people see who holds the GPU or a project.
+    set_current_login(user.username)
     return CurrentUser(id=user.id, username=user.username, role=user.role)
 
 

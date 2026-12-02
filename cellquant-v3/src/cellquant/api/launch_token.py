@@ -128,7 +128,9 @@ def install_launch_token(app: FastAPI) -> None:
     token = os.environ.get(TOKEN_ENV)
     if not token:
         return
-    access_log = logging.getLogger("uvicorn.access")
-    if not any(isinstance(f, _RedactTokenFilter) for f in access_log.filters):
-        access_log.addFilter(_RedactTokenFilter(token))
+    # uvicorn.access logs HTTP requests; uvicorn.error logs WebSocket handshakes.
+    for name in ("uvicorn.access", "uvicorn.error"):
+        log = logging.getLogger(name)
+        if not any(isinstance(f, _RedactTokenFilter) for f in log.filters):
+            log.addFilter(_RedactTokenFilter(token))
     app.add_middleware(LaunchTokenMiddleware, token=token)

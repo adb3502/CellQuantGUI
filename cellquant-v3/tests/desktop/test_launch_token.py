@@ -235,3 +235,33 @@ def test_cors_exposes_headers_the_frontend_reads():
     r = TestClient(app).get("/h", headers={"Origin": "http://tauri.localhost"})
     exposed = {x.strip().lower() for x in r.headers["access-control-expose-headers"].split(",")}
     assert {"x-vmin", "x-vmax", "content-disposition"} <= exposed
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_token_never_reaches_the_error_log_on_websocket_handshakes(tmp_path, monkeypatch):
+    """uvicorn logs WebSocket handshakes (with the query string) on uvicorn.error."""
+    import logging
+
+    from cellquant.api.launch_token import install_launch_token
+
+    monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", TOKEN)
+    install_launch_token(create_app())
+    err_log = logging.getLogger("uvicorn.error")
+    seen = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    cap = Capture()
+    err_log.addHandler(cap)
+    monkeypatch.setattr(err_log, "level", logging.INFO)
+    try:
+        err_log.info('%s - "WebSocket %s" [accepted]', "127.0.0.1:1", f"/api/v1/ws/abc?lt={TOKEN}")
+        err_log.info("raw %s", TOKEN)
+    finally:
+        err_log.removeHandler(cap)
+    joined = "\n".join(seen)
+    assert TOKEN not in joined
+    assert "lt=***" in joined

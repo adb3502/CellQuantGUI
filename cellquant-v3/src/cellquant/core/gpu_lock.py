@@ -59,7 +59,9 @@ def release_gpu_memory() -> None:
     torch = sys.modules.get("torch")
     if torch is not None:
         try:
-            if torch.cuda.is_available():
+            # Only if CUDA is already initialised: synchronize() would otherwise
+            # create a context that pins VRAM for the engine's life.
+            if torch.cuda.is_available() and torch.cuda.is_initialized():
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
         except Exception as exc:
@@ -122,5 +124,7 @@ def gpu_slot(
         # Clear the note before unlocking: once unlocked, the next holder may
         # already have written its own note, which must not be deleted.
         lock_note.clear_note(paths.gpu_holder_path())
-        lock.release()
-        _thread_guard.release()
+        try:
+            lock.release()
+        finally:
+            _thread_guard.release()
