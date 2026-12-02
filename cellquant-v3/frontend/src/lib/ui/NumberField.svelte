@@ -55,6 +55,14 @@
 
 	const range = $derived({ min, max, allowEmpty });
 
+	function rounded(v: number | null): number | null {
+		if (v === null || decimals === undefined) return v;
+		let r = Number(v.toFixed(decimals));
+		if (min !== undefined) r = Math.max(min, r);
+		if (max !== undefined) r = Math.min(max, r);
+		return r;
+	}
+
 	function revert() {
 		text = formatNumber(value, decimals);
 		error = null;
@@ -69,16 +77,23 @@
 		}
 		error = null;
 		editing = false;
-		text = formatNumber(parsed.value, decimals);
-		if (parsed.value !== value) onchange(parsed.value);
+		// Send exactly what the field shows: 0.456 with decimals=2 is 0.46, not 0.456.
+		const next = rounded(parsed.value);
+		text = formatNumber(next, decimals);
+		if (next !== value) onchange(next);
 	}
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
 			e.preventDefault();
 			const parsed = parseNumber(text, { allowEmpty: true });
-			const from = parsed.ok && parsed.value !== null ? parsed.value : (value ?? min ?? 0);
-			const next = stepValue(from, e.key === 'ArrowUp' ? 1 : -1, step, e.shiftKey, range);
+			const from =
+				parsed.ok && parsed.value !== null
+					? parsed.value
+					: value !== null && Number.isFinite(value)
+						? value
+						: (min ?? 0);
+			const next = rounded(stepValue(from, e.key === 'ArrowUp' ? 1 : -1, step, e.shiftKey, range)) as number;
 			text = formatNumber(next, decimals);
 			error = null;
 			editing = false;
@@ -107,6 +122,10 @@
 			spellcheck="false"
 			{placeholder}
 			{disabled}
+			role="spinbutton"
+			aria-valuenow={value !== null && Number.isFinite(value) ? value : undefined}
+			aria-valuemin={min}
+			aria-valuemax={max}
 			aria-label={label}
 			aria-invalid={error ? 'true' : 'false'}
 			aria-describedby={error ? errorId : undefined}

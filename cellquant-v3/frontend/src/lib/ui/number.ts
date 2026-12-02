@@ -8,15 +8,28 @@ export interface NumberRange {
 
 export type ParsedNumber = { ok: true; value: number | null } | { ok: false; message: string };
 
-// An optional sign, then digits with or without correct thousands commas, an optional fraction
-// and an optional exponent. Hex, Infinity and stray commas are not numbers here.
-const NUMBER = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+// An optional sign, digits with an optional dot fraction (".5" and "5." included), an optional
+// exponent. No grouping separators, hex, Infinity or NaN.
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+// A decimal comma: one comma between digits, no dot, no exponent.
+const DECIMAL_COMMA = /^([+-]?\d+),(\d+)$/;
 
+/**
+ * A dot is the decimal separator and grouping separators are never accepted (review I-7: "0,500"
+ * must never become 500). A single comma counts as a decimal comma only when there is no dot and
+ * the part after it is not exactly three digits, which could be a thousands group; anything else
+ * containing a comma is refused with "Use a dot for decimals".
+ */
 export function parseNumber(text: string, o: NumberRange): ParsedNumber {
-	const t = text.trim();
+	let t = text.trim();
 	if (t === '') return o.allowEmpty ? { ok: true, value: null } : { ok: false, message: 'Enter a number' };
-	if (!NUMBER.test(t) || !/\d/.test(t)) return { ok: false, message: 'Enter a number' };
-	const value = Number(t.replace(/,/g, ''));
+	if (t.includes(',')) {
+		const m = DECIMAL_COMMA.exec(t);
+		if (!m || m[2].length === 3) return { ok: false, message: 'Use a dot for decimals' };
+		t = `${m[1]}.${m[2]}`;
+	}
+	if (!NUMBER.test(t)) return { ok: false, message: 'Enter a number' };
+	const value = Number(t);
 	if (!Number.isFinite(value)) return { ok: false, message: 'Enter a number' };
 	if (o.min !== undefined && value < o.min) return { ok: false, message: `Must be at least ${o.min}` };
 	if (o.max !== undefined && value > o.max) return { ok: false, message: `Must be at most ${o.max}` };

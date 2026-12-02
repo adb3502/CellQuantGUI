@@ -94,6 +94,29 @@ describe('NumberField', () => {
 		expect(el.placeholder).toBe('auto');
 	});
 
+	it('never emits NaN, and sends the value it shows when decimals round it', () => {
+		const onchange = vi.fn();
+		const { target } = render(NumberField, { value: NaN, min: 2, decimals: 2, label: 'Flow', onchange });
+		const el = input(target);
+		expect(el.getAttribute('role')).toBe('spinbutton');
+		key(el, 'ArrowUp');
+		expect(onchange).toHaveBeenLastCalledWith(3);
+		type(el, '2.456');
+		key(el, 'Enter');
+		expect(onchange).toHaveBeenLastCalledWith(2.46);
+		for (const [v] of onchange.mock.calls) expect(Number.isFinite(v)).toBe(true);
+	});
+
+	it('refuses a decimal comma that could be a thousands group', () => {
+		const onchange = vi.fn();
+		const { target } = render(NumberField, { value: 1, label: 'Flow', onchange });
+		const el = input(target);
+		type(el, '0,500');
+		key(el, 'Enter');
+		expect(onchange).not.toHaveBeenCalled();
+		expect(target.querySelector('.cq-number-error')!.textContent).toBe('Use a dot for decimals');
+	});
+
 	it('shows its unit and passes data-testid and class through', () => {
 		const { target } = render(NumberField, { value: 2, unit: 'px', label: 'Radius', onchange: () => {}, class: 'wide', 'data-testid': 'radius' });
 		const root = target.querySelector('[data-testid=radius]')!;
