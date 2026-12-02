@@ -1,8 +1,8 @@
 """Schemas for the ROI editor endpoints."""
 
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class EditorChannel(BaseModel):
@@ -56,3 +56,24 @@ class CommitResponse(BaseModel):
     fingerprint: MaskFingerprint
     n_cells: int
     saved_at: str
+
+
+class OpRequest(BaseModel):
+    """A Mask-menu operation on the committed mask of one image."""
+    condition: str
+    base_name: str
+    kind: Literal["cell", "nuclear", "video", "tracked"]
+    op: Literal["dilate", "erode", "smooth", "fill_holes", "clean_small"]
+    # The cells to act on; empty means every cell.
+    cell_ids: List[Annotated[int, Field(ge=1, le=2**31 - 1)]] = Field(default_factory=list, max_length=5_000_000)
+    iterations: int = Field(1, ge=1, le=100)
+    sigma: float = Field(1.0, gt=0, le=50)
+    max_hole_size: Optional[int] = Field(None, ge=0)
+    min_size: int = Field(50, ge=0)
+    # The mask file the editor's store is reading; the op runs on exactly that file.
+    fingerprint: MaskFingerprint
+
+
+class OpResponse(BaseModel):
+    # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the op.
+    staged_path: str

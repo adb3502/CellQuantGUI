@@ -12,11 +12,33 @@ also unchanged; with a selection they act on the selected cells only.
 
 from __future__ import annotations
 
+import logging
+import os
+import re
+import stat
+import time
+import uuid
+from pathlib import Path
 from typing import Literal, Optional
 
 import numpy as np
+from fastapi import HTTPException
+
+from cellquant import paths
+from cellquant.api.schemas.editor import MaskFingerprint
+from cellquant.editor import commit
+
+logger = logging.getLogger(__name__)
 
 Op = Literal["dilate", "erode", "smooth", "fill_holes", "clean_small"]
+
+STAGED_NAME = re.compile(r"^[0-9a-f]{32}\.npy$")
+# A staged result nobody collected (the app was closed or the request timed out) goes after this long.
+STALE_STAGED_SECONDS = 3600
+# What the editor reads (see desktop/src-tauri/src/editor/npy.rs).
+EDITOR_DTYPES = {np.dtype(t) for t in ("u1", "u2", "i2", "i4", "u4", "i8", "u8")}
+NO_MASK = "This image has no mask yet"
+NOT_LABELS = "The mask is not a 2-D integer label image"
 OPS = ("dilate", "erode", "smooth", "fill_holes", "clean_small")
 
 
@@ -120,3 +142,71 @@ def _clean_small(masks, cell_ids, min_size):
     if doomed:
         new_masks[np.isin(masks, doomed)] = 0
     return new_masks
+
+
+def _sweep_staged(folder: Path) -> None:
+    """Delete staged results (``<32 hex>.npy``) older than an hour. Best effort;
+    only plain files with that exact name, so nothing else in the folder is touched."""
+    cutoff = time.time() - STALE_STAGED_SECONDS
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if STAGED_NAME.match(entry.name) and stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                os.unlink(entry.path)
+        except OSError:
+            logger.debug("could not remove stale staged file %s", entry.path)
+
+
+def _editor_dtype(out: np.ndarray, like: np.dtype) -> np.ndarray:
+    """``out`` in the mask's own dtype when that holds it, else one the editor can read."""
+    if out.dtype in EDITOR_DTYPES:
+        return out
+    top = int(out.max()) if out.size else 0
+    for dtype in (like, np.dtype("i4"), np.dtype("i8")):
+        if dtype in EDITOR_DTYPES and top <= np.iinfo(dtype).max:
+            return out.astype(dtype)
+    raise HTTPException(500, "The result has labels too large to store")
+
+
+def stage_op(session, condition: str, base_name: str, kind: str, op: Op, cell_ids: list[int],
+             fingerprint: MaskFingerprint, **params) -> Path:
+    """Run ``op`` on the committed mask and write the whole result to a new
+    ``<uuid>.npy`` in the per-user staged folder; return its path.
+
+    The mask file is read, never written, and nothing in the session changes:
+    the editor diffs the staged file into its own labels. The mask must be
+    exactly the file ``fingerprint`` names (``commit.Conflict`` otherwise); the
+    commit lock is held only while it is read, so a save is never held up by
+    the computation.
+    """
+    if kind == "tracked":
+        raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
+    target = commit.target_path(session, condition, base_name, kind)
+    with commit._target_lock(target):
+        current = commit.fingerprint(target)
+        if current is None:
+            raise HTTPException(404, NO_MASK)
+        if current != fingerprint:
+            raise commit.Conflict(current)
+        masks = np.load(target, allow_pickle=False)
+        if commit.fingerprint(target) != current:
+            raise commit.Conflict(commit.fingerprint(target))
+    if masks.ndim != 2 or masks.dtype.kind not in "iu":
+        raise HTTPException(422, NOT_LABELS)
+    out = _editor_dtype(np.ascontiguousarray(apply_op(masks, op, cell_ids, **params)), masks.dtype)
+    del masks
+
+    folder = paths.staged_dir()
+    _sweep_staged(folder)
+    path = folder / f"{uuid.uuid4().hex}.npy"
+    try:
+        with open(path, "xb") as f:  # exclusive: never follows or overwrites anything that is there
+            np.save(f, out)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path

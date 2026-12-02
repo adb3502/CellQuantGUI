@@ -8,7 +8,10 @@ from cellquant.api.dependencies import get_session_manager
 from cellquant.editor.ops import apply_op
 
 # mask_utils uses skimage's deprecated binary_dilation/erosion; that code is moved, not changed.
-pytestmark = pytest.mark.filterwarnings("ignore:.*binary_(dilation|erosion).*:FutureWarning")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:.*binary_(dilation|erosion).*:FutureWarning"),
+    pytest.mark.filterwarnings("ignore:Parameter `min_size` is deprecated:FutureWarning"),  # remove_small_objects
+]
 
 REF = np.load(Path(__file__).parent / "fixtures" / "menu_ops_reference.npz")
 API = "/api/v1"

@@ -14,10 +14,11 @@ from fastapi.responses import JSONResponse
 
 from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
-from cellquant.api.schemas.editor import CommitRequest, CommitResponse, PrepareResponse
+from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
+from cellquant.editor import ops as ops_mod
 from cellquant.editor import sources
 
 logger = logging.getLogger(__name__)
@@ -82,3 +83,30 @@ async def commit(session_id: str, body: CommitRequest):
     except Exception:  # noqa: BLE001
         logger.exception("logging the edit of %s/%s failed", body.condition, body.base_name)
     return result
+
+
+@router.post(
+    "/{session_id}/op",
+    response_model=OpResponse,
+    responses={409: {"description": "The mask is not the file the editor is reading; body has `current`"}},
+)
+def run_op(session_id: str, body: OpRequest):
+    """Run a Mask-menu operation on the committed mask and stage the result.
+
+    Sync, so it runs in the threadpool (a whole-image operation takes a
+    while). 423 for a read-only session (a POST, so ``get_session`` refuses
+    it), 404 when there is no mask, 400 for a tracked mask, 409 with the
+    mask's ``current`` fingerprint when it is not the one in the request.
+    The result is a file in the per-user staged folder; nothing is written
+    to the project.
+    """
+    session = get_session(session_id)
+    params = {"iterations": body.iterations, "sigma": body.sigma,
+              "max_hole_size": body.max_hole_size, "min_size": body.min_size}
+    try:
+        staged = ops_mod.stage_op(session, body.condition, body.base_name, body.kind, body.op,
+                                  body.cell_ids, body.fingerprint, **params)
+    except commit_mod.Conflict as exc:
+        current = exc.current.model_dump() if exc.current is not None else None
+        return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})
+    return OpResponse(staged_path=str(staged))
