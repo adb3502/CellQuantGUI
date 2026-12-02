@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,3 +69,46 @@ class UsageRowOut(BaseModel):
     username: str
     units: int
     requests: int
+
+
+class KbParamOut(BaseModel):
+    """What an Explain popover shows; the assistant gets the full notes."""
+
+    id: str
+    label: str
+    screen: str
+    control: str
+    type: str
+    default: Any
+    choices: Optional[list[str]]
+    range: Optional[list[float]]
+    unit: str
+    plain: str
+    when_to_change: str
+
+
+class KbParametersResponse(BaseModel):
+    version: str
+    params: list[KbParamOut]
+
+
+class KbScreenOut(BaseModel):
+    id: str
+    route: str
+    title: str
+    purpose: str
+    steps: list[str]
+
+
+class KbControlOut(BaseModel):
+    id: str
+    screen: str
+    label: str
+    anchor: str
+    param_id: Optional[str]
+
+
+class KbScreensResponse(BaseModel):
+    version: str
+    screens: list[KbScreenOut]
+    controls: list[KbControlOut]

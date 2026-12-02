@@ -1,0 +1,84 @@
+# Concepts the assistant explains. One table per concept id: title, text.
+# "background.<method>" must exist for every background method the code offers.
+# Every statement was checked against the code (core/quantification/*,
+# tasks/worker.py, api/routers/export.py). Keep it so.
+
+[ctcf]
+title = "CTCF (corrected total cell fluorescence)"
+text = "CTCF is a cell's total brightness in one channel minus the background it sits on: the sum of all its pixel values minus its area times the background level. Values below zero are set to zero. CellQuant also reports the mean corrected fluorescence (CTCF divided by area), an error estimate, and flags cells that contain saturated pixels or are among the dimmest of their image."
+
+[background]
+title = "Background estimation"
+text = "Every image has some glow that does not come from the cells: camera offset, out-of-focus light and medium autofluorescence. CellQuant estimates it from the cell-free pixels and subtracts it in the CTCF. Local methods give each cell its own background from its surroundings; surface methods model a smoothly varying background; the global method uses one value per image. When cells cover nearly the whole image, CellQuant falls back to the dimmest 1 percent of pixels and marks that background as low confidence."
+
+["background.auto"]
+title = "Background: Auto"
+text = "Chooses a method for each image. If cells cover more than 80 percent of the image it uses the masked annular ring. Otherwise, if the background is very uneven (its spread is more than 30 percent of its mean) it fits a polynomial surface, and in all other cases it uses the Voronoi method."
+
+["background.annular_ring"]
+title = "Background: Annular ring"
+text = "For each cell, the median of a ring of background pixels around it, 5 pixels wide and starting 2 pixels outside the cell edge. Pixels of other cells are never used. A cell with no background pixels near it gets the median of all background pixels in the image."
+
+["background.masked_annular_ring"]
+title = "Background: Masked annular ring"
+text = "The same ring around each cell as the annular ring, excluding pixels of neighbouring cells. In this version it gives exactly the same values as the annular ring, because that ring already leaves out every cell pixel."
+
+["background.voronoi"]
+title = "Background: Voronoi partition"
+text = "Every background pixel is assigned to its nearest cell, and each cell's background is the median of its own share. Pixels closer than 10 pixels to any cell are skipped to avoid glow from the cells themselves, unless that leaves too few pixels."
+
+["background.rolling_ball"]
+title = "Background: Rolling ball"
+text = "Builds a smooth background surface by removing every bright feature smaller than a 50-pixel-radius disk, then uses the median of that surface under each cell. It suits uneven illumination."
+
+["background.white_tophat"]
+title = "Background: White top-hat"
+text = "Subtracts the bright small features (the top-hat, with a 50-pixel-radius disk) from the image and uses what remains as the background surface. In this version this gives the same surface as the rolling ball."
+
+["background.polynomial_surface"]
+title = "Background: Polynomial surface"
+text = "Fits a smooth curved surface (a third-degree polynomial) to up to 10,000 background pixels and uses the median of that surface under each cell. It suits illumination that changes gradually across the field."
+
+["background.global_roi"]
+title = "Background: Global ROI (median)"
+text = "One background value per image: the median of all pixels outside the cells. It is simple and robust when the background is even."
+
+[mad_outliers]
+title = "Outlier flags (MAD)"
+text = "Within each condition, CellQuant scores every cell's area and every marker's CTCF with a robust z-score: 0.6745 times the distance from the median, divided by the median absolute deviation. A cell scoring above the outlier threshold (default 3.5) is flagged for that measurement. Flags never delete cells, but exports from the Results screen leave flagged cells out unless you choose to include outliers."
+
+[jc1_ratio]
+title = "JC-1 ratio"
+text = "JC-1 is a dye whose red signal (aggregates) rises and green signal (monomers) falls with mitochondrial membrane potential. The ratio is the red CTCF divided by the green CTCF of each cell: a higher ratio means more polarised, healthier mitochondria. Cells with zero or negative CTCF in either channel must be removed first, because their ratio is meaningless."
+
+[mask]
+title = "Mask"
+text = "A mask is an image of the same size as the original in which every pixel of a cell carries that cell's number and background pixels are 0. CellQuant saves one mask per image set in the masks folder of the experiment's output folder, and measures cells only through their masks. Masks can be corrected by hand in the mask editor."
+
+[roi]
+title = "ROI (region of interest)"
+text = "An ROI is one outlined region, such as a cell, in the format that ImageJ and Fiji use. CellQuant's cell masks can be converted to and from ImageJ ROI sets, so outlines can be checked or edited in Fiji."
+
+[condition]
+title = "Condition"
+text = "A condition is one subfolder of the experiment folder, holding the images of one treatment or group. CellQuant groups results, statistics and outlier flags by condition."
+
+[image_set]
+title = "Image set"
+text = "An image set is one field of view: the files that share a base name inside a condition folder, one file per channel. Each image set gets one mask."
+
+[channel_suffix]
+title = "Channel suffix"
+text = "The end of a file name that says which channel it holds, for example DAPI in A1_DAPI.tif. CellQuant finds the suffixes when it scans the folder and lists them in the channel table on the Experiment screen, where you give each one a role and a name."
+
+[flat_field]
+title = "Flat-field and dark-frame correction"
+text = "Microscope images are often brighter in the centre than at the edges, and every camera adds its own offset. A dark frame (no light) is subtracted and a flat-field image (an even, uniform sample) is divided out, giving corrected = (raw - dark) / flat. CellQuant applies this only to the images it measures; cells are found on the uncorrected images."
+
+[qc_filters]
+title = "QC filters"
+text = "Before measuring, CellQuant can leave out cells that are probably not single, whole cells: cells touching the image edge (on by default), and cells outside chosen limits of solidity, eccentricity, circularity or aspect ratio (off by default). The masks themselves are not changed, and the results report how many cells each filter removed."
+
+[cellpose_sam]
+title = "Cellpose-SAM"
+text = "Cellpose is the deep-learning tool CellQuant uses to outline cells. Cellpose-SAM, the default model, is a generalist trained on many cell types, stains and microscopes, so it usually works without a cell diameter. It is the only model built into the version of Cellpose that CellQuant uses."

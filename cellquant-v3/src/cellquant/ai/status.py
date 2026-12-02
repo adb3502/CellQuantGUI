@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cellquant.ai.kb import load_kb
 from cellquant.ai.messages import MESSAGES
 from cellquant.ai.notice import NOTICE_VERSION, notice_text
 from cellquant.ai.providers import provider_health
@@ -30,5 +31,5 @@ async def compute_status(user: CurrentUser) -> AiStatusResponse:
         previews_enabled=settings.previews_enabled,
         used_today=await units_today(user.id),
         daily_budget=settings.daily_budget,
-        kb_version=None,
+        kb_version=load_kb().version,
     )

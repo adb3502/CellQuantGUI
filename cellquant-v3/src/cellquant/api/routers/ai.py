@@ -1,8 +1,9 @@
-"""AI assistant endpoints: status, consent and the administrator's settings.
+"""AI assistant endpoints: knowledge base, status, consent and the administrator's settings.
 
-Every route needs a login (and, like every engine route, the per-launch
-token); ``/ai/admin/*`` needs the admin role. No route returns the API key
-or any part of it, and no route reads or writes a project session.
+Like every engine route, all of them need the per-launch token. All but
+``/ai/kb/*`` (static notes shipped with the app) also need a login, and
+``/ai/admin/*`` needs the admin role. No route returns the API key or any
+part of it, and no route reads or writes a project session.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 
 from cellquant.ai import secrets
 from cellquant.ai.config import AiSettings
+from cellquant.ai.kb import load_kb
 from cellquant.ai.notice import NOTICE_VERSION
 from cellquant.ai.providers import provider_health
 from cellquant.ai.status import compute_status
@@ -26,6 +28,11 @@ from cellquant.api.schemas.ai import (
     AiStatusResponse,
     ApiKeyRequest,
     ConsentRequest,
+    KbControlOut,
+    KbParametersResponse,
+    KbParamOut,
+    KbScreenOut,
+    KbScreensResponse,
     UsageRowOut,
 )
 from cellquant.auth import activity as act
@@ -39,6 +46,35 @@ _KEY_FORMAT_INVALID = (
     "That is not an Anthropic API key. A key starts with sk-ant- followed by at least "
     "20 letters, digits, - or _."
 )
+
+
+@router.get("/kb/parameters", response_model=KbParametersResponse)
+async def kb_parameters():
+    """Every parameter's plain-language note, for the Explain buttons.
+
+    Needs no login, provider or consent (the launch token still applies):
+    the notes are static text shipped with the app.
+    """
+    kb = load_kb()
+    return KbParametersResponse(version=kb.version, params=[
+        KbParamOut(id=p.id, label=p.label, screen=p.screen, control=p.control, type=p.type,
+                   default=p.default, choices=p.choices, range=list(p.range) if p.range else None,
+                   unit=p.unit, plain=p.plain, when_to_change=p.when_to_change)
+        for p in kb.params.values()
+    ])
+
+
+@router.get("/kb/screens", response_model=KbScreensResponse)
+async def kb_screens():
+    """The screens and the controls the assistant can point at."""
+    kb = load_kb()
+    return KbScreensResponse(
+        version=kb.version,
+        screens=[KbScreenOut(id=s.id, route=s.route, title=s.title, purpose=s.purpose, steps=list(s.steps))
+                 for s in kb.screens.values()],
+        controls=[KbControlOut(id=c.id, screen=c.screen, label=c.label, anchor=c.anchor, param_id=c.param_id)
+                  for c in kb.controls.values()],
+    )
 
 
 @router.get("/status", response_model=AiStatusResponse)
