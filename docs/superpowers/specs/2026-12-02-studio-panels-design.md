@@ -214,9 +214,9 @@ Panels have no shadow. Nothing uses `backdrop-filter`.
 |---|---|
 | `--cq-z-sticky` | 10 |
 | `--cq-z-float` | 100 |
-| `--cq-z-menu` | 1000 |
-| `--cq-z-toast` | 1100 |
-| `--cq-z-dialog` | 1200 |
+| `--cq-z-dialog` | 1000 |
+| `--cq-z-menu` | 1100 |
+| `--cq-z-toast` | 1200 (menus, toasts, palette and tooltips stack above dialogs) |
 | `--cq-z-palette` | 1300 |
 | `--cq-z-tooltip` | 1400 |
 

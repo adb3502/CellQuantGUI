@@ -109,9 +109,9 @@ const EXPECTED: Record<string, string> = {
 	// 7.7 layers
 	'--cq-z-sticky': '10',
 	'--cq-z-float': '100',
-	'--cq-z-menu': '1000',
-	'--cq-z-toast': '1100',
-	'--cq-z-dialog': '1200',
+	'--cq-z-dialog': '1000',
+	'--cq-z-menu': '1100',
+	'--cq-z-toast': '1200',
 	'--cq-z-palette': '1300',
 	'--cq-z-tooltip': '1400'
 };
@@ -147,6 +147,15 @@ describe('Studio Panels tokens', () => {
 		for (const [name, value] of Object.entries(EXPECTED)) {
 			expect(tokenValue(tokensCss, name, DARK_ROOT), name).toBe(value);
 		}
+	});
+
+	it('menus, toasts, the palette and tooltips stack above dialogs', () => {
+		// A menu or select popup opened inside a dialog must be usable; a toast raised by a dialog's
+		// action must show over it (review N-5).
+		const z = (n: string) => Number(tokenValue(tokensCss, `--cq-z-${n}`, DARK_ROOT));
+		for (const above of ['menu', 'toast', 'palette', 'tooltip']) expect(z(above), above).toBeGreaterThan(z('dialog'));
+		expect(z('tooltip')).toBeGreaterThan(z('menu'));
+		expect(z('dialog')).toBeGreaterThan(z('float'));
 	});
 
 	it('reduced motion zeroes every duration', () => {
@@ -224,6 +233,10 @@ describe('legacy bridge: readable accent buttons', () => {
 			return !selectors.includes(sel);
 		});
 		expect(missing).toEqual([]);
+	});
+
+	it('disabled accent buttons get the dark text too (the login button while the engine starts)', () => {
+		expect(bridgeRule![1]).not.toMatch(/:not\(:disabled\)/);
 	});
 
 	it('--accent-hover is a distinct colour', () => {

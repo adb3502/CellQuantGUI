@@ -56,11 +56,12 @@
 }
 
 /* Unmigrated buttons set white text on --accent, which is amber now (about 1.7:1). Until each
-   screen migrates, they get the primary button's dark-on-amber text (mockup #1B1606).
+   screen migrates, they get the primary button's dark-on-amber text (mockup #1B1606), disabled
+   ones too (they stay amber, only faded).
    !important: Svelte's scoped selectors are more specific than anything global here. */
 /* accent-buttons */ html.dark :is(.btn-primary, .login-btn, .btn-apply, .collapsible-header .badge,
   .style-btn.active, .toggle-btn.active, .play-btn, .player-btn.play, .btn-export.primary,
-  .ol-zoom button:hover):not(:disabled) {
+  .ol-zoom button:hover) {
   color: var(--cq-on-accent) !important;
 }
 

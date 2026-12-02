@@ -107,9 +107,10 @@
 	/* 7.7 layers */
 	--cq-z-sticky: 10;
 	--cq-z-float: 100;
-	--cq-z-menu: 1000;
-	--cq-z-toast: 1100;
-	--cq-z-dialog: 1200;
+	/* Dialogs sit under menus, toasts, the palette and tooltips, so those work from inside a dialog. */
+	--cq-z-dialog: 1000;
+	--cq-z-menu: 1100;
+	--cq-z-toast: 1200;
 	--cq-z-palette: 1300;
 	--cq-z-tooltip: 1400;
 }

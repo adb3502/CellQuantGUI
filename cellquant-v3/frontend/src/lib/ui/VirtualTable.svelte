@@ -178,30 +178,43 @@
 
 	// ── selection and keyboard ─────────────────────────────────────
 	// The selection is by index within the current rows. When the rows change under it (a new
-	// version, invalidate(), another sort or source: review I-3) it follows its rows by key if the
-	// source has keys, and is cleared otherwise. Indices past the end are always dropped.
+	// version, invalidate(), another sort or source: review I-3) it never silently shrinks:
+	// - "all rows" (Ctrl+A) stays all rows;
+	// - with row keys, and a key known for every selected row, it follows its rows by key;
+	// - otherwise it is cleared and the person is told.
+	// Any selection the person makes replaces whatever was still being looked for. Indices past the
+	// end are always dropped.
 	let internal = $state<Set<number>>(new Set());
 	let active = $state(-1);
 	let anchor = -1;
 	let allSelected = false;
 	const selected = $derived(selection ?? internal);
 
-	let selKeys = new Map<number, RowKey>(); // keys of the selected rows that were loaded
+	let selKeys = new Map<number, RowKey>(); // keys of the selected rows, as rows load
 	let activeKey: RowKey | null = null;
-	let pendingKeys = new Set<RowKey>(); // selected rows not found again yet after a change
+	// Selected rows not found again yet after a change. (Duplicate keys collapse: the first row
+	// with that key is the one found.)
+	let pendingKeys = new Set<RowKey>();
 	let pendingActive: RowKey | null = null;
+
+	/** Emits that the table makes itself (following rows, clamping) keep what is still pending. */
+	const SYSTEM = true;
 
 	function keyAt(i: number): RowKey | null {
 		const row = source.keyOf && i >= 0 ? source.get(i) : undefined;
 		return row ? source.keyOf!(row) : null;
 	}
 
-	function emit(sel: Set<number>, act: number, all = false) {
+	function emit(sel: Set<number>, act: number, all = false, system = false) {
+		if (!system) {
+			pendingKeys = new Set();
+			pendingActive = null;
+		}
 		internal = sel;
 		active = act;
 		allSelected = all;
 		selKeys = new Map();
-		if (source.keyOf) {
+		if (source.keyOf && !all) {
 			for (const i of sel) {
 				const k = keyAt(i);
 				if (k !== null) selKeys.set(i, k);
@@ -211,6 +224,16 @@
 		onselect?.(sel, act);
 	}
 
+	// Rows selected while not loaded get their keys when they load (bounded work per page).
+	function fillKeys() {
+		if (!source.keyOf || allSelected || selKeys.size >= internal.size || internal.size > MAX_COPY_ROWS * 2) return;
+		for (const i of internal) {
+			if (selKeys.has(i)) continue;
+			const k = keyAt(i);
+			if (k !== null) selKeys.set(i, k);
+		}
+	}
+
 	const allRows = (n: number) => new Set(Array.from({ length: n }, (_, k) => k));
 
 	function rowsChanged() {
@@ -218,26 +241,33 @@
 		if (allSelected) {
 			pendingKeys = new Set();
 			pendingActive = null;
-			emit(allRows(count), -1, true);
+			emit(allRows(count), -1, true, SYSTEM);
 			return;
 		}
-		const keyed = !!source.keyOf;
-		pendingKeys = keyed ? new Set(selKeys.values()) : new Set();
-		pendingActive = keyed ? activeKey : null;
-		emit(new Set(), -1);
+		const had = internal.size > 0;
+		const followable = !!source.keyOf && selKeys.size === internal.size;
+		pendingKeys = followable ? new Set(selKeys.values()) : new Set();
+		pendingActive = followable ? activeKey : null;
+		emit(new Set(), -1, false, SYSTEM);
+		if (!followable && had) showToast('Selection cleared because the table changed', 'info');
 		remap();
 	}
 
-	// Find rows selected before the change among the rows loaded now.
+	// Find rows selected before the change among the rows loaded now. Once every row is loaded,
+	// keys that were not found are gone from the table and are dropped.
 	function remap() {
 		const keyOf = source.keyOf;
 		if (!keyOf || (pendingKeys.size === 0 && pendingActive === null)) return;
 		const sel = new Set(internal);
 		let act = active;
 		let found = false;
+		let complete = true;
 		for (let i = 0; i < count && (pendingKeys.size > 0 || pendingActive !== null); i++) {
 			const row = source.get(i);
-			if (!row) continue;
+			if (!row) {
+				complete = false;
+				continue;
+			}
 			const k = keyOf(row);
 			if (pendingKeys.delete(k)) {
 				sel.add(i);
@@ -249,12 +279,16 @@
 				found = true;
 			}
 		}
-		if (found) emit(sel, act);
+		if (complete) {
+			pendingKeys = new Set();
+			pendingActive = null;
+		}
+		if (found) emit(sel, act, false, SYSTEM);
 	}
 
 	function clampTo(n: number) {
 		if (allSelected) {
-			if (internal.size !== n) emit(allRows(n), Math.min(active, n - 1), true);
+			if (internal.size !== n) emit(allRows(n), Math.min(active, n - 1), true, SYSTEM);
 			return;
 		}
 		let dropped = false;
@@ -266,7 +300,7 @@
 		if (!dropped && active < n) return;
 		const act = active < n ? active : sel.size ? Math.max(...sel) : n - 1;
 		anchor = Math.min(anchor, n - 1);
-		emit(sel, act);
+		emit(sel, act, false, SYSTEM);
 	}
 
 	let seen: { epoch: number; source: RowSource; col?: string; desc?: boolean } | null = null;
@@ -285,7 +319,10 @@
 	$effect(() => {
 		void $loadedStore;
 		void count;
-		untrack(remap);
+		untrack(() => {
+			fillKeys();
+			remap();
+		});
 	});
 
 	function moveTo(index: number, extend: boolean) {
@@ -303,10 +340,18 @@
 		scrollTop = scrollRowIntoView(grid, i, rowHeight, viewport, headerHeight);
 	}
 
+	// A spreadsheet runs pasted text that starts with these as a formula (or, for a lone quote,
+	// swallows the tabs and rows after it). Names come from dataset folders, so such text is
+	// prefixed with an apostrophe; numbers, and strings that are numbers ("-3.25"), never are.
+	const FORMULA_START = /^[=+\-@\t\r"]/;
+
 	function cellText(c: Column, row: Row): string {
 		const v = row[c.id];
 		if (v === null || v === undefined) return '';
-		return String(v).replace(/[\t\r\n]+/g, ' ');
+		const text = String(v);
+		const isNumber = typeof v === 'number' || (text.trim() !== '' && Number.isFinite(Number(text)));
+		const safe = !isNumber && FORMULA_START.test(text) ? `'${text}` : text;
+		return safe.replace(/[\t\r\n]+/g, ' ');
 	}
 
 	const fmt = (n: number) => n.toLocaleString('en-US');

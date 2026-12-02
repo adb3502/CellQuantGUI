@@ -2,10 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { parseNumber, stepValue, formatNumber } from './number';
 
 describe('parseNumber', () => {
-	// The rule (review I-7; these values feed analysis settings): a dot is the decimal separator.
-	// Grouping separators are never accepted. A single comma is read as a decimal comma only when
-	// there is no dot and the part after it is not exactly three digits (which could be a thousands
-	// group); anything else with a comma is refused with "Use a dot for decimals".
+	// The rule (review I-7 and its ruling; these values feed analysis settings): ASCII digits, one
+	// optional leading sign, one optional dot, an optional exponent. Every comma is refused with
+	// "Use a dot for decimals".
 	const DOT = { ok: false, message: 'Use a dot for decimals' };
 	const NAN = { ok: false, message: 'Enter a number' };
 	it.each([
@@ -18,16 +17,17 @@ describe('parseNumber', () => {
 		['5.', 5],
 		['-.5', -0.5],
 		['0', 0],
-		['007', 7],
-		['1,5', 1.5],
-		['0,25', 0.25],
-		['-1,5', -1.5],
-		['12,3456', 12.3456]
+		['007', 7]
 	])('accepts %j as %d', (text, value) => {
 		expect(parseNumber(text, {})).toEqual({ ok: true, value });
 	});
 
 	it.each([
+		['1,5', DOT],
+		['0,25', DOT],
+		['-1,5', DOT],
+		['1,50', DOT],
+		['12,3456', DOT],
 		['0,500', DOT],
 		['00,500', DOT],
 		['1,500', DOT],
@@ -51,7 +51,9 @@ describe('parseNumber', () => {
 		['-Infinity', NAN],
 		['0x10', NAN],
 		['1e400', NAN],
-		['--1', NAN]
+		['--1', NAN],
+		['１２', NAN],
+		['١٢٣', NAN]
 	])('rejects %j', (text, result) => {
 		expect(parseNumber(text, {})).toEqual(result);
 	});

@@ -259,6 +259,115 @@ describe('VirtualTable selection when the rows change (review I-3)', () => {
 	});
 });
 
+describe('VirtualTable selection after a change, re-review N-1 and N-2', () => {
+	const keyOf = (r: Row) => r.CellID as number;
+
+	it('a selected row that is gone does not block later copies, and a new selection replaces the old one', async () => {
+		const KEYED = ROWS.slice(0, 200);
+		const props = reactive({ id: 'results', label: 'Results', columns: COLUMNS, source: arraySource(KEYED, { keyOf }), onselect: vi.fn() });
+		const m = render(VirtualTable, props);
+		const grid = m.target.querySelector('[role=grid]') as HTMLElement;
+		const rows = () => [...grid.querySelectorAll('[role=row][data-row]')] as HTMLElement[];
+		click(rows()[3]); // CellID 4
+		click(rows()[5], { ctrlKey: true }); // CellID 6
+		props.source = arraySource(KEYED.filter((r) => r.CellID !== 4), { keyOf }); // CellID 4 removed
+		await tickAll();
+		expect(props.onselect).toHaveBeenLastCalledWith(new Set([4]), 4); // CellID 6, one row up
+		click(rows()[0]);
+		key(grid, 'c', { ctrlKey: true });
+		await tickAll();
+		expect(clipboard).toBe('Cell\tCondition\tTMRM_CTCF\tis_dim\n1\tControl\t1000\ttrue');
+	});
+
+	it('rows from an old selection are never added back to a new one when their pages load', async () => {
+		const SORTED = ROWS.slice(0, 3000);
+		const { source } = pagedRows(SORTED, { perPage: 100 });
+		const keyed = { ...source, keyOf };
+		const props = reactive({ id: 'results', label: 'Results', columns: COLUMNS, source: keyed as RowSource, onselect: vi.fn() });
+		const m = render(VirtualTable, props);
+		await tickAll();
+		const grid = m.target.querySelector('[role=grid]') as HTMLElement;
+		const rows = () => [...grid.querySelectorAll('[role=row][data-row]')] as HTMLElement[];
+		click(rows()[2]); // CellID 3: after the re-sort below it is row 2997, not loaded
+		const reversed = pagedRows([...SORTED].reverse(), { perPage: 100 }).source;
+		props.source = { ...reversed, keyOf };
+		await tickAll();
+		click(rows()[0]); // a new selection
+		expect(props.onselect).toHaveBeenLastCalledWith(new Set([0]), 0);
+		grid.scrollTop = 2990 * 21;
+		grid.dispatchEvent(new Event('scroll'));
+		await tickAll();
+		expect(props.onselect).toHaveBeenLastCalledWith(new Set([0]), 0);
+		expect(grid.querySelector('[role=row][data-row="2997"]')!.getAttribute('aria-selected')).toBe('false');
+	});
+
+	it('a selection over rows that were not loaded is cleared, and the person is told, rather than shrunk', async () => {
+		const { source } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
+		const keyed: RowSource = { ...source, keyOf };
+		const t = table({ source: keyed });
+		await tickAll();
+		click(t.bodyRows()[0]);
+		key(t.grid, 'End', { shiftKey: true }); // rows 0 … 2999, most never loaded
+		expect((t.onselect.mock.lastCall![0] as Set<number>).size).toBe(3000);
+		source.invalidate(); // e.g. a re-sort
+		await tickAll();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+		expect(toastMock).toHaveBeenLastCalledWith('Selection cleared because the table changed', 'info');
+	});
+
+	it('Ctrl+A then one Ctrl+click is not silently shrunk either', async () => {
+		const { source } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
+		const t = table({ source: { ...source, keyOf } });
+		await tickAll();
+		key(t.grid, 'a', { ctrlKey: true });
+		click(t.bodyRows()[1], { ctrlKey: true });
+		source.invalidate();
+		await tickAll();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+		expect(toastMock).toHaveBeenLastCalledWith('Selection cleared because the table changed', 'info');
+	});
+
+	it('Ctrl+A survives a change as "all rows"', async () => {
+		const { source } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
+		const t = table({ source: { ...source, keyOf } });
+		await tickAll();
+		key(t.grid, 'a', { ctrlKey: true });
+		source.invalidate();
+		await tickAll();
+		expect((t.onselect.mock.lastCall![0] as Set<number>).size).toBe(3000);
+		expect(toastMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('VirtualTable copy is safe to paste into a spreadsheet', () => {
+	it('text that a spreadsheet would run as a formula gets a leading apostrophe; numbers never do', async () => {
+		const rows: Row[] = [
+			{ CellID: 1, Condition: '=HYPERLINK("http://x","y")', TMRM_CTCF: -12.5, is_dim: false },
+			{ CellID: 2, Condition: '+cmd', TMRM_CTCF: '-3.25', is_dim: false },
+			{ CellID: 3, Condition: '@SUM(A1)', TMRM_CTCF: 4, is_dim: false },
+			{ CellID: 4, Condition: '-x', TMRM_CTCF: 5, is_dim: false },
+			{ CellID: 5, Condition: '\tTabbed', TMRM_CTCF: 6, is_dim: false },
+			{ CellID: 6, Condition: '"quoted', TMRM_CTCF: 7, is_dim: false },
+			{ CellID: 7, Condition: 'Control', TMRM_CTCF: 8, is_dim: false }
+		];
+		const t = table({ source: arraySource(rows), columns: COLUMNS.map((c) => ({ ...c, format: undefined })) });
+		key(t.grid, 'a', { ctrlKey: true });
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		const cells = clipboard!.split('\n').slice(1).map((l) => l.split('\t'));
+		expect(cells.map((c) => c[1])).toEqual([
+			"'=HYPERLINK(\"http://x\",\"y\")",
+			"'+cmd",
+			"'@SUM(A1)",
+			"'-x",
+			"' Tabbed",
+			"'\"quoted",
+			'Control'
+		]);
+		expect(cells.map((c) => c[2])).toEqual(['-12.5', '-3.25', '4', '5', '6', '7', '8']);
+	});
+});
+
 describe('VirtualTable copy (review I-4)', () => {
 	it('copies every selected row from a paged source, loading the rows that are not cached', async () => {
 		const { source } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
