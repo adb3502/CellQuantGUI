@@ -6,15 +6,26 @@ pytest-asyncio, so ``async def`` tests would not run at all.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from typing import get_args
 
 import pytest
 
 from cellquant.ai.messages import MESSAGES
 from cellquant.ai.providers import get_provider, provider_health, set_provider_for_test
-from cellquant.ai.providers.base import Provider, ProviderError, UserTurn
+from cellquant.ai.providers.base import ErrorCode, Provider, ProviderError, Retract, UserTurn
 from cellquant.ai.providers.fake import FakeProvider, FakeStep
+from cellquant.ai.types import Usage
 
-from .conformance import NOT_APPLICABLE, PROVIDERS, SCENARIOS, Events, request
+from .conformance import (
+    BACKEND_ERROR_CODES,
+    NOT_APPLICABLE,
+    PROVIDERS,
+    SCENARIOS,
+    Events,
+    FakeBackend,
+    request,
+)
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
@@ -36,9 +47,96 @@ def test_scenario_list_is_complete():
     assert set(SCENARIOS) == {
         "plain_text", "streaming_deltas", "one_tool_call", "two_tool_calls_one_turn",
         "tool_results_one_user_message", "is_error_preserved", "untrusted_wrapper_verbatim",
-        "system_blocks_and_cache_marks", "max_tokens", "refusal", "cancel_within_2s", "timeout",
-        "auth_failure", "usage_mapped", "images_in_tool_result",
+        "system_blocks_and_cache_marks", "max_tokens", "refusal", "cancel_within_2s", "cancel_already_set",
+        "cancel_mid_stream", "cancel_during_tool_call", "timeout", "auth_failure", "error_codes",
+        "usage_on_error", "usage_on_cancel", "usage_mapped", "images_in_tool_result",
     }
+
+
+def test_error_codes_cover_the_protocol():
+    assert set(BACKEND_ERROR_CODES) | {"cancelled", "timeout"} == set(get_args(ErrorCode))
+
+
+def test_every_error_code_has_a_message_or_is_silent():
+    from cellquant.ai.messages import ERROR_MESSAGE_KEYS, SILENT_ERROR_CODES
+
+    assert set(ERROR_MESSAGE_KEYS) | SILENT_ERROR_CODES == set(get_args(ErrorCode))
+    assert not set(ERROR_MESSAGE_KEYS) & SILENT_ERROR_CODES
+    assert all(key in MESSAGES for key in ERROR_MESSAGE_KEYS.values())
+
+
+# ── The suite must fail broken providers ───────────────────────────
+
+
+class IgnoresCancel(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        return await super().step(req, on_event, asyncio.Event())  # never sees the person's cancel
+
+
+class DropsToolResult(FakeProvider):
+    def record(self, req):
+        super().record(req)
+        last = self.requests[-1].transcript[-1]
+        if isinstance(last, UserTurn) and last.tool_results:
+            self.requests[-1].transcript[-1] = UserTurn(last.text, last.tool_results[:-1])
+
+
+class SwapsCallIds(FakeProvider):
+    def record(self, req):
+        super().record(req)
+        last = self.requests[-1].transcript[-1]
+        if isinstance(last, UserTurn) and len(last.tool_results) > 1:
+            ids = [r.call_id for r in last.tool_results][::-1]
+            self.requests[-1].transcript[-1] = UserTurn(
+                last.text, [replace(r, call_id=i) for r, i in zip(last.tool_results, ids)])
+
+
+class MisreportsUsage(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        r = await super().step(req, on_event, cancel)
+        u = r.usage
+        return replace(r, usage=Usage(u.output_tokens, u.input_tokens, u.cache_write, u.cache_read))
+
+
+class SwallowsRefusal(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        async def no_retract(e):
+            if not isinstance(e, Retract):
+                await on_event(e)
+
+        r = await super().step(req, no_retract, cancel)
+        return replace(r, stop="end_turn") if r.stop == "refusal" else r
+
+
+class LosesFailureUsage(FakeProvider):
+    async def step(self, req, on_event, cancel):
+        try:
+            return await super().step(req, on_event, cancel)
+        except ProviderError as exc:
+            exc.usage = None
+            raise
+
+
+@pytest.mark.parametrize("broken, scenario", [
+    (IgnoresCancel, "cancel_within_2s"),
+    (IgnoresCancel, "cancel_mid_stream"),
+    (IgnoresCancel, "cancel_during_tool_call"),
+    (DropsToolResult, "tool_results_one_user_message"),
+    (DropsToolResult, "is_error_preserved"),
+    (SwapsCallIds, "tool_results_one_user_message"),
+    (MisreportsUsage, "usage_mapped"),
+    (MisreportsUsage, "one_tool_call"),
+    (MisreportsUsage, "max_tokens"),
+    (MisreportsUsage, "refusal"),
+    (SwallowsRefusal, "refusal"),
+    (LosesFailureUsage, "usage_on_cancel"),
+    (LosesFailureUsage, "usage_on_error"),
+    (LosesFailureUsage, "timeout"),
+])
+def test_suite_fails_broken_providers(broken, scenario):
+    provider = broken([])
+    with pytest.raises(AssertionError):
+        asyncio.run(asyncio.wait_for(SCENARIOS[scenario](provider, FakeBackend(provider)), 5))
 
 
 def test_fake_is_a_provider():

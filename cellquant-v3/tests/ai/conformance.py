@@ -9,7 +9,8 @@ every provider.
 
 A provider may skip a scenario only by listing it in ``NOT_APPLICABLE``,
 which ``test_not_applicable_lists_are_pinned`` pins, so the list cannot grow
-silently.
+silently. ``test_provider_conformance.py`` also runs deliberately broken
+providers through the suite to show that the scenarios fail them.
 """
 from __future__ import annotations
 
@@ -20,10 +21,11 @@ import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Protocol
+from typing import Awaitable, Callable, Protocol, get_args
 
 from cellquant.ai.providers.base import (
     AssistantTurn,
+    ErrorCode,
     ImagePart,
     Provider,
     ProviderError,
@@ -53,6 +55,8 @@ class Received:
     transcript_text: str
     tool_result_blocks: int  # tool results in the last user message
     error_result_blocks: int  # of those, the ones marked as errors
+    tool_result_ids: list[str]  # their call ids, in order
+    assistant_tool_call_ids: list[str]  # the call ids of the assistant message before them, in order
     images: int  # images in the last user message
     cache_marked: bool  # some system block asked for prompt caching
 
@@ -92,12 +96,16 @@ class FakeBackend:
         for req in self._provider.requests:
             last = req.transcript[-1] if req.transcript else None
             results = last.tool_results if isinstance(last, UserTurn) else []
+            before = req.transcript[-2] if len(req.transcript) >= 2 else None
+            calls = before.tool_calls if isinstance(before, AssistantTurn) else []
             out.append(Received(
                 system_texts=[b.text for b in req.system],
                 tool_names=[t.name for t in req.tools],
                 transcript_text=render_transcript(req.transcript),
                 tool_result_blocks=len(results),
                 error_result_blocks=sum(r.is_error for r in results),
+                tool_result_ids=[r.call_id for r in results],
+                assistant_tool_call_ids=[c.id for c in calls],
                 images=sum(len(r.images) for r in results),
                 cache_marked=any(b.cache_ttl for b in req.system),
             ))
@@ -126,8 +134,13 @@ TOOLS = [
     ToolSpec("get_settings", "Current settings.",
              {"type": "object", "properties": {"scope": {"type": "string"}}, "required": ["scope"]}),
 ]
-# What untrusted.wrap("t", {"n": "x"}) produces (plan Task 4).
+# What untrusted.wrap("t", {"n": "x"}) produces.
 WRAPPED = '<untrusted_data source="t">{"n": "x"}</untrusted_data>'
+# Distinct values in every field, so a swapped or dropped field is caught.
+USAGE = Usage(input_tokens=101, output_tokens=23, cache_read=37, cache_write=41)
+PARTIAL = Usage(input_tokens=57, output_tokens=7, cache_read=0, cache_write=3)
+
+
 def _green_png(size: int = 16) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -152,11 +165,15 @@ def request(transcript=None, timeout_s: float = 30.0) -> StepRequest:
 
 
 class Events:
-    def __init__(self):
+    def __init__(self, on_first_text: Callable[[], None] | None = None):
         self.items: list[ProviderEvent] = []
+        self._on_first_text = on_first_text
 
     async def __call__(self, event: ProviderEvent) -> None:
         self.items.append(event)
+        if isinstance(event, TextDelta) and self._on_first_text is not None:
+            callback, self._on_first_text = self._on_first_text, None
+            callback()
 
     def text(self) -> str:
         return "".join(e.text for e in self.items if isinstance(e, TextDelta))
@@ -164,15 +181,18 @@ class Events:
 
 async def step(provider: Provider, req: StepRequest, events: Events | None = None,
                cancel: asyncio.Event | None = None) -> StepResult:
-    return await provider.step(req, events or Events(), cancel or asyncio.Event())
+    return await provider.step(req, events if events is not None else Events(), cancel or asyncio.Event())
 
 
-async def expect_error(coro: Awaitable, code: str) -> ProviderError:
+async def expect_error(coro: Awaitable, code: str, within_s: float = 10.0) -> ProviderError:
+    """The ProviderError ``coro`` raises, which must come within ``within_s`` seconds."""
     try:
-        await coro
+        await asyncio.wait_for(coro, within_s)
     except ProviderError as exc:
         assert exc.code == code, (exc.code, code)
         return exc
+    except asyncio.TimeoutError:
+        raise AssertionError(f"no ProviderError({code!r}) within {within_s} s") from None
     raise AssertionError(f"expected ProviderError({code!r})")
 
 
@@ -202,9 +222,9 @@ async def streaming_deltas(provider, backend):
 
 
 async def one_tool_call(provider, backend):
-    backend.script([FakeStep(tool_calls=[("get_settings", {"scope": "segmentation"})])])
+    backend.script([FakeStep(tool_calls=[("get_settings", {"scope": "segmentation"})], usage=USAGE)])
     result = await step(provider, request())
-    assert result.stop == "tool_use"
+    assert result.stop == "tool_use" and result.usage == USAGE
     [call] = result.turn.tool_calls
     assert (call.name, call.input) == ("get_settings", {"scope": "segmentation"}) and call.id
 
@@ -221,7 +241,10 @@ async def tool_results_one_user_message(provider, backend):
     backend.script([FakeStep(text="Both read.")])
     results = [ToolResult("c1", WRAPPED), ToolResult("c2", WRAPPED)]
     await step(provider, request(tool_round_transcript(results)))
-    assert backend.received()[-1].tool_result_blocks == 2
+    got = backend.received()[-1]
+    assert got.tool_result_blocks == 2
+    # Every result answers a call of the assistant message just before it, in order.
+    assert got.tool_result_ids == got.assistant_tool_call_ids == ["c1", "c2"]
 
 
 async def is_error_preserved(provider, backend):
@@ -231,6 +254,7 @@ async def is_error_preserved(provider, backend):
     await step(provider, request(tool_round_transcript(results)))
     got = backend.received()[-1]
     assert (got.tool_result_blocks, got.error_result_blocks) == (2, 1)
+    assert got.tool_result_ids == ["c1", "c2"]
 
 
 async def untrusted_wrapper_verbatim(provider, backend):
@@ -248,17 +272,19 @@ async def system_blocks_and_cache_marks(provider, backend):
 
 
 async def max_tokens(provider, backend):
-    backend.script([FakeStep(text="A partial answ", tool_calls=[("get_current_screen", {})], stop="max_tokens")])
+    backend.script([FakeStep(text="A partial answ", tool_calls=[("get_current_screen", {})], stop="max_tokens",
+                             usage=USAGE)])
     result = await step(provider, request())
     assert result.stop == "max_tokens" and result.turn.text == "A partial answ"
     assert result.turn.tool_calls == []  # a truncated tool call is never run
+    assert result.usage == USAGE
 
 
 async def refusal(provider, backend):
-    backend.script([FakeStep(text="partial", stop="refusal")])
+    backend.script([FakeStep(text="partial", stop="refusal", usage=USAGE)])
     events = Events()
     result = await step(provider, request(), events)
-    assert result.stop == "refusal"
+    assert result.stop == "refusal" and result.usage == USAGE
     assert events.items and isinstance(events.items[-1], Retract)
 
 
@@ -267,15 +293,49 @@ async def cancel_within_2s(provider, backend):
     cancel = asyncio.Event()
     asyncio.get_running_loop().call_later(0.2, cancel.set)
     start = time.monotonic()
-    await expect_error(step(provider, request(), cancel=cancel), "cancelled")
+    await expect_error(step(provider, request(), cancel=cancel), "cancelled", within_s=2.0)
+    assert time.monotonic() - start < 2.0
+
+
+async def cancel_already_set(provider, backend):
+    backend.script([FakeStep(text="never")])
+    cancel = asyncio.Event()
+    cancel.set()
+    start = time.monotonic()
+    await expect_error(step(provider, request(), cancel=cancel), "cancelled", within_s=2.0)
+    assert time.monotonic() - start < 2.0
+
+
+async def cancel_mid_stream(provider, backend):
+    """Cancel after the first text arrived: the stream stops, no result is returned."""
+    backend.script([FakeStep(text="The flow threshold is a shape check.", stream_delay_s=30,
+                             failure_usage=PARTIAL)])
+    cancel = asyncio.Event()
+    events = Events(on_first_text=lambda: asyncio.get_running_loop().call_later(0.1, cancel.set))
+    start = time.monotonic()
+    exc = await expect_error(step(provider, request(), events, cancel), "cancelled", within_s=2.0)
+    assert time.monotonic() - start < 2.0
+    assert events.text() and events.text() != "The flow threshold is a shape check."
+    assert exc.usage == PARTIAL
+
+
+async def cancel_during_tool_call(provider, backend):
+    """Cancel while the model is producing a tool call: no tool call comes back."""
+    backend.script([FakeStep(text="Let me check.", tool_calls=[("get_settings", {"scope": "segmentation"})],
+                             stream_delay_s=30)])
+    cancel = asyncio.Event()
+    events = Events(on_first_text=lambda: asyncio.get_running_loop().call_later(0.1, cancel.set))
+    start = time.monotonic()
+    await expect_error(step(provider, request(), events, cancel), "cancelled", within_s=2.0)
     assert time.monotonic() - start < 2.0
 
 
 async def timeout(provider, backend):
-    backend.script([FakeStep(text="never", delay_s=30)])
+    backend.script([FakeStep(text="never", delay_s=30, failure_usage=PARTIAL)])
     start = time.monotonic()
-    await expect_error(step(provider, request(timeout_s=0.3)), "timeout")
+    exc = await expect_error(step(provider, request(timeout_s=0.3)), "timeout", within_s=2.0)
     assert time.monotonic() - start < 2.0
+    assert exc.usage == PARTIAL
 
 
 async def auth_failure(provider, backend):
@@ -283,11 +343,38 @@ async def auth_failure(provider, backend):
     await expect_error(step(provider, request()), "auth")
 
 
+# Codes a backend can produce by failing; "cancelled" and "timeout" come from
+# the engine's side and have their own scenarios.
+BACKEND_ERROR_CODES = tuple(c for c in get_args(ErrorCode) if c not in ("cancelled", "timeout"))
+
+
+async def error_codes(provider, backend):
+    for code in BACKEND_ERROR_CODES:
+        retry = 7.0 if code == "rate_limited" else None
+        backend.script([FakeStep(error=ProviderError(code, "from the backend", retry_after=retry))])
+        exc = await expect_error(step(provider, request()), code)
+        if code == "rate_limited":
+            assert exc.retry_after == 7.0
+
+
+async def usage_on_error(provider, backend):
+    backend.script([FakeStep(error=ProviderError("overloaded", "500"), failure_usage=PARTIAL)])
+    exc = await expect_error(step(provider, request()), "overloaded")
+    assert exc.usage == PARTIAL
+
+
+async def usage_on_cancel(provider, backend):
+    backend.script([FakeStep(text="never", delay_s=30, failure_usage=PARTIAL)])
+    cancel = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, cancel.set)
+    exc = await expect_error(step(provider, request(), cancel=cancel), "cancelled", within_s=2.0)
+    assert exc.usage == PARTIAL
+
+
 async def usage_mapped(provider, backend):
-    usage = Usage(input_tokens=100, output_tokens=20, cache_read=30, cache_write=40)
-    backend.script([FakeStep(text="ok", usage=usage)])
+    backend.script([FakeStep(text="ok", usage=USAGE)])
     result = await step(provider, request())
-    assert result.usage == usage
+    assert result.usage == USAGE
 
 
 async def images_in_tool_result(provider, backend):
@@ -302,6 +389,7 @@ SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
     for f in (
         plain_text, streaming_deltas, one_tool_call, two_tool_calls_one_turn, tool_results_one_user_message,
         is_error_preserved, untrusted_wrapper_verbatim, system_blocks_and_cache_marks, max_tokens, refusal,
-        cancel_within_2s, timeout, auth_failure, usage_mapped, images_in_tool_result,
+        cancel_within_2s, cancel_already_set, cancel_mid_stream, cancel_during_tool_call, timeout, auth_failure,
+        error_codes, usage_on_error, usage_on_cancel, usage_mapped, images_in_tool_result,
     )
 }

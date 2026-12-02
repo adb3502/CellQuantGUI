@@ -42,6 +42,18 @@ _CLEARED = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _restore_log_redaction():
+    """Key redaction patches the process-wide log-record factory; undo it after each test."""
+    from cellquant.ai import secrets as ai_secrets
+
+    factory = logging.getLogRecordFactory()
+    state = (ai_secrets._redacted, ai_secrets._factory_installed)
+    yield
+    logging.setLogRecordFactory(factory)
+    ai_secrets._redacted, ai_secrets._factory_installed = state
+
+
 @pytest.fixture
 def ai_env(tmp_path, monkeypatch):
     root = tmp_path / "ai data dir"

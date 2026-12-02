@@ -352,6 +352,78 @@ def test_version_format_and_line_ending_independence(tmp_path, monkeypatch):
     assert kbmod.load_kb.__wrapped__().version == v
 
 
+# ── Drift of statements in the prose ──────────────────────────────
+
+DEFAULT_IN_PROSE = re.compile(r"[Tt]he default(?: is|,) (-?[0-9][0-9.]*)")
+
+
+def test_defaults_quoted_in_notes_match_the_code():
+    checked = 0
+    for p in load_kb().params.values():
+        for text in (p.plain, p.when_to_change, p.pitfalls):
+            for m in DEFAULT_IN_PROSE.finditer(text):
+                assert p.default is not None and float(m.group(1).rstrip(".")) == float(p.default), (p.id, text)
+                checked += 1
+    assert checked >= 8  # flow, cell probability, min size, JC-1 area, response threshold, epochs, ...
+
+
+SRC_DIR = ROOT / "src" / "cellquant"
+
+
+def _py_text(*parts: str) -> str:
+    return "\n".join(f.read_text(encoding="utf-8") for f in sorted(SRC_DIR.joinpath(*parts).rglob("*.py")))
+
+
+def test_no_effect_claims_still_true():
+    """Fails the day someone wires a setting the notes say does nothing."""
+    kb = load_kb()
+    # Batch size: the app segments one image at a time.
+    assert kb.params["segmentation.batch_size"].no_effect
+    app_code = _py_text("tasks") + _py_text("api")
+    assert "segment_batch" not in app_code and "BatchPipeline" not in app_code
+    # Area IQR factor: copied into the QC config, never used to filter.
+    core = _py_text("core")
+    assert core.count("area_iqr_factor") == 1  # the dataclass field only
+    assert core.count("auto_area_thresholds(") == 1  # its definition only
+    # Nuclear / cytoplasm quantification flags: frontend only.
+    engine = "\n".join(f.read_text(encoding="utf-8") for f in sorted(SRC_DIR.rglob("*.py"))
+                       if "ai" not in f.relative_to(SRC_DIR).parts)
+    assert "isNuclearQuant" not in engine and "isCytoQuant" not in engine
+
+
+# ── Packaging ──────────────────────────────────────────────────────
+
+KB_FILES = ("__init__.py", "params.toml", "concepts.toml", "screens.toml", "params.generated.json",
+            "controls.generated.json")
+
+
+def test_kb_loads_from_an_installed_zip_layout(tmp_path):
+    """Read through importlib.resources: works from a zip, with no source tree."""
+    import zipfile
+
+    archive = tmp_path / "site packages.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.write(SRC_DIR / "__init__.py", "cellquant/__init__.py")
+        z.write(SRC_DIR / "ai" / "__init__.py", "cellquant/ai/__init__.py")
+        for name in KB_FILES:
+            z.write(SRC_DIR / "ai" / "kb" / name, f"cellquant/ai/kb/{name}")
+    code = "from cellquant.ai.kb import load_kb; kb = load_kb(); print(kb.version, len(kb.params))"
+    r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(archive)!r}); {code}"],
+                       capture_output=True, text=True, cwd=tmp_path, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == [load_kb().version, str(len(load_kb().params))]
+
+
+def test_kb_files_are_packaged():
+    """Hatch ships every file under src/cellquant that git does not ignore."""
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    wheel = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]
+    assert wheel["packages"] == ["src/cellquant"] and "exclude" not in wheel
+    r = subprocess.run(["git", "check-ignore", *[f"src/cellquant/ai/kb/{n}" for n in KB_FILES]],
+                       cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 1 and r.stdout == ""  # none ignored
+
+
 # ── Endpoints ──────────────────────────────────────────────────────
 
 

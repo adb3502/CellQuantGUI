@@ -133,7 +133,7 @@ async def put_admin_key(request: Request, user: CurrentUser = Depends(require_ad
     except (ValueError, ValidationError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         raise HTTPException(status_code=422, detail=_KEY_BODY_INVALID) from None
     try:
-        secrets.write_api_key(body.api_key)
+        secrets.write_api_key(body.api_key.get_secret_value())
     except ValueError:
         raise HTTPException(status_code=422, detail=_KEY_FORMAT_INVALID) from None
     await act.log(user, "ai_key_set", "ai", {}, request)

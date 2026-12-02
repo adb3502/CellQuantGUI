@@ -66,6 +66,9 @@ def test_non_admin_cannot_change_settings(client):
     assert put_key(client, bob, KEY).status_code == 403
     assert client.delete(f"{API}/ai/admin/key", headers=bob).status_code == 403
     assert client.get(f"{API}/ai/admin/usage", headers=bob).status_code == 403
+    for method, url in (("GET", "settings"), ("PUT", "settings"), ("PUT", "key"), ("DELETE", "key"),
+                        ("GET", "usage")):
+        assert client.request(method, f"{API}/ai/admin/{url}").status_code == 401  # not signed in
     assert not paths.ai_key_path().exists()
 
 

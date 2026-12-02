@@ -25,10 +25,12 @@ import math
 import tomllib
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
-KB_DIR = Path(__file__).parent
+# Read through importlib.resources, so the files are found wherever the package
+# is installed (a wheel, the desktop engine's site-packages, even a zip).
+KB_DIR = resources.files(__name__)
 
 # The files whose content defines the knowledge base, in hashing order.
 VERSIONED_FILES = ("params.toml", "concepts.toml", "screens.toml", "params.generated.json")

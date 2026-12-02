@@ -124,14 +124,18 @@ ErrorCode = Literal[
 
 
 class ProviderError(Exception):
-    """A step failed. ``message`` is for the engine log only; people see
-    ``MESSAGES[code]``."""
+    """A step failed, was cancelled or timed out. ``message`` is for the engine
+    log only; people see ``MESSAGES[ERROR_MESSAGE_KEYS[code]]`` (``cancelled``
+    shows nothing). ``usage`` is what the
+    step had already consumed (billed even though it failed), when known."""
 
-    def __init__(self, code: ErrorCode, message: str = "", retry_after: float | None = None):
+    def __init__(self, code: ErrorCode, message: str = "", retry_after: float | None = None,
+                 usage: Usage | None = None):
         super().__init__(f"{code}: {message}" if message else code)
         self.code = code
         self.message = message
         self.retry_after = retry_after
+        self.usage = usage
 
 
 # ── Provider ───────────────────────────────────────────────────────

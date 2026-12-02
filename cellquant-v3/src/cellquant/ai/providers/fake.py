@@ -33,8 +33,11 @@ class FakeStep:
     tool_calls: list[tuple[str, dict]] = field(default_factory=list)
     stop: StopReason | None = None  # None: "tool_use" if there are calls, else "end_turn"
     usage: Usage = field(default_factory=lambda: Usage(10, 5))
-    delay_s: float = 0.0
+    delay_s: float = 0.0  # before any output
+    stream_delay_s: float = 0.0  # after the first half of the text, mid-stream
     error: ProviderError | None = None
+    # What the step had consumed when it failed, was cancelled or timed out.
+    failure_usage: Usage | None = None
 
 
 class FakeProvider:
@@ -51,9 +54,12 @@ class FakeProvider:
     async def health(self) -> str | None:
         return self._health_reason
 
-    async def step(self, req: StepRequest, on_event: EventSink, cancel: asyncio.Event) -> StepResult:
+    def record(self, req: StepRequest) -> None:
         # A snapshot: the loop goes on appending to its own transcript list.
         self.requests.append(replace(req, transcript=list(req.transcript)))
+
+    async def step(self, req: StepRequest, on_event: EventSink, cancel: asyncio.Event) -> StepResult:
+        self.record(req)
         if cancel.is_set():
             raise ProviderError("cancelled", "cancelled before a fake step")
         if not self.script:
@@ -61,17 +67,23 @@ class FakeProvider:
         scripted = self.script.pop(0)
         n = self._steps
         self._steps += 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + req.timeout_s
 
         if scripted.delay_s > 0:
-            await _wait(scripted.delay_s, req.timeout_s, cancel)
+            await _wait(scripted.delay_s, deadline, cancel, scripted.failure_usage)
         if scripted.error is not None:
+            if scripted.error.usage is None and scripted.failure_usage is not None:
+                scripted.error.usage = scripted.failure_usage
             raise scripted.error
 
-        if scripted.text:
-            half = len(scripted.text) // 2
-            for part in (scripted.text[:half], scripted.text[half:]):
-                if part:
-                    await on_event(TextDelta(part))
+        half = len(scripted.text) // 2
+        if scripted.text[:half]:
+            await on_event(TextDelta(scripted.text[:half]))
+        if scripted.stream_delay_s > 0:
+            await _wait(scripted.stream_delay_s, deadline, cancel, scripted.failure_usage)
+        if scripted.text[half:]:
+            await on_event(TextDelta(scripted.text[half:]))
         calls = [ToolCall(f"fake-{n}-{i}", name, dict(inp)) for i, (name, inp) in enumerate(scripted.tool_calls)]
         stop: StopReason = scripted.stop or ("tool_use" if calls else "end_turn")
         if stop == "max_tokens":
@@ -81,13 +93,15 @@ class FakeProvider:
         return StepResult(AssistantTurn(scripted.text, calls, raw=None), stop, scripted.usage)
 
 
-async def _wait(delay_s: float, timeout_s: float, cancel: asyncio.Event) -> None:
-    """Sleep ``delay_s``, ending early on cancel (``cancelled``) or after ``timeout_s`` (``timeout``)."""
+async def _wait(delay_s: float, deadline: float, cancel: asyncio.Event, usage: Usage | None) -> None:
+    """Sleep ``delay_s``; ``cancelled`` as soon as ``cancel`` is set, ``timeout`` at ``deadline``."""
+    loop = asyncio.get_running_loop()
+    until = loop.time() + delay_s
     try:
-        await asyncio.wait_for(cancel.wait(), timeout=min(delay_s, timeout_s))
+        await asyncio.wait_for(cancel.wait(), timeout=max(0.0, min(until, deadline) - loop.time()))
     except asyncio.TimeoutError:
         pass
     else:
-        raise ProviderError("cancelled", "cancelled during a fake step")
-    if delay_s > timeout_s:
-        raise ProviderError("timeout", "a fake step took longer than its timeout")
+        raise ProviderError("cancelled", "cancelled during a fake step", usage=usage)
+    if until > deadline:
+        raise ProviderError("timeout", "a fake step took longer than its timeout", usage=usage)

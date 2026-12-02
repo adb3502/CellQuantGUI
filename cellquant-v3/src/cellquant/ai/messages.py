@@ -41,3 +41,16 @@ MESSAGES: dict[str, str] = {
     "step_limit": "I stopped after several steps without finishing. Try a narrower question.",
     "conversation_full": "This conversation is long. Start a new conversation to continue.",
 }
+
+# The message shown for each provider error code. "cancelled" has none: the
+# person asked for it, and the turn simply ends.
+ERROR_MESSAGE_KEYS: dict[str, str] = {
+    "unavailable": "unavailable",
+    "auth": "auth",
+    "not_signed_in": "cli_not_signed_in",
+    "rate_limited": "rate_limited",
+    "overloaded": "overloaded",
+    "bad_request": "bad_request",
+    "timeout": "timeout",
+}
+SILENT_ERROR_CODES = frozenset({"cancelled"})

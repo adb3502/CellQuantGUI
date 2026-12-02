@@ -50,14 +50,29 @@ def read_api_key() -> ApiKey | None:
     if env:
         install_key_redaction(env)
         return ApiKey(env, "env")
-    try:
-        value = paths.ai_key_path().read_text(encoding="ascii").strip()
-    except (OSError, UnicodeDecodeError):
+    value = _read_key_file()
+    if value is None:
         return None
     if not is_valid_key(value):
         return None
     install_key_redaction(value)
     return ApiKey(value, "file")
+
+
+def _read_key_file(timeout: float = 1.0) -> str | None:
+    """The key file's text. On Windows a read that meets another engine's
+    replace fails with a sharing violation for a moment: wait that out
+    rather than report "no key"."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return paths.ai_key_path().read_text(encoding="ascii").strip()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.02)
+        except (OSError, UnicodeDecodeError):
+            return None
 
 
 def write_api_key(value: str) -> None:
@@ -81,19 +96,20 @@ def write_api_key(value: str) -> None:
             f.write(value.encode("ascii"))
             f.flush()
             os.fsync(f.fileno())
-        _replace_retrying(tmp, target)
+        _retrying(lambda: os.replace(tmp, target))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _sweep_stale_temp_files(target, keep=tmp)
 
 
-def _replace_retrying(src, dst, timeout: float = 1.0) -> None:
-    """``os.replace``, retried briefly while Windows refuses it because another
-    engine is reading the key file at that moment."""
+def _retrying(action, timeout: float = 1.0) -> None:
+    """``action()``, retried briefly while Windows refuses it because another
+    engine has the key file open at that moment."""
     deadline = time.monotonic() + timeout
     while True:
         try:
-            os.replace(src, dst)
+            action()
             return
         except PermissionError:
             if time.monotonic() >= deadline:
@@ -101,54 +117,89 @@ def _replace_retrying(src, dst, timeout: float = 1.0) -> None:
             time.sleep(0.05)
 
 
+STALE_TEMP_SECONDS = 60.0
+
+
+def _sweep_stale_temp_files(target, keep) -> None:
+    """Delete temp key files a crashed write left behind (they hold a key in plain text).
+
+    Only files older than a minute: a younger one may be another engine's write
+    in progress, which must still be able to replace the key file.
+    """
+    now = time.time()
+    for stale in target.parent.glob(f"{target.name}.tmp-*"):
+        if stale == keep:
+            continue
+        try:
+            if now - stale.stat().st_mtime >= STALE_TEMP_SECONDS:
+                stale.unlink()
+        except OSError:
+            pass  # gone already, or in use: the next write sweeps it
+
+
 def remove_api_key() -> bool:
     """Delete the key file; whether there was one. An environment key is untouched."""
+    target = paths.ai_key_path()
     try:
-        paths.ai_key_path().unlink()
+        _retrying(target.unlink)
     except FileNotFoundError:
         return False
     return True
 
 
 # ── Log redaction ──────────────────────────────────────────────────
+#
+# Covers what goes through the logging module: the message, its arguments,
+# exception text and stack info. It does not see ``extra=`` fields (set after
+# the factory runs), ``print()`` output or other writers; nothing passes the
+# key to those.
 
-_redacted: set[str] = set()
+WITHHELD = "[log record withheld]"
+# Replaced as a whole under the lock; readers take one consistent snapshot.
+_redacted: frozenset[str] = frozenset()
 _redaction_lock = threading.Lock()
 _factory_installed = False
 
 
-def _redact(text: str) -> str:
-    for value in _redacted:
+def _redact(text: str, values: frozenset[str]) -> str:
+    for value in values:
         text = text.replace(value, "***")
     return text
 
 
-def _contains_secret(text: str) -> bool:
-    return any(value in text for value in _redacted)
+def _contains(text: str, values: frozenset[str]) -> bool:
+    return any(value in text for value in values)
 
 
-def _scrub(record: logging.LogRecord) -> None:
+def _scrub(record: logging.LogRecord, values: frozenset[str]) -> None:
     """Remove every loaded key from ``record``, keeping it intact otherwise.
 
     Only a record that would show a key is changed, so formatters that read
     ``record.args`` (uvicorn's access log) still work for every other record.
     """
-    if isinstance(record.msg, str) and _contains_secret(record.msg):
-        record.msg = _redact(record.msg)
-    if isinstance(record.args, tuple) and any(isinstance(a, str) and _contains_secret(a) for a in record.args):
-        record.args = tuple(_redact(a) if isinstance(a, str) else a for a in record.args)
+    if isinstance(record.msg, str) and _contains(record.msg, values):
+        record.msg = _redact(record.msg, values)
+    if isinstance(record.args, tuple) and any(isinstance(a, str) and _contains(a, values) for a in record.args):
+        record.args = tuple(_redact(a, values) if isinstance(a, str) else a for a in record.args)
     try:
         message = record.getMessage()
-    except Exception:  # a malformed record is the logging module's problem, not ours
-        message = ""
-    if _contains_secret(message):  # the key hides in a non-string argument
-        record.msg, record.args = _redact(message), ()
+    except Exception:  # a malformed record: show its raw parts, redacted
+        message = f"{record.msg} {record.args!r}"
+        record.msg, record.args = _redact(message, values), ()
+    if _contains(message, values):  # the key hides in a non-string argument
+        record.msg, record.args = _redact(message, values), ()
     if record.exc_info and record.exc_info[0] is not None:
         text = logging.Formatter().formatException(record.exc_info)
-        if _contains_secret(text):
-            record.exc_text = _redact(text)
-    if record.stack_info and _contains_secret(record.stack_info):
-        record.stack_info = _redact(record.stack_info)
+        if _contains(text, values):
+            record.exc_text = _redact(text, values)
+    if record.stack_info and _contains(record.stack_info, values):
+        record.stack_info = _redact(record.stack_info, values)
+
+
+def _withhold(record: logging.LogRecord) -> None:
+    """Fail closed: when scrubbing fails, the record says nothing at all."""
+    record.msg, record.args = WITHHELD, ()
+    record.exc_info, record.exc_text, record.stack_info = None, None, None
 
 
 def install_key_redaction(value: str) -> None:
@@ -156,22 +207,29 @@ def install_key_redaction(value: str) -> None:
 
     Works through the log-record factory rather than a filter on the root
     logger: a logger's filters do not see records propagated from child
-    loggers, and the key could be logged from any of them. Idempotent.
+    loggers, and the key could be logged from any of them. Idempotent, safe
+    to call while other threads log, and the hook never raises.
     """
-    global _factory_installed
+    global _factory_installed, _redacted
     if not value:
         return
     with _redaction_lock:
-        _redacted.add(value)
+        if value not in _redacted:
+            _redacted = _redacted | {value}
         if _factory_installed:
             return
         previous = logging.getLogRecordFactory()
 
         def factory(*args, **kwargs):
             record = previous(*args, **kwargs)
-            if _redacted:
-                _scrub(record)
+            values = _redacted  # one snapshot for the whole record
+            if values:
+                try:
+                    _scrub(record, values)
+                except Exception:
+                    _withhold(record)
             return record
 
         logging.setLogRecordFactory(factory)
         _factory_installed = True
+
