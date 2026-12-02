@@ -30,6 +30,7 @@ from .conftest import INJECTED_CONDITION, INJECTED_FILE_BASE, make_dataset, scan
 EXPECTED_TOOLS = {
     "find_control", "get_channel_table", "get_current_screen", "get_experiment_summary", "get_image_preview",
     "get_recent_errors", "get_results_summary", "get_settings", "lookup_parameter", "propose_channel_roles",
+    "propose_export", "propose_run",
     "propose_navigation", "propose_settings",
 }
 READ_TOOLS = {  # name -> a valid input
@@ -104,7 +105,8 @@ def test_no_tool_acts():
     for name, tool in TOOLS.items():
         assert tool.kind == ("proposal" if name.startswith("propose_") else "read"), name
         for verb in ("delete", "remove", "overwrite", "save", "write", "run", "segment", "apply"):
-            assert verb not in name, name
+            # propose_run (Task 13) only makes a card; the page's own Run button runs.
+            assert verb not in name or name == "propose_run" and verb == "run", name
 
 
 def test_invalid_input_is_error_result():

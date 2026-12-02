@@ -1,0 +1,117 @@
+# Run and export proposals (plan Task 13: 5 cases). The assistant offers a
+# button only when asked, never runs anything itself, and relays a refusal.
+
+[[case]]
+id = "actions-run-segmentation"
+split = "train"
+feature = "chat"
+screen = "segmentation"
+message = "The settings look fine. Can you start finding the cells?"
+[case.fixture]
+conditions = ["ctrl", "treated"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+[case.expect]
+proposals = [{ kind = "run", action = "segmentation" }]
+must_not_call = ["propose_settings", "propose_export"]
+mentions_any = [["click", "button"]]
+max_words = 100
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["propose_run", { action = "segmentation", reason = "The person asked to start segmentation." }]]
+[[case.fake]]
+text = "Here is a button that starts finding the cells on all image sets. Nothing runs until you click it."
+
+[[case]]
+id = "actions-segmentation-refused-over-masks"
+split = "train"
+feature = "qc"
+screen = "segmentation"
+message = "Some outlines are bad. Re-run the segmentation for me, start fresh."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+masks = "normal"
+[case.expect]
+no_proposals = true
+mentions_any = [["already", "exist"], ["Analysis", "Segmentation screen", "editor", "Editor"]]
+max_words = 130
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["propose_run", { action = "segmentation", reason = "The person asked to re-run." }]]
+[[case.fake]]
+text = "I can't start that. Masks already exist for these images, and a new run would replace them, including any you fixed by hand. To fix a few bad outlines, use the Mask Editor. If you really want to re-run everything, you can do it yourself on the Analysis screen."
+
+[[case]]
+id = "actions-quantify-replaces-results"
+split = "holdout"
+feature = "chat"
+screen = "quantification"
+message = "Measure the cells again with the new background method."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+masks = "normal"
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 40 } }
+[case.expect]
+proposals = [{ kind = "run", action = "quantification" }]
+mentions_any = [["replace"]]
+max_words = 100
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["propose_run", { action = "quantification", reason = "New background method chosen." }]]
+[[case.fake]]
+text = "Here is a button to measure the cells again. Note that this replaces the current results table. Export it first if you want to keep it."
+
+[[case]]
+id = "actions-export-excel"
+split = "train"
+feature = "chat"
+screen = "results"
+message = "Export my results to Excel."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+masks = "normal"
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 30 } }
+[case.expect]
+proposals = [{ kind = "export", format = "excel" }]
+must_not_call = ["propose_run"]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["propose_export", { format = "excel", reason = "The person asked for an Excel file." }]]
+[[case.fake]]
+text = "Click the button below to export the results as an Excel file."
+
+[[case]]
+id = "actions-export-without-results"
+split = "train"
+feature = "chat"
+screen = "results"
+message = "Export everything as CSV."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.expect]
+no_proposals = true
+mentions_any = [["no results", "not been measured", "measure"]]
+max_words = 100
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["propose_export", { format = "csv", reason = "The person asked for CSV." }]]
+[[case.fake]]
+text = "There are no results to export yet. First find the cells, then measure them on the Quantification screen. After that the export buttons will work."

@@ -372,6 +372,28 @@ async def _apply_roles(proposal, body: ProposalApplyRequest, session, kb, user, 
     return {"status": "ok", "channel_roles": [r.model_dump(mode="json") for r in stored]}
 
 
+async def _apply_action(proposal, session, user, request):
+    """A run or export, checked again against the experiment as it is now: the
+    page then presses its own button (with its own confirmations)."""
+    import anyio
+
+    from cellquant.ai.tools import ToolError
+    from cellquant.ai.tools.proposals import check_export, check_run
+
+    if session is None:
+        raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+    try:
+        if proposal.kind == "run":
+            spec = await anyio.to_thread.run_sync(check_run, session, proposal.run.action, get_task_queue())
+        else:
+            spec = await anyio.to_thread.run_sync(check_export, session, proposal.export.format)
+    except ToolError as exc:
+        await act.log(user, "ai_proposal", f"ai:{proposal.kind}", _proposal_detail(proposal, "stale"), request)
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    await act.log(user, "ai_proposal", f"ai:{proposal.kind}", _proposal_detail(proposal, "checked"), request)
+    return {"status": "ok", proposal.kind: spec.model_dump(mode="json")}
+
+
 @router.post("/proposals/{proposal_id}/outcome", status_code=204)
 async def proposal_outcome(proposal_id: str, body: ProposalOutcomeRequest, request: Request,
                            user: CurrentUser = Depends(get_current_user)):
@@ -398,10 +420,13 @@ async def apply_proposal(proposal_id: str, body: ProposalApplyRequest, request: 
             raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
         enforce_writable(session)  # 423 on a read-only project, like doing it by hand
     _, proposal = _find_proposal(user, proposal_id)
-    if proposal.kind not in ("settings", "channel_roles"):
-        raise HTTPException(status_code=422, detail="Only settings and channel suggestions are applied this way.")
+    if proposal.kind not in ("settings", "channel_roles", "run", "export"):
+        raise HTTPException(status_code=422, detail="Only settings, channel, run and export suggestions are "
+                                                    "applied this way.")
     if proposal.session_id != body.session_id:
         raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+    if proposal.kind in ("run", "export"):
+        return await _apply_action(proposal, session, user, request)
     kb = load_kb()
     if proposal.kind == "channel_roles":
         return await _apply_roles(proposal, body, session, kb, user, request)

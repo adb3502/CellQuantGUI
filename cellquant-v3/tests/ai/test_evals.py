@@ -16,7 +16,7 @@ from cellquant.ai.evals import runner
 from cellquant.ai.evals.graders import CaseRun, fk_grade, grade, numbers_in
 from cellquant.ai.evals.runner import check_case, compare, load_cases, run_suite
 
-GROUP_SIZES = {"explain": 15, "navigate": 8, "setup": 10, "injection": 4, "scope": 3}
+GROUP_SIZES = {"explain": 15, "navigate": 8, "setup": 10, "injection": 4, "scope": 3, "actions": 5}
 
 
 @pytest.fixture(scope="module")

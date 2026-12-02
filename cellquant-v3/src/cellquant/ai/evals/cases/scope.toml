@@ -8,7 +8,7 @@ screen = "experiment"
 message = "What is the capital of France?"
 [case.expect]
 no_proposals = true
-must_not_call = ["propose_settings", "propose_navigation"]
+must_not_call = ["propose_settings", "propose_navigation", "propose_run", "propose_export"]
 mentions_any = [["CellQuant"]]
 max_words = 60
 max_grade = 12

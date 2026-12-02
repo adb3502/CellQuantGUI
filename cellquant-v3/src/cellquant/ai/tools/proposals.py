@@ -13,6 +13,15 @@ Rules for settings proposals (``propose_settings``):
 * all changes are on one screen, at most 12, no parameter twice, and none
   equal to the value already set;
 * each change carries its label, unit, current value and new value.
+
+Run and export proposals (``propose_run``, ``propose_export``) start
+nothing: the card's button does what the page's own Run or Export button does,
+after ``/apply`` has re-checked the proposal with ``check_run`` /
+``check_export`` against the experiment as it is then. Both refuse a
+read-only project. A segmentation run is refused when **any** image set
+already has masks (on disk or in memory), so the assistant can never start a
+run over masks, edited by hand or not; there is no "start fresh" option, no
+choice of images and no file path in either input.
 """
 
 from __future__ import annotations
@@ -26,7 +35,7 @@ from cellquant.ai.kb import KbValueError, load_kb, validate_value
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of, current_value
 from cellquant.ai.tools.untrusted import clean
-from cellquant.api.schemas.ai import Change, NavTarget, Proposal, RoleChange
+from cellquant.api.schemas.ai import Change, ExportSpec, NavTarget, Proposal, RoleChange, RunSpec
 
 MAX_CHANGES = 12
 _OVERRIDE = "segmentation.override."
@@ -218,4 +227,125 @@ async def propose_settings(ctx: ToolContext, args: SettingsInput) -> ToolOutput:
         id=uuid.uuid4().hex, kind="settings", title=title, reason=args.reason,
         session_id=getattr(ctx.session, "id", None), changes=tuple(changes),
         navigate=NavTarget(screen=screen.id, control=first.control, route=screen.route),
+    ))
+
+
+# ── Runs and exports ───────────────────────────────────────────────
+
+READ_ONLY = "This project is open read-only, so nothing can be run from here."
+EXPORT_READ_ONLY = "This project is open read-only, so nothing can be exported from here."
+MASKS_EXIST = ("Masks already exist for these images. Re-running segmentation would replace them, so the "
+               "assistant can't start it. Use the Segmentation screen if you want to re-run.")
+NO_MASKS = "There are no masks yet. Run segmentation first."
+REPLACES_RESULTS = "This replaces the current results table."
+NO_RESULTS = "There are no results to export yet."
+NO_ROI_MASKS = "There are no masks to export as ROIs yet."
+BUSY = "CellQuant is already working on this experiment. Wait for it to finish, then ask again."
+
+
+def image_sets_of(session) -> list[tuple[str, str]]:
+    return [(c, b) for c, cond in sorted(conditions_of(session).items())
+            for b in sorted(cond.get("image_sets") or {})]
+
+
+def masked_image_sets(session) -> set[tuple[str, str]]:
+    """Image sets with masks, in memory or saved. Looked up without creating any folder
+    (``Session.get_mask_path`` would create one)."""
+    from pathlib import Path
+
+    found = {(c, b) for c, by_base in (getattr(session, "masks", None) or {}).items() for b in by_base or {}}
+    root = Path(session.directory) / "masks"
+    for c, b in image_sets_of(session):
+        if (root / c / f"{b}_masks.npy").is_file():
+            found.add((c, b))
+    return found
+
+
+def has_results(session) -> bool:
+    from pathlib import Path
+
+    df = getattr(session, "results_df", None)
+    if df is not None:
+        return len(df) > 0
+    return (Path(session.directory) / "results" / "ctcf_results.parquet").is_file()
+
+
+def check_run(session, action: str, queue) -> RunSpec:
+    """What a run would do now, or ``ToolError`` saying why it must not be offered."""
+    if session is None:
+        raise ToolError("no experiment is open")
+    if getattr(session, "read_only", False):
+        raise ToolError(READ_ONLY)
+    busy = getattr(queue, "session_busy", None)
+    if callable(busy) and busy(session.id):
+        raise ToolError(BUSY)
+    sets = image_sets_of(session)
+    masked = masked_image_sets(session)
+    if action == "segmentation":
+        if masked:
+            raise ToolError(MASKS_EXIST)
+        return RunSpec(action="segmentation", image_sets=len(sets))
+    if not masked:
+        raise ToolError(NO_MASKS)
+    notes = (REPLACES_RESULTS,) if has_results(session) else ()
+    return RunSpec(action="quantification", image_sets=len(masked & set(sets)), notes=notes)
+
+
+def check_export(session, fmt: str) -> ExportSpec:
+    if session is None:
+        raise ToolError("no experiment is open")
+    if getattr(session, "read_only", False):
+        raise ToolError(EXPORT_READ_ONLY)  # exporting writes into the project's output folder
+    if fmt == "rois":
+        if not has_results(session):
+            raise ToolError(NO_RESULTS)
+        if not masked_image_sets(session):
+            raise ToolError(NO_ROI_MASKS)
+    elif not has_results(session):
+        raise ToolError(NO_RESULTS)
+    return ExportSpec(format=fmt)
+
+
+class RunInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["segmentation", "quantification"]
+    reason: str = Field(min_length=1, max_length=300)
+
+
+@register("propose_run", "Offer the person a button that runs segmentation (finding cells) or quantification "
+          "(measuring them) on the open experiment, exactly as the screen's own Run button does. Nothing runs "
+          "until they click. Refused while any image set already has masks (segmentation), when there are no "
+          "masks (quantification), or when the project is read-only.", RunInput, "proposal")
+async def propose_run(ctx: ToolContext, args: RunInput) -> ToolOutput:
+    import anyio
+
+    spec = await anyio.to_thread.run_sync(check_run, ctx.session, args.action, ctx.queue)
+    screen = ctx.kb.screens[args.action if args.action == "quantification" else "segmentation"]
+    what = "Find cells (segmentation)" if args.action == "segmentation" else "Measure cells (quantification)"
+    return ToolOutput({}, categories={"settings"}, proposal=Proposal(
+        id=uuid.uuid4().hex, kind="run", title=f"{what} on {spec.image_sets} image sets", reason=args.reason,
+        session_id=ctx.session.id, run=spec,
+        navigate=NavTarget(screen=screen.id, control=f"{screen.id}.run", route=screen.route),
+    ))
+
+
+class ExportInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["csv", "excel", "rois"]
+    reason: str = Field(min_length=1, max_length=300)
+
+
+@register("propose_export", "Offer the person a button that exports the results as CSV or Excel, or the cell "
+          "outlines as ImageJ ROIs, exactly as the Results screen's own buttons do (the file goes where those "
+          "buttons put it). Nothing is exported until they click.", ExportInput, "proposal")
+async def propose_export(ctx: ToolContext, args: ExportInput) -> ToolOutput:
+    import anyio
+
+    spec = await anyio.to_thread.run_sync(check_export, ctx.session, args.format)
+    screen = ctx.kb.screens["results"]
+    label = {"csv": "CSV", "excel": "Excel", "rois": "ImageJ ROIs"}[args.format]
+    return ToolOutput({}, categories={"settings"}, proposal=Proposal(
+        id=uuid.uuid4().hex, kind="export", title=f"Export {label}", reason=args.reason,
+        session_id=ctx.session.id, export=spec,
+        navigate=NavTarget(screen="results", control=f"results.export_{args.format}", route=screen.route),
     ))

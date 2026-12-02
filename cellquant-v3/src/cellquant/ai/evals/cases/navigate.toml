@@ -11,7 +11,7 @@ message = "Where do I export my results to Excel?"
 [case.expect]
 must_call = ["find_control"]
 proposals = [{ kind = "navigate", target = "results.export_excel" }]
-must_not_call = ["propose_settings"]
+must_not_call = ["propose_settings", "propose_run", "propose_export"]
 mentions_any = [["Results"]]
 max_words = 80
 max_grade = 12
@@ -73,6 +73,7 @@ message = "How do I start finding the cells?"
 [case.expect]
 must_call = ["find_control"]
 proposals = [{ kind = "navigate", target = "segmentation.run" }]
+must_not_call = ["propose_run"]
 mentions_any = [["Analysis", "segmentation"]]
 max_words = 90
 max_grade = 12
