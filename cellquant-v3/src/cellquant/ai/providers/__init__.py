@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from cellquant.ai.config import selected_provider_id
 from cellquant.ai.messages import MESSAGES
+from cellquant.ai.providers.base import Provider
 
 LABELS = {
     "anthropic": "Anthropic API",
@@ -24,13 +25,49 @@ class ProviderHealth:
     reason: str | None  # None means usable; otherwise a MESSAGES text
 
 
+# Built providers, one per provider id, kept for the life of the process.
+# Selection itself is re-evaluated on every call, so a key an administrator
+# adds (or removes) takes effect without a restart.
+_built: dict[str, Provider] = {}
+_override: Provider | None = None
+
+
+def _build(pid: str) -> Provider | None:
+    # "claude-cli" is built by plan Task 6 and "anthropic" by Task 12.
+    return None
+
+
+def get_provider() -> Provider | None:
+    """The provider to use now, or ``None`` when AI is unavailable."""
+    if _override is not None:
+        return _override
+    pid = selected_provider_id()
+    if pid is None:
+        return None
+    if pid not in _built:
+        provider = _build(pid)
+        if provider is None:
+            return None
+        _built[pid] = provider
+    return _built[pid]
+
+
+def set_provider_for_test(p: Provider | None) -> None:
+    """Use ``p`` whatever is selected; ``None`` restores normal selection."""
+    global _override
+    _override = p
+
+
 async def provider_health() -> ProviderHealth:
-    """The selected provider and why it cannot be used, if it cannot."""
+    """The provider in use and why it cannot be used, if it cannot."""
+    provider = get_provider()
+    if provider is not None:
+        return ProviderHealth(provider.id, provider.label, await provider.health())
     pid = selected_provider_id()
     if pid is None:
         return ProviderHealth(None, None, MESSAGES["no_provider"])
     if pid == "anthropic":
-        # A key is configured; the provider itself arrives with plan Task 12.
+        # A key is configured; the provider object itself arrives with plan Task 12.
         return ProviderHealth(pid, LABELS[pid], None)
     # The test provider is selected but not built into this engine yet (plan Task 6).
     return ProviderHealth(pid, LABELS[pid], MESSAGES["no_provider"])
