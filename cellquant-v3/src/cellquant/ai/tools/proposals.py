@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from cellquant.ai.kb import KbValueError, load_kb, validate_value
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of, current_value
+from cellquant.ai.tools.untrusted import clean
 from cellquant.api.schemas.ai import Change, Proposal
 
 MAX_CHANGES = 12
@@ -127,7 +128,8 @@ async def propose_settings(ctx: ToolContext, args: SettingsInput) -> ToolOutput:
     changes = build_changes(ctx, [(c.param_id, c.value) for c in args.changes], args.condition)
     first = ctx.kb.params[changes[0].param_id]
     screen = ctx.kb.screens[first.screen]
-    where = f" for {args.condition}" if args.condition else ""
+    # The condition name comes from the dataset: shown cleaned (no bidi tricks, no tags).
+    where = f" for {clean(args.condition)}" if args.condition else ""
     title = f"{screen.title}{where}: " + "; ".join(
         f"{c.label}: {_fmt(c.from_value)} → {_fmt(c.to_value)}" for c in changes)
     return ToolOutput({}, categories={"settings"}, proposal=Proposal(

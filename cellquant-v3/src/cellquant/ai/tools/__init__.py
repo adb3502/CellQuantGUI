@@ -121,7 +121,13 @@ async def execute(ctx: ToolContext, call: ToolCall) -> tuple[ToolResult, Proposa
         return _error(call, "the tool failed; try something else"), None, set()
     if tool.kind == "proposal":
         return ToolResult(call.id, wrap(call.name, PROPOSAL_ACK)), out.proposal, set(out.categories)
-    return ToolResult(call.id, wrap(call.name, out.payload), images=list(out.images)), None, set(out.categories)
+    try:
+        content = wrap(call.name, out.payload)
+    except Exception:
+        # Never leave a result the provider cannot send: that would break every later step.
+        logger.exception("AI tool %s returned data that could not be serialised", call.name)
+        return _error(call, "the tool's result could not be read; try something else"), None, set()
+    return ToolResult(call.id, content, images=list(out.images)), None, set(out.categories)
 
 
 # Tool modules register themselves on import.

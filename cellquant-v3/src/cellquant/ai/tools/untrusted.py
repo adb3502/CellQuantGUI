@@ -29,15 +29,20 @@ LONG_LIMIT = 1500
 # Keys whose strings are long by nature (log text, tracebacks).
 LONG_KEYS = frozenset({"traceback", "log_lines", "message"})
 
-_ANGLE = str.maketrans({"<": "‹", ">": "›"})
+# "<" and ">", and every character a model could read as one, become ‹ and ›.
+_OPENING = "<＜﹤〈〈⟨❮❰⧼≺⋖"
+_CLOSING = ">＞﹥〉〉⟩❯❱⧽≻⋗"
+_ANGLE = str.maketrans({**{c: "‹" for c in _OPENING}, **{c: "›" for c in _CLOSING}})
+# Cc: controls; Cf: invisible format characters (bidi overrides, zero-width);
+# Cs: lone surrogates (legal in NTFS names, but not encodable as UTF-8);
+# Co, Cn: private-use and unassigned; Zl, Zp: line and paragraph separators.
+_DROP = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
 def _keep(ch: str, keep_newlines: bool) -> bool:
     if keep_newlines and ch in "\n\t":
         return True
-    # Cc: C0 and C1 controls; Cf: invisible format characters (bidi overrides,
-    # zero-width joiners) that can hide text from the person reviewing it.
-    return unicodedata.category(ch) not in ("Cc", "Cf")
+    return unicodedata.category(ch) not in _DROP
 
 
 def clean(s: str, limit: int = NAME_LIMIT) -> str:
@@ -56,6 +61,10 @@ def _clean_tree(value, limit: int):
         out = {}
         for k, v in value.items():
             key = clean(str(k), NAME_LIMIT)
+            n = 2
+            while key in out:  # two names that clean to the same text stay apart
+                key = clean(str(k), NAME_LIMIT - 4) + f" ~{n}"
+                n += 1
             out[key] = _clean_tree(v, LONG_LIMIT if k in LONG_KEYS else NAME_LIMIT)
         return out
     if isinstance(value, (list, tuple)):
@@ -83,4 +92,6 @@ def wrap(source: str, payload: dict) -> str:
     if not _SOURCE.fullmatch(source):
         raise ValueError(f"bad untrusted-data source name: {source!r}")
     body = json.dumps(_clean_tree(payload, NAME_LIMIT), sort_keys=True, ensure_ascii=False)
+    # Backstop: whatever slipped through, the result is valid UTF-8.
+    body = body.encode("utf-8", "replace").decode("utf-8")
     return f'<untrusted_data source="{source}">{body}</untrusted_data>'

@@ -348,6 +348,31 @@ def test_injected_text_in_reason_or_values_does_not_bypass_validation(project):
     assert ok.changes[0].condition == INJECTED_CONDITION
 
 
+def test_proposal_title_is_cleaned(project):
+    spoof = "ctrl‮<b>evil</b>"
+    project.conditions[spoof] = project.conditions["ctrl"]
+    p = proposal(make_ctx(project), {"changes": [{"param_id": "segmentation.override.min_size", "value": 30}],
+                                     "condition": spoof, "reason": "r"})
+    assert "‮" not in p.title and "<" not in p.title and p.changes[0].condition == spoof
+
+
+def test_unserialisable_tool_output_becomes_an_error_result(monkeypatch):
+    class Evil:
+        def __str__(self):
+            raise RuntimeError("cannot show")
+
+    real = TOOLS["get_current_screen"]
+    from cellquant.ai.tools import ToolOutput
+
+    async def evil(ctx, args):
+        return ToolOutput({"x": Evil()})
+
+    monkeypatch.setitem(TOOLS, "get_current_screen", real.__class__(real.name, real.description,
+                                                                     real.input_model, real.kind, evil))
+    r = result(make_ctx(), "get_current_screen")
+    assert r.is_error and r.content.startswith('<untrusted_data source="error">')
+
+
 # ── propose_navigation ─────────────────────────────────────────────
 
 
