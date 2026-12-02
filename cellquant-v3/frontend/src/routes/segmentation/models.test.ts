@@ -27,6 +27,14 @@ describe('segmentation model picker', () => {
 		]);
 	});
 
+	it('a per-condition override equal to the global fine-tuned model is shown as that model (it runs the global engine)', () => {
+		const opts = modelOptions('senescent_v2', custom, { includeCustom: false, globalModel: 'senescent_v2' });
+		expect(opts).toEqual([
+			{ value: 'cpsam', label: 'Cellpose-SAM' },
+			{ value: 'senescent_v2', label: 'senescent_v2 (fine-tuned)' }
+		]);
+	});
+
 	it('shows the base model of an older fine-tuned model as what really trained it', () => {
 		expect(recordedModelLabel('cyto3')).toBe('Cellpose-SAM (recorded as: cyto3)');
 		expect(recordedModelLabel('nuclei')).toBe('Cellpose-SAM (recorded as: nuclei)');

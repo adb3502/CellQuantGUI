@@ -46,14 +46,17 @@ export function modelLabel(value: string, custom: CustomModel[] = []): string {
 export function modelOptions(
 	current: string | undefined,
 	custom: CustomModel[] = [],
-	{ includeCustom = true }: { includeCustom?: boolean } = {}
+	{ includeCustom = true, globalModel }: { includeCustom?: boolean; globalModel?: string } = {}
 ): ModelOption[] {
 	const options: ModelOption[] = [{ value: CELLPOSE_SAM, label: 'Cellpose-SAM' }];
 	if (includeCustom) {
 		for (const m of custom) options.push({ value: m.name, label: modelLabel(m.name, custom) });
 	}
+	// Per condition, a fine-tuned model only loads when it is also the global model
+	// (the condition then reuses the global engine).
+	const loadable = includeCustom ? custom : custom.filter((m) => m.name === globalModel);
 	if (current && !options.some((o) => o.value === current)) {
-		options.push({ value: current, label: modelLabel(current, includeCustom ? custom : []) });
+		options.push({ value: current, label: modelLabel(current, loadable) });
 	}
 	return options;
 }

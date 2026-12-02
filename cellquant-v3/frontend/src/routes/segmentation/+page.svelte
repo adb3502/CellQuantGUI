@@ -1007,7 +1007,7 @@
 											}}>
 											<option value="">Global ({modelLabel})</option>
 											<!-- fine-tuned models only load as the global model -->
-											{#each buildModelOptions($conditionOverrides[condName]?.model_type, customModels, { includeCustom: false }) as opt}
+											{#each buildModelOptions($conditionOverrides[condName]?.model_type, customModels, { includeCustom: false, globalModel: $segParams.model_type }) as opt}
 												<option value={opt.value}>{opt.label}</option>
 											{/each}
 										</select>
