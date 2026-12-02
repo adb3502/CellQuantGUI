@@ -9,7 +9,8 @@
 	import { showToast } from '$stores/toast';
 	import { closeImage, edit, endStroke, fetchTiles, getCells, idsInRect, onCellsReady, onJournalEvent, openImage, redo, save, undo } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
-	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
+	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
+	import { carryDisplay, centreOnCell, takePreloaded } from '$lib/editor/nav';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
 	import {
 		EditorError,
@@ -57,8 +58,16 @@
 		sessionId,
 		condition,
 		baseName,
-		kind = 'cell'
-	}: { sessionId: string; condition: string; baseName: string; kind?: MaskKind } = $props();
+		kind = 'cell',
+		onready
+	}: {
+		sessionId: string;
+		condition: string;
+		baseName: string;
+		kind?: MaskKind;
+		/** The opened image's view first drew complete (once per image): time to preload its neighbours. */
+		onready?: (info: OpenInfo) => void;
+	} = $props();
 
 	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
 	const BATCH = 8;
@@ -90,6 +99,8 @@
 	let loadFailed = false;
 	const inflight = new Set<string>();
 	let lastDisplay: DisplaySettings | null = null;
+	/** The last opened image and its display, which the next image inherits. */
+	let carried: { display: DisplaySettings | null; info: OpenInfo } | null = null;
 	/**
 	 * Bumped by every applied edit. A label tile fetched before an edit but
 	 * arriving after it holds the old labels: it is dropped and fetched again.
@@ -131,6 +142,7 @@
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
 			markTilesComplete();
+			onready?.(info);
 		}
 		requestTiles();
 	}
@@ -204,6 +216,10 @@
 		const key = JSON.stringify(req);
 		const previous = handle;
 		const previousKey = openKey;
+		// The display settings go on to the next image (Task 9); a failed open keeps the last good ones.
+		if (info && get(editor).display) carried = { display: get(editor).display, info };
+		// Leaving an image: save it now (not awaited; the close below also makes its save due).
+		if (previous !== null && previousKey !== key && info && info.editable && !info.preview) save(previous).catch(() => {});
 		openKey = key;
 		handle = null;
 		info = null;
@@ -246,8 +262,19 @@
 			}
 		}
 		renderer?.setImage(opened);
-		lastDisplay = get(editor).display;
-		if (lastDisplay) renderer?.setDisplay(lastDisplay);
+		const display = carryDisplay(carried?.display ?? null, carried?.info ?? null, opened);
+		editor.update((s) => ({ ...s, display }));
+		lastDisplay = display;
+		renderer?.setDisplay(display);
+		// What a preview of this image already fetched (Task 9's preload).
+		const seed = takePreloaded(key, opened);
+		if (seed) {
+			addIndexPairs(seed.pairs);
+			for (const t of seed.tiles) {
+				tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
+				renderer?.upload(t);
+			}
+		}
 		refreshIndexState();
 		needsFit = true;
 		fitIfSized();
@@ -412,6 +439,28 @@
 		resyncLabels(handle, generation);
 	}
 
+	/** Centre the view on a cell's bbox `[x0, y0, x1, y1)` (no IPC: the frame fetches what it then needs). */
+	export function centreOn(bbox: [number, number, number, number]) {
+		if (!info) return;
+		markInput('centre-cell');
+		setView(centreOnCell(view, bbox));
+	}
+
+	/**
+	 * A pointer gesture or a drawing is in progress (a brush stroke, a polygon
+	 * being drawn, a split line): moving to another cell or image now would cut it.
+	 */
+	export function busy(): boolean {
+		if (gesture !== null) return true;
+		return toolPreview?.kind === 'polygon' && toolPreview.points.length > 0;
+	}
+
+	/** Resolves once the tool's last segment and every queued edit reached Rust and were applied. */
+	export async function settle(): Promise<void> {
+		await tool?.idle();
+		await editQueue;
+	}
+
 	export function runAction(action: EditorAction, fromKey = false) {
 		if (!info) return;
 		if (action === 'save') {
@@ -483,6 +532,8 @@
 		}
 		const action = actionFor(e, { tool: get(editor).tool, typing: isTypingTarget(e.target) });
 		if (!action) return;
+		// Cells, images and conditions: the editor page's (Tab keeps its default outside the editor area).
+		if (NAV_ACTIONS.has(action)) return;
 		if (action === 'pan-hold') {
 			// Space on a focused button presses it; anywhere else it is the pan key.
 			if (e.target instanceof HTMLButtonElement) return;

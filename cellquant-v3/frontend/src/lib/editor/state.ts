@@ -192,6 +192,15 @@ export function refreshIndexState(): { indices: Uint32Array; rgba: Uint8Array } 
 	return { indices, rgba };
 }
 
+/**
+ * The open image's flagged cells, and whether only they are shown (the cell
+ * list's **Only flagged**): every other cell is dimmed. Pushed to the renderer.
+ */
+export function setFlagState(flagged: Iterable<number>, onlyFlagged: boolean): void {
+	editor.update((s) => ({ ...s, flags: new Set(flagged), onlyFlagged }));
+	refreshIndexState();
+}
+
 function setSelection(next: Set<number>): void {
 	const before = get(editor).selection;
 	editor.update((s) => ({ ...s, selection: next }));

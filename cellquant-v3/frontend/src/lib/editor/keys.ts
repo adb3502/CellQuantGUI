@@ -8,7 +8,7 @@
  * - a letter `A`–`Z` (matched case-insensitively, so caps lock does not matter);
  * - a digit `0`–`9` (matched by its physical key, `e.code` `DigitN`, because
  *   some layouts turn Alt+3 into another character);
- * - a name: `Esc`, `Space`, `Tab`, `Enter`, `Del`, `Backspace`, `PgUp`, `PgDn`;
+ * - a name: `Esc`, `Space`, `Tab`, `Enter`, `Del`, `Backspace`, `PgUp`, `PgDn`, `Up`, `Down`;
  * - any other single character, such as `+`, `-`, `=`, `[`, `]`, `?`
  *   (`Ctrl++` is Ctrl with `+`).
  *
@@ -42,7 +42,24 @@ export type EditorAction =
 	| 'brush-larger'
 	| 'next-image'
 	| 'prev-image'
+	| 'next-cell'
+	| 'prev-cell'
+	| 'next-condition'
+	| 'prev-condition'
 	| `toggle-channel-${number}`;
+
+/** Moving between cells, images and conditions: the editor page runs these, not the canvas. */
+export const NAV_ACTIONS: ReadonlySet<EditorAction> = new Set([
+	'next-cell',
+	'prev-cell',
+	'next-image',
+	'prev-image',
+	'next-condition',
+	'prev-condition'
+]);
+
+/** Cell steps take Tab and the arrows, so they act only while focus is in the editor area (the image or the cell list). */
+export const CELL_NAV_ACTIONS: ReadonlySet<EditorAction> = new Set(['next-cell', 'prev-cell']);
 
 /** Actions that change the mask (refused on a view-only mask). */
 export const EDIT_ACTIONS: ReadonlySet<EditorAction> = new Set(['delete', 'merge', 'undo', 'redo', 'grow', 'shrink']);
@@ -97,6 +114,17 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: ']', action: 'brush-larger', when: 'brush', label: 'Larger brush' },
 	{ keys: 'PgDn', action: 'next-image', when: 'brush', label: 'Next image (while brushing)' },
 	{ keys: 'PgUp', action: 'prev-image', when: 'brush', label: 'Previous image (while brushing)' },
+	// Navigation (Task 9). `[` and `]` resize the brush while brushing, so images use PgDn / PgUp then.
+	{ keys: ']', action: 'next-image', when: 'not-brush', label: 'Next image' },
+	{ keys: '[', action: 'prev-image', when: 'not-brush', label: 'Previous image' },
+	{ keys: 'Ctrl+]', action: 'next-condition', when: 'not-brush', label: 'First image of the next condition' },
+	{ keys: 'Ctrl+[', action: 'prev-condition', when: 'not-brush', label: 'First image of the previous condition' },
+	{ keys: 'Ctrl+PgDn', action: 'next-condition', when: 'brush', label: 'Next condition (while brushing)' },
+	{ keys: 'Ctrl+PgUp', action: 'prev-condition', when: 'brush', label: 'Previous condition (while brushing)' },
+	{ keys: 'Tab', action: 'next-cell', label: 'Next cell in the list (with the image or the list focused)' },
+	{ keys: 'Shift+Tab', action: 'prev-cell', label: 'Previous cell in the list' },
+	{ keys: 'Down', action: 'next-cell', label: 'Next cell in the list (with the image or the list focused)' },
+	{ keys: 'Up', action: 'prev-cell', label: 'Previous cell in the list' },
 	...channelKeys
 ];
 
@@ -127,7 +155,9 @@ const NAMED: Record<string, string> = {
 	Del: 'Delete',
 	Backspace: 'Backspace',
 	PgUp: 'PageUp',
-	PgDn: 'PageDown'
+	PgDn: 'PageDown',
+	Up: 'ArrowUp',
+	Down: 'ArrowDown'
 };
 
 /** Parse a chord; throws on one the grammar does not allow (a typo in the table). */
