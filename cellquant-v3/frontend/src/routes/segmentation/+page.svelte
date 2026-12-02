@@ -367,8 +367,11 @@
 				if (Object.keys(filtered).length > 0) overrides[name] = filtered;
 			}
 
+			// Batch size had no effect on segmentation (images are segmented one
+			// at a time), so it is no longer offered or sent; old saved settings may hold one.
+			const { batch_size: _unusedBatchSize, ...params } = $segParams;
 			const { task_id } = await runSegmentation($sessionId, {
-				...$segParams,
+				...params,
 				skip_existing: skipExisting,
 				segmentation_suffixes: userSegSuffixes.length > 0 ? userSegSuffixes : null,
 				condition_overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
@@ -706,7 +709,7 @@
 
 			<div class="confirm-section">
 				<div class="confirm-detail font-mono">
-					GPU {$segParams.use_gpu ? 'on' : 'off'} &middot; batch {$segParams.batch_size}
+					GPU {$segParams.use_gpu ? 'on' : 'off'}
 					{#if alsoQuantify}&middot; + quantification{/if}
 				</div>
 			</div>
@@ -781,17 +784,6 @@
 						bind:value={$segParams.min_size}
 						min="1"
 						max="1000"
-					/>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Batch Size</label>
-					<input
-						type="number"
-						class="field-input font-mono"
-						bind:value={$segParams.batch_size}
-						min="1"
-						max="32"
 					/>
 				</div>
 

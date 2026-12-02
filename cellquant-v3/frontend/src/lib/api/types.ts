@@ -86,7 +86,8 @@ export interface SegmentationParams {
 	min_size: number;
 	channels: [number, number];
 	use_gpu: boolean;
-	batch_size: number;
+	/** No longer sent: it never changed how segmentation ran. Old saved settings may hold it. */
+	batch_size?: number;
 	skip_existing?: boolean;
 	custom_model_path?: string | null;
 	segmentation_suffixes?: string[] | null;

@@ -135,3 +135,36 @@ def test_area_filter_counts_its_rejections_and_skips_tiny_samples():
     assert counts["total_rejected"] == 0
     # the default configuration (used by BatchPipeline) leaves the area filter off
     assert QCFilterConfig().area_iqr_factor is None
+
+
+# ── Defect 3: batch size is accepted from older clients and ignored ───────
+
+
+def test_segmentation_request_accepts_batch_size_but_does_not_pass_it_on(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from cellquant.api.routers import segmentation as router
+    from cellquant.api.schemas.segmentation import SegmentationRequest
+
+    submitted = {}
+    queue = SimpleNamespace(submit=lambda **kw: submitted.update(kw) or "task-1")
+    monkeypatch.setattr(router, "get_session", lambda sid: SimpleNamespace(id=sid))
+    monkeypatch.setattr(router, "get_task_queue", lambda: queue)
+
+    resp = asyncio.run(router.start_segmentation(SegmentationRequest(session_id="s", batch_size=16)))
+    assert resp.task_id == "task-1"
+    assert "batch_size" not in submitted["seg_params"]
+
+
+def test_batch_size_never_changed_the_masks(dataset, monkeypatch, tmp_path):
+    import numpy as np
+
+    conditions, _ = dataset
+    masks = []
+    for batch in (1, 32):
+        session, _ = syn.run_seg(monkeypatch, conditions, tmp_path / f"out {batch}",
+                                 {**syn.LEGACY_SEG_REQUEST, "batch_size": batch})
+        masks.append(np.load(session.get_mask_path("ctrl", "img 01")))
+    np.testing.assert_array_equal(masks[0], masks[1])
+

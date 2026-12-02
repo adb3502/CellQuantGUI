@@ -31,7 +31,7 @@ async def start_segmentation(req: SegmentationRequest):
         "min_size": req.min_size,
         "channels": req.channels,
         "use_gpu": req.use_gpu,
-        "batch_size": req.batch_size,
+        # req.batch_size is accepted and ignored: images are segmented one at a time.
         "skip_existing": req.skip_existing,
         "segmentation_suffixes": req.segmentation_suffixes,
         "condition_overrides": {

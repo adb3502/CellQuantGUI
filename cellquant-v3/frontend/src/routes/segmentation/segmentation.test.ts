@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
-const { sockets, cancelTaskMock, getMaskStatusMock } = vi.hoisted(() => ({
+const { sockets, cancelTaskMock, getMaskStatusMock, runSegMock, runQuantMock } = vi.hoisted(() => ({
 	sockets: [] as Array<{ handler: ((m: unknown) => void) | null }>,
 	cancelTaskMock: vi.fn(),
-	getMaskStatusMock: vi.fn()
+	getMaskStatusMock: vi.fn(),
+	runSegMock: vi.fn(),
+	runQuantMock: vi.fn()
 }));
 
 vi.mock('$api/websocket', () => ({
@@ -27,13 +29,15 @@ vi.mock('$api/client', async (orig) => ({
 	...(await orig<typeof import('$api/client')>()),
 	cancelTask: cancelTaskMock,
 	getMaskStatus: getMaskStatusMock,
+	runSegmentation: runSegMock,
+	runQuantification: runQuantMock,
 	getSegmentationStatus: vi.fn().mockResolvedValue({ status: 'running' })
 }));
 
 import { sessionId } from '$stores/session';
 import { setProjectAccess } from '$stores/experiment';
 import {
-	resetSegState, segRunning, segTaskId, segWsStatus, segMessage,
+	resetSegState, segParams, segRunning, segTaskId, segWsStatus, segMessage,
 	nellieRunning, nellieTaskId, nellieStage, nellieMessage, nellieStatus
 } from '$stores/segmentation';
 import Page from './+page.svelte';
@@ -145,6 +149,30 @@ describe('segmentation page', () => {
 		expect(run).toBeDefined();
 		expect(run!.disabled).toBe(true);
 		expect(run!.title).toBe('Read-only project');
+	});
+
+	/** Click Run Analysis and confirm; returns the body sent to /segmentation/run. */
+	async function runAndConfirm(): Promise<Record<string, unknown>> {
+		runSegMock.mockReset();
+		runSegMock.mockResolvedValue({ task_id: 'seg-1' });
+		render();
+		buttonByText('Run Analysis')!.click();
+		await tick();
+		flushSync();
+		const dialog = target.querySelector('.dialog-card')!;
+		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+		await tick();
+		expect(runSegMock).toHaveBeenCalledTimes(1);
+		return runSegMock.mock.calls[0][1];
+	}
+
+	it('offers no batch size and sends none, even from old saved settings', async () => {
+		segParams.update((p) => ({ ...p, batch_size: 8 }));
+		const body = await runAndConfirm();
+		expect(target.textContent).not.toContain('Batch Size');
+		expect(target.textContent).not.toMatch(/batch \d/);
+		expect(body).not.toHaveProperty('batch_size');
+		segParams.update((p) => ({ ...p, batch_size: 4 }));
 	});
 
 	it('leaves the run button enabled for a writable project', () => {

@@ -31,7 +31,7 @@ def run_segmentation_task(
     _param_fields = {f.name for f in dataclasses.fields(SegmentationParams)}
     params = SegmentationParams(**{k: v for k, v in seg_params.items() if k in _param_fields})
     custom_model_path = seg_params.get("custom_model_path")
-    print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}, batch={params.batch_size}")
+    print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
         model_type=params.model_type,
         use_gpu=params.use_gpu,
