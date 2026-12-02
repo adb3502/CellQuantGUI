@@ -296,7 +296,7 @@ def test_propose_settings_validates_range(project):
     assert p.kind == "settings" and p.session_id == project.id
     c = p.changes[0]
     assert (c.label, c.from_value, c.to_value) == ("Flow Threshold", 0.6, 0.8)
-    assert p.navigate == {"screen": "segmentation", "control": "segmentation.flow_threshold",
+    assert p.navigate.model_dump() == {"screen": "segmentation", "control": "segmentation.flow_threshold",
                           "route": "/segmentation"}
     r, _, cats = run(ctx, "propose_settings", flow(0.9))
     assert "shown to the person" in r.content and cats == {"settings"}
@@ -376,13 +376,29 @@ def test_unserialisable_tool_output_becomes_an_error_result(monkeypatch):
 # ── propose_navigation ─────────────────────────────────────────────
 
 
+def test_proposals_are_immutable(project):  # review batch B, Minor 6
+    from pydantic import ValidationError
+
+    p = proposal(make_ctx(project), {"changes": [{"param_id": "segmentation.flow_threshold", "value": 0.6}],
+                                     "reason": "r"})
+    with pytest.raises(ValidationError):
+        p.title = "something else"
+    with pytest.raises(ValidationError):
+        p.changes[0].to_value = 3
+    with pytest.raises(ValidationError):
+        p.navigate.route = "/admin"
+    with pytest.raises((TypeError, AttributeError)):
+        p.changes.append(p.changes[0])  # a tuple
+    assert p.model_dump(mode="json")["changes"][0]["to_value"] == 0.6
+
+
 def test_propose_navigation():
     _, p, _ = run(make_ctx(), "propose_navigation", {"target": "segmentation.flow_threshold", "reason": "r"})
     assert p.kind == "navigate"
-    assert p.navigate == {"screen": "segmentation", "control": "segmentation.flow_threshold",
+    assert p.navigate.model_dump() == {"screen": "segmentation", "control": "segmentation.flow_threshold",
                           "route": "/segmentation"}
     _, p, _ = run(make_ctx(), "propose_navigation", {"target": "results", "reason": "r"})
-    assert p.navigate == {"screen": "results", "control": None, "route": "/results"}
+    assert p.navigate.model_dump() == {"screen": "results", "control": None, "route": "/results"}
     assert error_of(make_ctx(), "propose_navigation", {"target": "../../etc", "reason": "r"})
 
 

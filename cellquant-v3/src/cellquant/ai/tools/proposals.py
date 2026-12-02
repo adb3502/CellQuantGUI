@@ -26,7 +26,7 @@ from cellquant.ai.kb import KbValueError, load_kb, validate_value
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of, current_value
 from cellquant.ai.tools.untrusted import clean
-from cellquant.api.schemas.ai import Change, Proposal
+from cellquant.api.schemas.ai import Change, NavTarget, Proposal, RoleChange
 
 MAX_CHANGES = 12
 _OVERRIDE = "segmentation.override."
@@ -57,7 +57,7 @@ async def propose_navigation(ctx: ToolContext, args: NavigationInput) -> ToolOut
     return ToolOutput({}, proposal=Proposal(
         id=uuid.uuid4().hex, kind="navigate", title=title, reason=args.reason,
         session_id=getattr(ctx.session, "id", None),
-        navigate={"screen": screen, "control": control, "route": kb.screens[screen].route},
+        navigate=NavTarget(screen=screen, control=control, route=kb.screens[screen].route),
     ))
 
 
@@ -117,6 +117,9 @@ def build_role_rows(ctx: ToolContext, rows: list[dict]) -> list[dict]:
             before[key] = cur if isinstance(cur, (str, bool)) else None
         if not to["name"].strip():
             raise ToolError("name must not be empty")
+        if to["name"].lstrip()[:1] in ("=", "+", "-", "@"):
+            # The name becomes a column header in exported tables: no spreadsheet formula.
+            raise ToolError("name must not start with =, +, - or @")
         out.append({"suffix": suffix, "from": before, "to": to})
     missing = sorted(set(detected) - seen)
     if missing:
@@ -135,8 +138,8 @@ async def propose_channel_roles(ctx: ToolContext, args: ChannelRolesInput) -> To
     screen = ctx.kb.screens["experiment"]
     return ToolOutput({}, categories={"settings", "names"}, proposal=Proposal(
         id=uuid.uuid4().hex, kind="channel_roles", title=f"{screen.title}: channel table ({len(rows)} channels)",
-        reason=args.reason, session_id=ctx.session.id, channel_roles=rows,
-        navigate={"screen": "experiment", "control": "experiment.channel_table", "route": screen.route},
+        reason=args.reason, session_id=ctx.session.id, channel_roles=tuple(RoleChange.model_validate(r) for r in rows),
+        navigate=NavTarget(screen="experiment", control="experiment.channel_table", route=screen.route),
     ))
 
 
@@ -213,6 +216,6 @@ async def propose_settings(ctx: ToolContext, args: SettingsInput) -> ToolOutput:
         f"{c.label}: {_fmt(c.from_value)} → {_fmt(c.to_value)}" for c in changes)
     return ToolOutput({}, categories={"settings"}, proposal=Proposal(
         id=uuid.uuid4().hex, kind="settings", title=title, reason=args.reason,
-        session_id=getattr(ctx.session, "id", None), changes=changes,
-        navigate={"screen": screen.id, "control": first.control, "route": screen.route},
+        session_id=getattr(ctx.session, "id", None), changes=tuple(changes),
+        navigate=NavTarget(screen=screen.id, control=first.control, route=screen.route),
     ))

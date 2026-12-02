@@ -170,7 +170,7 @@ async def get_experiment_summary(ctx: ToolContext, _: _NoInput) -> ToolOutput:
                  for p in chs.values()]
     return ToolOutput({
         "name_tokens": name_tokens(all_names),
-        "channel_wavelengths_nm": _wavelengths(s),
+        "channel_wavelengths_nm": await _wavelengths(s),
         "has_experiment": True,
         "folder": Path(str(exp)).name if exp else "",
         "read_only": bool(getattr(s, "read_only", False)),
@@ -193,14 +193,48 @@ def _first_image_set(session) -> dict:
     return {}
 
 
-def _wavelengths(session) -> dict:
-    """Emission wavelengths from the TIFF metadata of the first image set (MetaMorph/ImageJ XML)."""
-    first = _first_image_set(session)
-    if not first:
-        return {}
-    from cellquant.api.routers.experiments import _extract_wavelengths
+def _read_wavelength(path: Path, root: Path) -> float | None:
+    """The emission wavelength in one TIFF's MetaMorph/ImageJ XML description (as
+    the Experiment screen reads it), through a handle checked to lie inside ``root``."""
+    import xml.etree.ElementTree as ET
 
-    return {k: v for k, v in _extract_wavelengths({first["base_name"]: first["channels"]}).items()}
+    import tifffile
+
+    from cellquant.ai.tools.imageread import open_inside
+
+    with open_inside(path, root) as fh, tifffile.TiffFile(fh) as tif:
+        desc = tif.pages[0].tags.get("ImageDescription")
+        if not desc:
+            return None
+        for prop in ET.fromstring(desc.value).iter("prop"):
+            if prop.get("id") == "wavelength":
+                wl = float(prop.get("value", "0"))
+                return wl if wl >= 0 else None
+    return None
+
+
+async def _wavelengths(session) -> dict:
+    """Emission wavelengths from the TIFF metadata of the first image set, read off
+    the event loop and only from files inside the experiment folder."""
+    import anyio
+
+    first = _first_image_set(session)
+    root = getattr(session, "experiment_path", None)
+    if not first or root is None:
+        return {}
+
+    def work() -> dict:
+        out = {}
+        for suffix, path in first["channels"].items():
+            try:
+                wl = _read_wavelength(Path(str(path)), Path(str(root)))
+            except Exception:  # unreadable, outside the folder, or not XML: no wavelength
+                continue
+            if wl is not None:
+                out[suffix] = wl
+        return out
+
+    return await anyio.to_thread.run_sync(work)
 
 
 def preview_targets(session) -> dict[str, dict]:
@@ -227,7 +261,7 @@ async def get_channel_table(ctx: ToolContext, _: _NoInput) -> ToolOutput:
     s = ctx.session
     suffixes = suffixes_of(s) if s is not None else sorted(by_suffix)
     targets = preview_targets(s) if s is not None else {}
-    wavelengths = _wavelengths(s) if s is not None else {}
+    wavelengths = await _wavelengths(s) if s is not None else {}
     rows = []
     for suffix in suffixes[:MAX_SUFFIXES]:
         r = by_suffix.get(suffix, {})

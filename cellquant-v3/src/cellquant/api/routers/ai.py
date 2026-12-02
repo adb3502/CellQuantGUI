@@ -326,6 +326,18 @@ def _find_proposal(user: CurrentUser, proposal_id: str):
     return found
 
 
+def same_value(a, b) -> bool:
+    """Equal in type and value (review batch B, Minor 6): ``True`` is not ``1``,
+    ``1`` and ``1.0`` are the same number, a list equals the same tuple."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
 def _proposal_detail(proposal, outcome: str) -> dict:
     return {"kind": proposal.kind, "param_ids": [c.param_id for c in proposal.changes or []], "outcome": outcome}
 
@@ -343,20 +355,21 @@ async def _apply_roles(proposal, body: ProposalApplyRequest, session, kb, user, 
 
     ctx = ToolContext(session=session, ui=UiSnapshot(channel_roles=body.current_roles or []), app_state=AppState(),
                       settings=AiSettings(), caps=ALL_CAPS, kb=kb, queue=None)
-    stored = proposal.channel_roles or []
-    rows = [{"suffix": r["suffix"], **{f: r["to"][key] for f, (key, _) in ROLE_FIELDS.items()}} for r in stored]
+    stored = proposal.channel_roles or ()
+    rows = [{"suffix": r.suffix, **{f: getattr(r.to, key) for f, (key, _) in ROLE_FIELDS.items()}} for r in stored]
     try:
         now = build_role_rows(ctx, rows)
     except ToolError as exc:
         status = 409 if "experiment" in str(exc) or "missing" in str(exc) else 422
         detail = MESSAGES["other_experiment"] if status == 409 else str(exc)
         raise HTTPException(status_code=status, detail=detail) from None
-    stale = [n["suffix"] for n, s in zip(now, stored) if n["from"] != s["from"]]
+    stale = [n["suffix"] for n, s in zip(now, stored)
+             if not all(same_value(n["from"].get(k), getattr(s.from_, k)) for k in n["from"])]
     if stale and not body.force:
         await act.log(user, "ai_proposal", "ai:channel_roles", _proposal_detail(proposal, "stale"), request)
         return JSONResponse(status_code=409, content={"detail": MESSAGES["stale"], "stale": stale})
     await act.log(user, "ai_proposal", "ai:channel_roles", _proposal_detail(proposal, "checked"), request)
-    return {"status": "ok", "channel_roles": stored}
+    return {"status": "ok", "channel_roles": [r.model_dump(mode="json") for r in stored]}
 
 
 @router.post("/proposals/{proposal_id}/outcome", status_code=204)
@@ -402,7 +415,7 @@ async def apply_proposal(proposal_id: str, body: ProposalApplyRequest, request: 
         if change.condition is not None and (session is None or change.condition not in session.conditions):
             raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
         key = (change.param_id, change.condition)
-        if key not in current or current[key] != change.from_value:
+        if key not in current or not same_value(current[key], change.from_value):
             stale.append(change.param_id)
     if stale and not body.force:
         await act.log(user, "ai_proposal", "ai:settings", _proposal_detail(proposal, "stale"), request)

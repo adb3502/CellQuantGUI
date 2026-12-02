@@ -54,6 +54,13 @@ def clean(s: str, limit: int = NAME_LIMIT) -> str:
     return text
 
 
+def clean_message(s: str, limit: int = 4000) -> str:
+    """The person's own message under the same rules as ``clean`` (line breaks and
+    tabs kept): it goes into the transcript as typed text, never as a tag."""
+    text = "".join(ch for ch in str(s) if _keep(ch, True)).translate(_ANGLE)
+    return text[:limit]
+
+
 def _clean_tree(value, limit: int):
     if isinstance(value, str):
         return clean(value, limit)

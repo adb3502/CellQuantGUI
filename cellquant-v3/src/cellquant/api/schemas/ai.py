@@ -114,7 +114,23 @@ class UiSnapshot(BaseModel):
     nellie: Optional[dict] = None
 
 
+# Proposals are immutable once made (review batch B, Minor 6): every model is
+# frozen and every collection a tuple, so nothing can change a stored
+# suggestion between the card and /apply. They serialise to plain JSON.
+_FROZEN = ConfigDict(frozen=True, extra="forbid")
+
+
+def _freeze(value):
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    if isinstance(value, dict):
+        raise ValueError("a proposed value cannot be a mapping")
+    return value
+
+
 class Change(BaseModel):
+    model_config = _FROZEN
+
     param_id: str
     label: str
     unit: str
@@ -122,18 +138,67 @@ class Change(BaseModel):
     from_value: Any = None
     to_value: Any = None
 
+    @field_validator("from_value", "to_value", mode="before")
+    @classmethod
+    def _immutable(cls, v):
+        return _freeze(v)
+
+
+class NavTarget(BaseModel):
+    model_config = _FROZEN
+
+    screen: str
+    control: Optional[str] = None
+    route: str
+
+
+class RoleValues(BaseModel):
+    """One channel-table row's assistant-settable fields (the page's own keys)."""
+
+    model_config = _FROZEN
+
+    role: Optional[str] = None
+    name: Optional[str] = None
+    useForSegmentation: Optional[bool] = None
+    quantify: Optional[bool] = None
+    isMitochondrial: Optional[bool] = None
+
+
+class RoleChange(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    suffix: str
+    from_: RoleValues = Field(alias="from")
+    to: RoleValues
+
+
+class RunSpec(BaseModel):
+    model_config = _FROZEN
+
+    action: Literal["segmentation", "quantification"]
+    image_sets: int  # how many image sets the run covers
+    notes: tuple[str, ...] = ()  # what the person must know before clicking (fixed engine texts)
+
+
+class ExportSpec(BaseModel):
+    model_config = _FROZEN
+
+    format: Literal["csv", "excel", "rois"]
+
 
 class Proposal(BaseModel):
+    model_config = _FROZEN
+
     id: str
     kind: Literal["navigate", "settings", "channel_roles", "run", "export"]
     title: str
     reason: str
     session_id: Optional[str] = None
-    navigate: Optional[dict] = None  # {screen, control, route}
-    changes: Optional[list[Change]] = None
-    channel_roles: Optional[list[dict]] = None
-    run: Optional[dict] = None
-    export: Optional[dict] = None
+    navigate: Optional[NavTarget] = None
+    changes: Optional[tuple[Change, ...]] = None
+    channel_roles: Optional[tuple[RoleChange, ...]] = None
+    run: Optional[RunSpec] = None
+    export: Optional[ExportSpec] = None
 
 
 class ChatRequest(BaseModel):
@@ -145,6 +210,22 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     app_state: AppState = Field(default_factory=AppState)
     ui: UiSnapshot = Field(default_factory=UiSnapshot)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _clean_message(cls, v):
+        """The person's text obeys the same character rules as data from the dataset
+        (no control, format, surrogate or unassigned characters; no angle brackets),
+        so it can neither break the transcript's encoding nor imitate a tag. Cleaned
+        before validation: a lone surrogate must not even reach a 422 reply."""
+        from cellquant.ai.tools.untrusted import clean_message
+
+        if not isinstance(v, str):
+            return v
+        text = clean_message(v, limit=10_000)  # the length rule below still applies
+        if not text.strip():
+            raise ValueError("the message is empty")
+        return text
 
 
 class ProposalOutcomeRequest(BaseModel):
