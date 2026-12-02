@@ -91,7 +91,7 @@ def test_op_on_a_tracked_mask_is_refused(tiny_project):
 
 
 @pytest.mark.parametrize("bad", [
-    {"op": "sharpen"}, {"iterations": 0}, {"iterations": 500}, {"sigma": 0}, {"sigma": 99},
+    {"op": "sharpen"}, {"iterations": 0}, {"iterations": 500}, {"sigma": 0}, {"sigma": 21},
     {"min_size": -1}, {"max_hole_size": -3}, {"cell_ids": [0]}, {"cell_ids": [-4]},
 ])
 def test_op_rejects_bad_parameters(tiny_project, bad):

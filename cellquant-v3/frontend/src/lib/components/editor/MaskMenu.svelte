@@ -108,7 +108,7 @@
 							<input
 								type="number"
 								min="1"
-								max="50"
+								max="20"
 								step="1"
 								bind:value={params.sigma}
 								aria-invalid={error !== null}

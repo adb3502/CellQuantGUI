@@ -53,7 +53,9 @@ def apply_op(
     min_size: int = 50,
 ) -> np.ndarray:
     """Return ``masks`` with ``op`` applied to ``cell_ids`` (every cell when
-    ``cell_ids`` is empty). ``masks`` is never modified."""
+    ``cell_ids`` is empty). ``masks`` is never modified. A parameter that is not
+    finite, is negative or is beyond its limit is a ``ValueError``."""
+    _check_params(op, iterations, sigma, max_hole_size, min_size)
     if op == "dilate":
         return _dilate(masks, cell_ids, iterations)
     if op == "erode":
@@ -149,6 +151,23 @@ def _fast_fill_holes(masks: np.ndarray, max_hole_size: Optional[int] = None) -> 
     return new_masks
 
 
+MAX_ITERATIONS = 100
+MAX_SIGMA = 20.0
+MAX_PIXELS = 1_000_000_000
+
+
+def _check_params(op, iterations, sigma, max_hole_size, min_size) -> None:
+    """The parameters the operation uses must be finite, non-negative and bounded."""
+    if op in ("dilate", "erode") and not (isinstance(iterations, (int, np.integer)) and 0 <= iterations <= MAX_ITERATIONS):
+        raise ValueError(f"iterations must be a whole number from 0 to {MAX_ITERATIONS}")
+    if op == "smooth" and not (np.isfinite(sigma) and 0 < sigma <= MAX_SIGMA):
+        raise ValueError(f"sigma must be a finite number above 0 and at most {MAX_SIGMA:g}")
+    if op == "fill_holes" and max_hole_size is not None and not (0 <= max_hole_size <= MAX_PIXELS):
+        raise ValueError(f"max_hole_size must be from 0 to {MAX_PIXELS}")
+    if op == "clean_small" and not (0 <= min_size <= MAX_PIXELS):
+        raise ValueError(f"min_size must be from 0 to {MAX_PIXELS}")
+
+
 def _dilate(masks, cell_ids, iterations):
     dilate_masks = _fast_dilate_masks
 
@@ -215,11 +234,9 @@ def _clean_small(masks, cell_ids, min_size):
     if not cell_ids:
         return clean_small_objects(masks, min_size=min_size)
     # Selected cells below min_size are removed; ids are not renumbered.
-    ids = np.unique(masks)
-    ids = ids[ids > 0]
-    areas = np.bincount(masks.ravel(), minlength=int(ids.max()) + 1 if ids.size else 1)
+    ids, areas = np.unique(masks, return_counts=True)  # sized by the cells present, not the largest id
     selected = {int(c) for c in cell_ids}
-    doomed = [int(i) for i in ids if int(i) in selected and areas[i] < min_size]
+    doomed = [int(i) for i, a in zip(ids, areas) if i > 0 and int(i) in selected and a < min_size]
     new_masks = masks.copy()
     if doomed:
         new_masks[np.isin(masks, doomed)] = 0

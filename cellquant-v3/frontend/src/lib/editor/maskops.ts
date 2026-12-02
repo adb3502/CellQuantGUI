@@ -21,7 +21,7 @@ export interface MaskOpParams {
 export const MASK_OP_DEFAULTS: Readonly<MaskOpParams> = { iterations: 1, sigma: 1, maxHole: null, minSize: 50 };
 
 export const MAX_ITERATIONS = 100;
-export const MAX_SIGMA = 50;
+export const MAX_SIGMA = 20;
 const MAX_PIXELS = 1_000_000_000;
 
 export interface MaskOpInfo {

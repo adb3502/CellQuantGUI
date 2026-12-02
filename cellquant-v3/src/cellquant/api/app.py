@@ -104,6 +104,15 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=409, content={
             "detail": "This project was closed in this window; open it again"})
 
+    from fastapi.exceptions import RequestValidationError
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(request, exc):
+        # FastAPI's own answer echoes the rejected input, which cannot be encoded
+        # when it is NaN or infinity (the answer then fails with a 500).
+        detail = [{"loc": e.get("loc"), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     # Health check
     @app.get("/api/health")
     async def health():

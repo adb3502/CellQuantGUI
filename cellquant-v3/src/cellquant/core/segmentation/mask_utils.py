@@ -416,6 +416,8 @@ def erode_masks(
 # Largest label for which scipy's find_objects (a list as long as the largest
 # label) is used directly; above it the labels are first made dense.
 DENSE_LABELS_ABOVE = 20_000_000
+# Largest smoothing radius (the footprint and every cell's padding grow with it).
+MAX_SMOOTH_RADIUS = 20
 
 
 def cell_bounding_boxes(masks: np.ndarray) -> list:
@@ -427,8 +429,8 @@ def cell_bounding_boxes(masks: np.ndarray) -> list:
 
     Returns:
         ``[(cell_id, (rows, cols)), ...]`` where ``rows`` and ``cols`` are the
-        slices of the cell's box. Costs one pass over the image (plus one more
-        for labels above 20 million), whatever the number of cells.
+        slices of the cell's box. Costs one pass over the image (plus a sort for sparse labels
+        far above the image's size); memory never follows the largest label value.
     """
     from scipy.ndimage import find_objects
 
@@ -439,13 +441,15 @@ def cell_bounding_boxes(masks: np.ndarray) -> list:
         raise ValueError("labels must not be negative")
     if top == 0:
         return []
-    if top <= DENSE_LABELS_ABOVE:
-        counts = np.zeros(top + 1, np.int64)
+    # Dense labels only when the largest label is small next to the data: both the
+    # presence table and find_objects' list are as long as the largest label.
+    if top <= min(DENSE_LABELS_ABOVE, 4 * masks.size):
+        present = np.zeros(top + 1, bool)
         for r in range(0, masks.shape[0], 1024):
-            counts += np.bincount(masks[r:r + 1024].ravel(), minlength=top + 1)
+            present[masks[r:r + 1024]] = True
         boxes = find_objects(masks)
-        return [(int(i), boxes[i - 1]) for i in np.flatnonzero(counts[1:]) + 1]
-    # Sparse huge ids: boxes of the labels' ranks, found chunk by chunk.
+        return [(int(i), boxes[i - 1]) for i in np.flatnonzero(present[1:]) + 1]
+    # Sparse or huge ids: boxes of the labels' ranks (memory follows the cells present).
     ids = np.unique(masks)
     ids = ids[ids > 0]
     dense = np.zeros(masks.shape, np.int32)
@@ -489,8 +493,10 @@ def smooth_boundaries(
     """
     from scipy.ndimage import binary_dilation as dilate, binary_erosion as erode
 
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError("sigma must be a finite number above 0")
     new_masks = np.zeros_like(masks)
-    radius = max(1, int(sigma))
+    radius = min(max(1, int(sigma)), MAX_SMOOTH_RADIUS)
     # A disk of radius r + 0.5 pixels: (2r + 1) wide, so a protrusion or a notch
     # up to 2r pixels wide is shaved or filled.
     offsets = np.arange(-radius, radius + 1)

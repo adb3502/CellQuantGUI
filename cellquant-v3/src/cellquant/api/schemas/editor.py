@@ -67,9 +67,9 @@ class OpRequest(BaseModel):
     # The cells to act on; empty means every cell.
     cell_ids: List[Annotated[int, Field(ge=1, le=2**31 - 1)]] = Field(default_factory=list, max_length=5_000_000)
     iterations: int = Field(1, ge=1, le=100)
-    sigma: float = Field(1.0, gt=0, le=50)
-    max_hole_size: Optional[int] = Field(None, ge=0)
-    min_size: int = Field(50, ge=0)
+    sigma: float = Field(1.0, gt=0, le=20, allow_inf_nan=False)
+    max_hole_size: Optional[int] = Field(None, ge=0, le=1_000_000_000)
+    min_size: int = Field(50, ge=0, le=1_000_000_000)
     # The mask file the editor's store is reading; the op runs on exactly that file.
     fingerprint: MaskFingerprint
 

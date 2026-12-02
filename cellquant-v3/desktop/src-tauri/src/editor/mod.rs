@@ -181,7 +181,7 @@ fn default_min_size() -> u32 {
 /// Most iterations a dilate or erode may be asked for.
 pub const MAX_MENU_ITERATIONS: u32 = 100;
 /// Largest smoothing strength.
-pub const MAX_MENU_SIGMA: f64 = 50.0;
+pub const MAX_MENU_SIGMA: f64 = 20.0;
 
 impl MenuOp {
     fn validate(&self) -> Result<(), EditorError> {
@@ -190,7 +190,7 @@ impl MenuOp {
             return bad("iterations must be between 1 and 100");
         }
         if !(self.sigma > 0.0 && self.sigma <= MAX_MENU_SIGMA) {
-            return bad("the smoothing strength must be above 0 and at most 50");
+            return bad("the smoothing strength must be above 0 and at most 20");
         }
         if self.cell_ids.contains(&0) || self.cell_ids.iter().any(|&id| id > ops::MAX_NEW_ID) {
             return bad("cell ids must be between 1 and 2147483647");

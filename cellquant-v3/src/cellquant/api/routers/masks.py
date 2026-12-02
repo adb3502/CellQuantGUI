@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 
 from cellquant.api.dependencies import get_session
@@ -315,35 +316,35 @@ async def add_cell_flood(session_id: str, condition: str, base_name: str, req: A
 @router.put("/{session_id}/{condition}/{base_name}/dilate", response_model=MaskEditResponse)
 async def dilate_cells(session_id: str, condition: str, base_name: str, req: DilateCellsRequest):
     """Dilate selected cells."""
-    return _run_op(session_id, condition, base_name, "dilate", req.cell_ids,
+    return await run_in_threadpool(_run_op, session_id, condition, base_name, "dilate", req.cell_ids,
                    iterations=req.iterations)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/erode", response_model=MaskEditResponse)
 async def erode_cells(session_id: str, condition: str, base_name: str, req: ErodeCellsRequest):
     """Erode selected cells."""
-    return _run_op(session_id, condition, base_name, "erode", req.cell_ids,
+    return await run_in_threadpool(_run_op, session_id, condition, base_name, "erode", req.cell_ids,
                    iterations=req.iterations)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/smooth", response_model=MaskEditResponse)
 async def smooth_masks(session_id: str, condition: str, base_name: str, req: SmoothRequest):
     """Smooth cell boundaries."""
-    return _run_op(session_id, condition, base_name, "smooth", req.cell_ids or [],
+    return await run_in_threadpool(_run_op, session_id, condition, base_name, "smooth", req.cell_ids or [],
                    sigma=req.sigma)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/fill-holes", response_model=MaskEditResponse)
 async def fill_holes_endpoint(session_id: str, condition: str, base_name: str, req: FillHolesRequest):
     """Fill holes within cells."""
-    return _run_op(session_id, condition, base_name, "fill_holes", [],
+    return await run_in_threadpool(_run_op, session_id, condition, base_name, "fill_holes", [],
                    max_hole_size=req.max_hole_size)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/clean-small", response_model=MaskEditResponse)
 async def clean_small(session_id: str, condition: str, base_name: str, req: CleanSmallRequest):
     """Remove cells smaller than min_size."""
-    return _run_op(session_id, condition, base_name, "clean_small", [],
+    return await run_in_threadpool(_run_op, session_id, condition, base_name, "clean_small", [],
                    min_size=req.min_size)
 
 

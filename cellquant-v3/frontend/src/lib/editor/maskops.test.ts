@@ -23,9 +23,9 @@ describe('paramError', () => {
 		}
 	});
 
-	it('limits smoothing strength to 1..50', () => {
-		for (const bad of [null, 0, 0.5, 51, NaN, Infinity]) expect(paramError('smooth', p({ sigma: bad })), `${bad}`).not.toBeNull();
-		for (const good of [1, 2.5, 50]) expect(paramError('smooth', p({ sigma: good }))).toBeNull();
+	it('limits smoothing strength to 1..20', () => {
+		for (const bad of [null, 0, 0.5, 21, NaN, Infinity]) expect(paramError('smooth', p({ sigma: bad })), `${bad}`).not.toBeNull();
+		for (const good of [1, 2.5, 20]) expect(paramError('smooth', p({ sigma: good }))).toBeNull();
 	});
 
 	it('lets the largest hole be empty (every hole) but not fractional or negative', () => {

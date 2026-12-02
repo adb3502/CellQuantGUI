@@ -290,7 +290,7 @@ export interface MenuOp {
 	cell_ids?: number[];
 	/** Dilate and erode: pixels, 1 to 100. */
 	iterations?: number;
-	/** Smooth: strength in whole pixels (at least 1, at most 50). */
+	/** Smooth: strength in whole pixels (at least 1, at most 20). */
 	sigma?: number;
 	/** Fill holes: only holes up to this many pixels; absent: every hole. */
 	max_hole_size?: number | null;

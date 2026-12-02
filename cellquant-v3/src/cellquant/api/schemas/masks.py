@@ -1,6 +1,6 @@
 """Pydantic schemas for mask editing endpoints."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 
 
@@ -25,25 +25,25 @@ class AddCellFloodRequest(BaseModel):
 
 class DilateCellsRequest(BaseModel):
     cell_ids: List[int]
-    iterations: int = 1
+    iterations: int = Field(1, ge=1, le=100)
 
 
 class ErodeCellsRequest(BaseModel):
     cell_ids: List[int]
-    iterations: int = 1
+    iterations: int = Field(1, ge=1, le=100)
 
 
 class SmoothRequest(BaseModel):
     cell_ids: Optional[List[int]] = None
-    sigma: float = 1.0
+    sigma: float = Field(1.0, gt=0, le=20, allow_inf_nan=False)
 
 
 class FillHolesRequest(BaseModel):
-    max_hole_size: Optional[int] = None
+    max_hole_size: Optional[int] = Field(None, ge=0, le=1_000_000_000)
 
 
 class CleanSmallRequest(BaseModel):
-    min_size: int = 50
+    min_size: int = Field(50, ge=0, le=1_000_000_000)
 
 
 class MaskStatsResponse(BaseModel):
