@@ -14,6 +14,7 @@ pub mod npy;
 pub mod ops;
 pub mod protocol;
 pub mod pyramid;
+pub mod raster;
 pub mod rle;
 pub mod save;
 pub mod stats;

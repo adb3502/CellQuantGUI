@@ -12,6 +12,12 @@ Writes, under ``desktop/src-tauri/tests/fixtures/editor/``:
   on it, which the Rust edit core must reproduce exactly. Arrays are stored
   row-major ((row, col) order, row 0 first) as run-length pairs
   ``[value, count]``; Rust's ``(x, y)`` is ``(col, row)``.
+* ``vectors/{polygon,flood,grow_shrink}/``: the drawing tools' references, a
+  160x120 ``mask.npy`` (plus the ``plane_{u16,f32}.npy`` intensity planes for
+  flood) and ``cases.json`` with points as ``[x, y]``: ``skimage.draw.polygon``
+  and ``mask_utils.add_cell``; ``mask_utils.add_cell_from_click``; and the
+  selected-cell ``dilate`` / ``erode`` of ``editor.ops.apply_op`` with
+  ``iterations=1``.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ import argparse
 import json
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -133,9 +140,226 @@ def _remove_each(a: np.ndarray, ids: list[int]) -> np.ndarray:
     return a
 
 
+# The drawing-tool vectors (Task 7). Small arrays saved as .npy, results as
+# RLE in cases.json; every point is image (x, y) = (col, row) and is exactly
+# representable as f32 (the Rust ops take f32 points).
+DRAW_W, DRAW_H = 160, 120
+BIG = 70_000  # ids above 65535
+
+
+def _save_npy(path: Path, a: np.ndarray) -> None:
+    with open(path, "wb") as f:
+        np.save(f, a, allow_pickle=False)
+
+
+def _write_cases(dest: Path, out: dict) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "cases.json").write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+
+
+def draw_mask() -> np.ndarray:
+    """Cells that touch each other and every image edge, a 1-px cell, and ids above 65535."""
+    rng = np.random.default_rng(20261207)
+    m = np.zeros((DRAW_H, DRAW_W), dtype=np.int32)
+    rows, cols = np.mgrid[0:DRAW_H, 0:DRAW_W]
+    for cell_id in range(1, 13):
+        cy, cx = rng.integers(8, DRAW_H - 8), rng.integers(8, DRAW_W - 8)
+        ry, rx = rng.integers(4, 14), rng.integers(4, 14)
+        m[((rows - cy) / ry) ** 2 + ((cols - cx) / rx) ** 2 <= 1] = cell_id
+    m[0:10, 60:80] = BIG  # top edge
+    m[10:18, 60:80] = BIG + 5  # touches BIG
+    m[50:70, 0:6] = 20  # left edge
+    m[DRAW_H - 4 :, DRAW_W - 30 : DRAW_W - 10] = 21  # bottom edge
+    m[30:50, DRAW_W - 3 :] = BIG + 9  # right edge, 3 px wide
+    m[100, 40] = 22  # a 1-px cell
+    m[0:3, 0:3] = 23  # corner
+    m[79:91, 99:112] = 0
+    m[80:90, 100:105] = 30  # 30 and 31: a one-pixel background gap between them (column 105)
+    m[80:90, 106:111] = 31
+    m[108:116, 60:76] = 0  # background under the flood's f32 precision probes
+    return m
+
+
+def f32_tolerance_probes() -> tuple[tuple[float, float], tuple[float, float]]:
+    """Two (seed, neighbour) pairs where flood's float32 bounds (f32 arithmetic:
+    seed - |seed * f32(0.3)|) differ from the same sum in float64 then rounded:
+    the neighbour is inside the f32 bound, outside the f64 one; low, then high."""
+    f = np.float32
+    rng = np.random.default_rng(11)
+    low = high = None
+    while low is None or high is None:
+        v = f(rng.uniform(-5, 5))
+        tol = f(abs(v * f(0.3)))
+        lo32, hi32 = f(v - tol), f(v + tol)
+        lo64, hi64 = f(float(v) - abs(float(v) * 0.3)), f(float(v) + abs(float(v) * 0.3))
+        if low is None and lo32 < lo64:
+            low = (float(v), float(lo32))
+        if high is None and hi32 > hi64:
+            high = (float(v), float(hi32))
+    return low, high
+
+
+def _f32(points) -> list[list[float]]:
+    return [[float(np.float32(x)), float(np.float32(y))] for x, y in points]
+
+
+def polygon_cases() -> list[tuple[str, list[list[float]]]]:
+    rng = np.random.default_rng(7)
+    t = np.linspace(0, 2 * np.pi, 200, endpoint=False)
+    circle = np.stack([80 + 37.3 * np.cos(t), 60 + 29.1 * np.sin(t)], axis=1)
+    star = []
+    for k in range(10):
+        r = 40 if k % 2 == 0 else 15
+        a = np.pi * k / 5
+        star.append((80 + r * np.sin(a), 60 - r * np.cos(a)))
+    return [
+        ("convex square, integer vertices", _f32([(10, 20), (50, 20), (50, 60), (10, 60)])),
+        ("convex triangle, fractional vertices", _f32([(20.25, 30.5), (100.75, 41.125), (55.5, 90.875)])),
+        ("convex, arbitrary f32 vertices", _f32(rng.uniform(5, 150, (3, 2)) * [1, 0.75])),
+        ("concave star", _f32(star)),
+        ("concave U", _f32([(30, 30), (60, 30), (60, 90), (90, 90), (90, 30), (120, 30), (120, 110), (30, 110)])),
+        ("partly off-image (negative)", _f32([(-20.5, -10.25), (40, -5), (35.5, 45.75), (-8, 50)])),
+        ("partly off-image (past the far edges)", _f32([(120, 80), (200.5, 90), (190, 170.25), (130, 150)])),
+        ("entirely off-image", _f32([(-50, -50), (-10, -50), (-10, -5)])),
+        ("self-intersecting bowtie", _f32([(20, 20), (100, 80), (100, 20), (20, 80)])),
+        ("degenerate: collinear", _f32([(10, 10), (50, 30), (90, 50)])),
+        ("degenerate: one integer point three times", _f32([(33, 44), (33, 44), (33, 44)])),
+        ("degenerate: one fractional point three times", _f32([(33.5, 44.5)] * 3)),
+        ("horizontal and vertical edges on pixel rows", _f32([(5, 5), (5, 25), (25, 25), (25, 5)])),
+        ("200-point circle over many cells", _f32(circle)),
+        ("random 12-gon, arbitrary f32 vertices", _f32(np.column_stack([rng.uniform(-10, 170, 12), rng.uniform(-10, 130, 12)]))),
+    ]
+
+
+def build_polygon_vectors(root: Path) -> None:
+    from skimage.draw import polygon
+
+    m = draw_mask()
+    dest = root / "vectors" / "polygon"
+    dest.mkdir(parents=True, exist_ok=True)
+    _save_npy(dest / "mask.npy", m)
+    cases = []
+    for name, pts in polygon_cases():
+        rc = np.array([[y, x] for x, y in pts], dtype=np.float32)
+        inside = np.zeros(m.shape, dtype=np.uint8)
+        rr, cc = polygon(rc[:, 0], rc[:, 1], shape=m.shape)
+        inside[rr, cc] = 1
+        cases.append({"name": name, "points": pts, "inside": rle(inside), "output": rle(mask_utils.add_cell(m, rc))})
+    _write_cases(
+        dest,
+        {
+            "note": "mask.npy is the input (<i4, rows x cols). points are image [x, y] (x = col, y = row), "
+            "exact f32. inside: skimage.draw.polygon(rows, cols, shape) as a 0/1 mask; output: "
+            "mask_utils.add_cell(mask, [[row, col], ...]) (new id = max + 1, background only). "
+            "Arrays are row-major RLE [value, count].",
+            "width": DRAW_W,
+            "height": DRAW_H,
+            "cases": cases,
+        },
+    )
+
+
+def flood_planes() -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(20261208)
+    rows, cols = np.mgrid[0:DRAW_H, 0:DRAW_W]
+    base = 900 + 700 * np.exp(-(((cols - 50) / 25.0) ** 2 + ((rows - 60) / 20.0) ** 2))
+    base += 500 * np.exp(-(((cols - 120) / 15.0) ** 2 + ((rows - 30) / 18.0) ** 2))
+    u16 = (base + rng.integers(-40, 41, base.shape)).clip(0, 65535).astype(np.uint16)
+    u16[90:110, 100:150] = 60000 + rng.integers(0, 4000, (20, 50))  # near the u16 top
+    u16[5:15, 5:40] = rng.integers(0, 6, (10, 35))  # near zero
+    f32 = (base / 1000.0 - 1.2 + rng.normal(0, 0.03, base.shape)).astype(np.float32)  # some negative
+    # The precision probes, walled off by far values: seed at column 63, neighbour at 64.
+    (lo_seed, lo_px), (hi_seed, hi_px) = f32_tolerance_probes()
+    f32[109:115, 61:75] = 100.0
+    f32[110, 63:65] = (lo_seed, lo_px)
+    f32[113, 63:65] = (hi_seed, hi_px)
+    return u16, f32
+
+
+def flood_cases() -> list[tuple[str, int, int, float]]:
+    # (channel, x, y, threshold)
+    return [
+        ("u16", 50, 60, 0.3),
+        ("u16", 10, 100, 0.3),
+        ("u16", 120, 30, 0.15),
+        ("u16", 125, 100, 0.05),
+        ("u16", 20, 10, 0.5),
+        ("u16", 3, 115, 0.0),
+        ("u16", 70, 5, 0.3),  # on cell BIG: no-op
+        ("u16", 85, 50, 0.37),
+        ("f32", 50, 60, 0.3),
+        ("f32", 10, 100, 0.3),
+        ("f32", 120, 30, 0.15),
+        ("f32", 140, 110, 0.5),
+        ("f32", 85, 50, 0.07),
+        ("f32", 40, 100, 0.3),  # on the 1-px cell: no-op
+        ("f32", 63, 110, 0.3),  # precision probe: the low bound in f32 arithmetic
+        ("f32", 63, 113, 0.3),  # precision probe: the high bound
+    ]
+
+
+def build_flood_vectors(root: Path) -> None:
+    m = draw_mask()
+    u16, f32 = flood_planes()
+    dest = root / "vectors" / "flood"
+    dest.mkdir(parents=True, exist_ok=True)
+    _save_npy(dest / "mask.npy", m)
+    _save_npy(dest / "plane_u16.npy", u16)
+    _save_npy(dest / "plane_f32.npy", f32)
+    planes = {"u16": u16, "f32": f32}
+    cases = [
+        {"channel": ch, "x": x, "y": y, "threshold": thr,
+         "output": rle(mask_utils.add_cell_from_click(m, planes[ch], (y, x), expansion_threshold=thr))}
+        for ch, x, y, thr in flood_cases()
+    ]
+    _write_cases(
+        dest,
+        {
+            "note": "mask.npy (<i4), plane_u16.npy (<u2) and plane_f32.npy (<f4) are the inputs. Each case is "
+            "mask_utils.add_cell_from_click(mask, plane, (row=y, col=x), expansion_threshold=threshold) "
+            "as row-major RLE [value, count].",
+            "width": DRAW_W,
+            "height": DRAW_H,
+            "cases": cases,
+        },
+    )
+
+
+def build_grow_shrink_vectors(root: Path) -> None:
+    from cellquant.editor.ops import apply_op
+
+    m = draw_mask()
+    dest = root / "vectors" / "grow_shrink"
+    dest.mkdir(parents=True, exist_ok=True)
+    _save_npy(dest / "mask.npy", m)
+    id_sets = [[BIG], [BIG, BIG + 5], [20, 21, 23, BIG + 9], [22], [1, 2, 3, 4, 5, 6], [999], [0, 7], [8, 8], [31, 30]]
+    cases = []
+    for op, py_op in (("grow", "dilate"), ("shrink", "erode")):
+        for ids in id_sets:
+            with warnings.catch_warnings():
+                # skimage 0.26 deprecates binary_dilation / binary_erosion; the engine code is used as is.
+                warnings.simplefilter("ignore", FutureWarning)
+                out = apply_op(m, py_op, list(ids), iterations=1)
+            cases.append({"op": op, "ids": ids, "output": rle(out)})
+    _write_cases(
+        dest,
+        {
+            "note": "mask.npy (<i4) is the input. grow / shrink are editor.ops.apply_op(mask, 'dilate' / 'erode', "
+            "ids, iterations=1): the selected-cell dilate / erode moved unchanged from api/routers/masks.py. "
+            "Row-major RLE [value, count].",
+            "width": DRAW_W,
+            "height": DRAW_H,
+            "cases": cases,
+        },
+    )
+
+
 def build_all(root: Path) -> None:
     build_pyramid_small(root / "pyramid_small")
     build_vectors(root)
+    build_polygon_vectors(root)
+    build_flood_vectors(root)
+    build_grow_shrink_vectors(root)
 
 
 def differences(committed: Path, fresh: Path) -> list[str]:
