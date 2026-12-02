@@ -31,9 +31,11 @@ def run_segmentation_task(
     _param_fields = {f.name for f in dataclasses.fields(SegmentationParams)}
     params = SegmentationParams(**{k: v for k, v in seg_params.items() if k in _param_fields})
     custom_model_path = seg_params.get("custom_model_path")
-    from cellquant.core.segmentation.model_names import describe, model_actually_used, record_models_used
+    from cellquant.core.segmentation.model_names import describe, model_actually_used
+    from cellquant.tasks import run_record
     model_info = model_actually_used(params.model_type, custom_model_path)
-    models_used = {"model": model_info, "per_condition": {}}
+    run_entry = {"kind": "segmentation", "started_at": run_record.now(), "model": model_info,
+                 "images": {}, "nucleus_preview": None}
     print(f"[CellQuant] Segmentation {describe(model_info)}")
     print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
@@ -72,7 +74,7 @@ def run_segmentation_task(
             batch_size=params.batch_size,
         )
         nuclei_info = model_actually_used("nuclei")
-        models_used["nucleus_preview"] = {**nuclei_info, "applied_to": "nuclear channel"}
+        run_entry["nucleus_preview"] = {**nuclei_info, "applied_to": "nuclear channel"}
         print(f"[CellQuant] Nucleus preview: {nuclei_info['label']} on the nuclear channel "
               f"({describe(nuclei_info)})")
 
@@ -103,7 +105,6 @@ def run_segmentation_task(
             )
         active_engine = engine_cache[cond_model]
         cond_info = model_info if cond_model == params.model_type else model_actually_used(cond_model)
-        models_used["per_condition"][cond_name] = cond_info["label"]
         if cond_model != params.model_type:
             print(f"[CellQuant] {cond_name}: {describe(cond_info)}")
 
@@ -122,6 +123,7 @@ def run_segmentation_task(
                     n_cells = int(session.masks[cond_name][base_name].max())
                     total_cells += n_cells
                     print(f"[CellQuant] Skipping {cond_name}/{base_name} (mask exists, {n_cells} cells)")
+                    run_entry["images"][f"{cond_name}/{base_name}"] = {"model": run_record.EXISTING_MASK}
                     processed += 1
                     queue.update_progress(
                         task,
@@ -198,6 +200,8 @@ def run_segmentation_task(
 
             masks = result.masks
             n_cells = result.n_cells
+            run_entry["images"][f"{cond_name}/{base_name}"] = {
+                "model": cond_info["label"], "used": cond_info["used"], "requested": cond_info["requested"]}
             total_cells += n_cells
             print(f"[CellQuant]   -> {n_cells} cells detected")
 
@@ -294,7 +298,8 @@ def run_segmentation_task(
         eng.clear_gpu_memory()
     if nuclear_seg_engine:
         nuclear_seg_engine.clear_gpu_memory()
-    record_models_used(session.directory, "segmentation", models_used)
+    run_entry["finished_at"] = run_record.now()
+    run_record.append_run(session.directory, run_entry)
     return {"total_cells": total_cells, "images_processed": processed,
             "model_used": model_info["label"]}
 
@@ -434,6 +439,11 @@ def run_quantification_task(
         if loaded_count > 0:
             print(f"[CellQuant] Loaded {loaded_count} masks from disk")
 
+    from cellquant.tasks import run_record
+    run_entry = {"kind": "quantification", "at": run_record.now(),
+                 "mitochondrial_markers": list(mitochondrial_markers),
+                 "nuclei_for_mito_correction": None}
+
     # ── Nuclear engine for mito correction ───────────────────────────────
     # If any mitochondrial markers are flagged, run a second Cellpose pass
     # using the 'nuclei' model on the DAPI/nuclear channel per image set,
@@ -460,14 +470,14 @@ def run_quantification_task(
                     torch.cuda.empty_cache()
             except Exception:
                 pass
-        from cellquant.core.segmentation.model_names import describe, model_actually_used, record_models_used
+        from cellquant.core.segmentation.model_names import describe, model_actually_used
         nuclei_info = model_actually_used("nuclei")
         print(
             f"[CellQuant] Finding nuclei for mito correction: {nuclei_info['label']} on the nuclear "
             f"channel {nuclear_suffix_global} (gpu={use_gpu}; {describe(nuclei_info)})"
         )
-        record_models_used(session.directory, "nuclei_for_mito_correction",
-                           {**nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"})
+        run_entry["nuclei_for_mito_correction"] = {
+            **nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"}
         nuclear_engine = CellposeEngine(model_type="nuclei", use_gpu=use_gpu)
     elif mitochondrial_markers:
         print("[CellQuant] Warning: mitochondrial markers flagged but no nuclear channel configured — skipping nuclear subtraction")
@@ -665,6 +675,7 @@ def run_quantification_task(
 
     if nuclear_engine is not None:
         nuclear_engine.clear_gpu_memory()
+    run_record.append_run(session.directory, run_entry)
 
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)

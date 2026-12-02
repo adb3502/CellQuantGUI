@@ -354,10 +354,10 @@ def test_a_saved_cyto3_setting_runs_unchanged_and_says_cellpose_sam(dataset, mon
     log = capsys.readouterr().out
     assert "Cellpose-SAM (was: Cyto3)" in log and "not in the installed Cellpose" in log
     assert "Nucleus preview: Cellpose-SAM (was: Nuclei) on the nuclear channel" in log
-    meta = json.loads((out / "results" / "models_used.json").read_text(encoding="utf-8"))
-    seg = meta["segmentation"]
+    (seg,) = json.loads((out / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
     assert seg["model"]["used"] == "cpsam" and seg["model"]["requested"] == "cyto3"
-    assert seg["per_condition"] == {"ctrl": "Cellpose-SAM (was: Cyto3)", "drug": "Cellpose-SAM (was: Cyto3)"}
+    assert {k: v["model"] for k, v in seg["images"].items()} == {
+        k: "Cellpose-SAM (was: Cyto3)" for k in ("ctrl/img 01", "ctrl/img 02", "drug/img 01")}
     assert seg["nucleus_preview"]["label"] == "Cellpose-SAM (was: Nuclei)"
 
 
@@ -372,8 +372,8 @@ def test_the_mito_nuclei_pass_is_labelled_as_cellpose_sam(dataset, monkeypatch, 
     corrected = syn.run_quant(conditions, out, {**_request(), "mitochondrial_markers": ["Green"]})
     log = capsys.readouterr().out
     assert "Finding nuclei for mito correction: Cellpose-SAM (was: Nuclei) on the nuclear channel w1" in log
-    meta = json.loads((out / "results" / "models_used.json").read_text(encoding="utf-8"))
-    assert meta["nuclei_for_mito_correction"]["used"] == "cpsam"
+    runs = json.loads((out / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
+    assert runs[-1]["nuclei_for_mito_correction"]["used"] == "cpsam"
     # green loses its in-nucleus signal, red is untouched
     a, b = (d.set_index(["Condition", "ImageSet", "CellID"]) for d in (plain, corrected))
     assert (b.Green_CTCF <= a.Green_CTCF).all()
@@ -514,3 +514,43 @@ def test_finetune_records_the_base_model_actually_loaded(tmp_path, monkeypatch):
     assert meta["base_model"] == "cpsam" and meta["base_model_requested"] == "cyto3"
     saved = json.loads((tmp_path / "my models" / "senescent v3" / "metadata.json").read_text())
     assert saved["base_model"] == "cpsam"
+
+
+# ── Review I4: the run record is per image, timestamped and appended ──
+
+
+def _runs(out):
+    import json
+
+    return json.loads((out / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
+
+
+def test_skip_existing_rerun_does_not_credit_old_masks_to_the_new_model(dataset, monkeypatch):
+    conditions, out = dataset
+    session, _ = syn.run_seg(monkeypatch, conditions, out, dict(syn.LEGACY_SEG_REQUEST))
+    session.get_mask_path("drug", "img 01").unlink()
+    syn.run_seg(monkeypatch, conditions, out,
+                {**syn.LEGACY_SEG_REQUEST, "model_type": "cyto3", "skip_existing": True})
+    first, second = _runs(out)
+    assert first["kind"] == second["kind"] == "segmentation"
+    assert first["images"]["ctrl/img 01"]["model"] == "Cellpose-SAM"
+    assert second["images"]["drug/img 01"]["model"] == "Cellpose-SAM (was: Cyto3)"
+    assert second["images"]["drug/img 01"]["used"] == "cpsam"
+    for key in ("ctrl/img 01", "ctrl/img 02"):
+        assert second["images"][key] == {"model": "existing mask — model not recorded by this run"}
+    assert second["started_at"] <= second["finished_at"]
+    assert second["nucleus_preview"]["label"] == "Cellpose-SAM (was: Nuclei)"
+
+
+def test_a_quantification_run_without_mito_markers_records_no_nuclei_pass(dataset, monkeypatch):
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    monkeypatch.setattr(ce, "CellposeEngine", syn.FakeEngine)
+    conditions, out = dataset
+    syn.run_quant(conditions, out, {**_request(), "mitochondrial_markers": ["Green"]})
+    syn.run_quant(conditions, out, _request())
+    with_mito, without = _runs(out)
+    assert with_mito["nuclei_for_mito_correction"]["used"] == "cpsam"
+    assert with_mito["mitochondrial_markers"] == ["Green"]
+    assert without["nuclei_for_mito_correction"] is None
+    assert without["kind"] == "quantification" and "at" in without

@@ -9,7 +9,6 @@ run log and the results metadata say so; it does not change what is loaded.
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Optional
@@ -26,8 +25,6 @@ _LABELS = {
     "livecell": "LiveCell",
     "livecell_cp3": "LiveCell",
 }
-
-MODELS_USED_FILE = "models_used.json"
 
 
 def _installed_names() -> list:
@@ -74,19 +71,5 @@ def describe(info: dict) -> str:
     if not info["substituted"]:
         return f"model: {info['label']}"
     return (f"model: {info['label']} - '{info['requested']}' is {info['reason']}, "
-            "so Cellpose loads Cellpose-SAM in its place (as it did in every earlier run with this setting)")
-
-
-def record_models_used(directory: Path, section: str, entry: dict) -> None:
-    """Merge ``entry`` under ``section`` of <output>/results/models_used.json.
-
-    Best-effort: metadata must never fail an analysis that already succeeded.
-    """
-    try:
-        path = Path(directory) / "results" / MODELS_USED_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        data[section] = entry
-        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    except Exception as exc:
-        print(f"[CellQuant] Warning: could not record the models used: {exc}")
+            "so Cellpose loads Cellpose-SAM in its place (as it did for this setting "
+            "in every earlier run with this Cellpose)")
