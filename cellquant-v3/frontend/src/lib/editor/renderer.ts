@@ -68,6 +68,7 @@ export class EditorRenderer {
 	private source: TileSource = () => undefined;
 	private programs = new Map<string, Program>();
 	private quad: WebGLVertexArrayObject | null = null;
+	private quadBuf: WebGLBuffer | null = null;
 	private dummyU: WebGLTexture | null = null;
 	private dummyF: WebGLTexture | null = null;
 	private stateTex: WebGLTexture | null = null;
@@ -75,6 +76,15 @@ export class EditorRenderer {
 	private stateCpu = new Uint8Array(0);
 	private stateDirty: [number, number] | null = null;
 	private stateRealloc = false;
+	/** The context is lost (GPU reset, driver update, software-rendering drop) until restored. */
+	private lost = false;
+	private restored: () => void = () => {};
+	private readonly onLost = (e: Event) => {
+		// Without preventDefault the browser never restores the context.
+		e.preventDefault();
+		this.lost = true;
+	};
+	private readonly onRestored = () => this.recreate();
 
 	constructor(private readonly canvas: HTMLCanvasElement) {
 		this.gl = canvas.getContext('webgl2', {
@@ -87,13 +97,30 @@ export class EditorRenderer {
 		});
 		this.supported = this.gl !== null;
 		if (!this.gl) return;
-		const gl = this.gl;
+		canvas.addEventListener('webglcontextlost', this.onLost);
+		canvas.addEventListener('webglcontextrestored', this.onRestored);
+		this.init();
+		this.resetState();
+	}
+
+	/** Called after a lost context is restored and rebuilt; the caller redraws. */
+	onContextRestored(cb: () => void): void {
+		this.restored = cb;
+	}
+
+	get contextLost(): boolean {
+		return this.lost;
+	}
+
+	/** The GL objects that do not depend on the image: the quad and the placeholder textures. */
+	private init(): void {
+		const gl = this.gl!;
 		gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
 		this.quad = gl.createVertexArray();
 		gl.bindVertexArray(this.quad);
-		const buf = gl.createBuffer();
-		gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+		this.quadBuf = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
 		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
 		gl.enableVertexAttribArray(0);
 		gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -101,7 +128,29 @@ export class EditorRenderer {
 
 		this.dummyU = this.texture(gl.R16UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array(1));
 		this.dummyF = this.texture(gl.R32F, 1, 1, gl.RED, gl.FLOAT, new Float32Array(1));
-		this.resetState();
+	}
+
+	/**
+	 * After a context restore every GL object is gone: forget them, build the
+	 * fixed ones again, and re-upload the state texture from its CPU copy. Tiles
+	 * come back from the tile source as frames need them.
+	 */
+	private recreate(): void {
+		if (!this.gl) return;
+		this.tiles.clear();
+		this.gpuBytes = 0;
+		this.programs.clear();
+		this.quad = this.quadBuf = this.dummyU = this.dummyF = this.dummyLabelTex = this.stateTex = null;
+		this.stateRealloc = true;
+		this.stateDirty = null;
+		this.lost = false;
+		this.init();
+		this.restored();
+	}
+
+	/** The context, when it can be drawn with. */
+	private live(): WebGL2RenderingContext | null {
+		return this.gl && !this.lost ? this.gl : null;
 	}
 
 	/** The GPU's own name, for diagnostics (SwiftShader under remote desktop). */
@@ -127,7 +176,7 @@ export class EditorRenderer {
 
 	/** Upload a tile (replacing one with the same key). */
 	upload(t: Tile): void {
-		const gl = this.gl;
+		const gl = this.live();
 		if (!gl) return;
 		const key = tileKey(t.layer, t.level, t.tx, t.ty);
 		this.drop(key);
@@ -183,7 +232,7 @@ export class EditorRenderer {
 	}
 
 	draw(v: Viewport): void {
-		const gl = this.gl;
+		const gl = this.live();
 		this.lastViewport = v;
 		this.lastDrawComplete = false;
 		if (!gl) return;
@@ -265,7 +314,7 @@ export class EditorRenderer {
 
 	/** Redraw the last view and read it back: RGBA, row 0 at the top. */
 	capture(): { width: number; height: number; rgba: Uint8Array } {
-		const gl = this.gl;
+		const gl = this.live();
 		const width = this.canvas.width;
 		const height = this.canvas.height;
 		if (!gl || !this.lastViewport) return { width: 0, height: 0, rgba: new Uint8Array(0) };
@@ -282,11 +331,18 @@ export class EditorRenderer {
 	destroy(): void {
 		const gl = this.gl;
 		if (!gl) return;
-		this.dropTiles();
-		for (const p of this.programs.values()) gl.deleteProgram(p.program);
+		this.canvas.removeEventListener('webglcontextlost', this.onLost);
+		this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
+		if (!this.lost) {
+			this.dropTiles();
+			for (const p of this.programs.values()) gl.deleteProgram(p.program);
+			for (const t of [this.dummyU, this.dummyF, this.stateTex, this.dummyLabelTex]) if (t) gl.deleteTexture(t);
+			gl.deleteBuffer(this.quadBuf);
+			gl.deleteVertexArray(this.quad);
+			gl.getExtension('WEBGL_lose_context')?.loseContext();
+		}
+		this.tiles.clear();
 		this.programs.clear();
-		for (const t of [this.dummyU, this.dummyF, this.stateTex, this.dummyLabelTex]) if (t) gl.deleteTexture(t);
-		gl.getExtension('WEBGL_lose_context')?.loseContext();
 		this.gl = null;
 	}
 
@@ -428,10 +484,15 @@ export class EditorRenderer {
 			return s;
 		};
 		const program = gl.createProgram()!;
-		gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX_SHADER));
-		gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentShader(kinds)));
+		const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER);
+		const fs = compile(gl.FRAGMENT_SHADER, fragmentShader(kinds));
+		gl.attachShader(program, vs);
+		gl.attachShader(program, fs);
 		gl.bindAttribLocation(program, 0, 'a_pos');
 		gl.linkProgram(program);
+		// Freed with the program.
+		gl.deleteShader(vs);
+		gl.deleteShader(fs);
 		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
 			throw new Error(`editor shader: ${gl.getProgramInfoLog(program)}`);
 		}

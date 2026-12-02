@@ -39,6 +39,7 @@
 	<button
 		class="tool-btn font-ui"
 		disabled={!open}
+		data-masks={display?.showMasks ? 'on' : 'off'}
 		onclick={() => onAction('toggle-masks')}
 		title={display?.showMasks ? 'Hide masks (H)' : 'Show masks (H)'}
 	>

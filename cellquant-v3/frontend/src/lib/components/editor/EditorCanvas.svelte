@@ -9,7 +9,7 @@
 	import { showToast } from '$stores/toast';
 	import { closeImage, fetchTiles, getCells, idsInRect, onCellsReady, openImage } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
-	import { actionFor, channelOf, isTypingTarget, type EditorAction } from '$lib/editor/keys';
+	import { actionFor, channelOf, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
 	import { EditorError, toEditorError, type MaskKind, type OpenInfo, type TileReq } from '$lib/editor/protocol';
 	import { EditorRenderer, NO_WEBGL2 } from '$lib/editor/renderer';
@@ -21,7 +21,6 @@
 		idToIndex,
 		pickAt,
 		pickCoarse,
-		planeRanges,
 		refreshIndexState,
 		select,
 		selectMany,
@@ -32,12 +31,12 @@
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
 	import {
+		clientToDevice,
 		fit,
-		levelFor,
 		oneToOne,
 		panBy,
 		screenToImage,
-		visibleTiles,
+		tilesForView,
 		zoomAt,
 		type Viewport
 	} from '$lib/editor/viewport';
@@ -78,6 +77,17 @@
 
 	const dpr = () => window.devicePixelRatio || 1;
 
+	/** Device pixels per CSS pixel of the canvas as it is now (its backing size over its on-screen size). */
+	function canvasScale(): number {
+		const r = canvas.getBoundingClientRect();
+		return r.width > 0 ? canvas.width / r.width : 1;
+	}
+
+	/** Show one error per image: the first is the one that explains the rest. */
+	function report(e: unknown, what: string) {
+		if (message === null) message = describe(toEditorError(e), what);
+	}
+
 	// ── drawing and tiles ──────────────────────────────────
 
 	function requestDraw() {
@@ -88,7 +98,8 @@
 
 	function frame() {
 		drawQueued = false;
-		if (!renderer) return;
+		// While the context is lost nothing can be drawn; the restore redraws.
+		if (!renderer || renderer.contextLost) return;
 		renderer.draw(view);
 		markFrame();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
@@ -112,23 +123,17 @@
 		return out;
 	}
 
-	function want(reqs: TileReq[], layer: number, level: number, tx: number, ty: number) {
-		const key = tileKey(layer, level, tx, ty);
-		if (!tileCache.has(key) && !inflight.has(key)) reqs.push({ layer, level, tx, ty });
-	}
-
+	/**
+	 * Fetch what the view needs and does not have. Every frame also marks the
+	 * tiles it needs as used, so the CPU cache evicts off-screen tiles first.
+	 */
 	function requestTiles() {
-		if (!info || handle === null || view.width <= 0 || loadFailed) return;
-		const level = levelFor(view.zoom, info.levels);
-		const reqs: TileReq[] = [];
-		const ls = layers();
-		// The coarsest level first: one tile per layer, and every other level falls back to it.
-		for (const layer of ls) want(reqs, layer, info.levels - 1, 0, 0);
-		const [mx, my] = screenToImage(view, view.width / 2, view.height / 2);
-		const span = info.tile * 2 ** level;
-		const near = (t: { tx: number; ty: number }) => Math.hypot((t.tx + 0.5) * span - mx, (t.ty + 0.5) * span - my);
-		const tiles = visibleTiles(view, info.width, info.height, info.tile, level).sort((a, b) => near(a) - near(b));
-		for (const t of tiles) for (const layer of ls) want(reqs, layer, t.level, t.tx, t.ty);
+		if (!info || handle === null || view.width <= 0) return;
+		const needed = tilesForView(view, info, layers());
+		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
+		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
+		if (loadFailed) return;
+		const reqs: TileReq[] = needed.filter((_, i) => !tileCache.has(keys[i]) && !inflight.has(keys[i]));
 		for (let i = 0; i < reqs.length; i += BATCH) load(reqs.slice(i, i + BATCH));
 	}
 
@@ -145,31 +150,17 @@
 				for (const t of batch.tiles) {
 					tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
 					renderer?.upload(t);
-					if (t.data instanceof Float32Array && info && t.level === info.levels - 1) {
-						planeRanges.set(t.layer - 1, rangeOf(t.data));
-					}
 				}
 				requestDraw();
 			})
 			.catch((e) => {
 				if (gen !== generation) return;
 				loadFailed = true;
-				message = describe(toEditorError(e), 'Could not load the image');
+				report(e, 'Could not load the image');
 			})
 			.finally(() => {
 				if (gen === generation) keys.forEach((k) => inflight.delete(k));
 			});
-	}
-
-	function rangeOf(data: Float32Array): [number, number] {
-		let lo = Infinity;
-		let hi = -Infinity;
-		for (const v of data) {
-			if (Number.isNaN(v)) continue;
-			if (v < lo) lo = v;
-			if (v > hi) hi = v;
-		}
-		return lo <= hi ? [lo, hi] : [0, 1];
 	}
 
 	function describe(e: EditorError, what: string): string {
@@ -204,7 +195,7 @@
 			opened = await openImage({ ...req, preview: false });
 		} catch (e) {
 			if (gen === generation) {
-				message = describe(toEditorError(e), 'Could not open the image');
+				report(e, 'Could not open the image');
 				opening = false;
 			}
 			return;
@@ -230,7 +221,7 @@
 			const cells = await getCells(opened.handle);
 			if (gen === generation && (cells.ready || cells.error)) setCells(cells);
 		} catch (e) {
-			if (gen === generation) message = describe(toEditorError(e), 'Could not index the cells');
+			if (gen === generation) report(e, 'Could not index the cells');
 		}
 	}
 
@@ -284,20 +275,21 @@
 	let spaceDown = false;
 
 	function onKeydown(e: KeyboardEvent) {
-		if (isTypingTarget(e.target)) return;
-		if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) {
+		const action = actionFor(e, { tool: get(editor).tool, typing: isTypingTarget(e.target) });
+		if (!action) return;
+		if (action === 'pan-hold') {
+			// Space on a focused button presses it; anywhere else it is the pan key.
+			if (e.target instanceof HTMLButtonElement) return;
 			spaceDown = true;
 			e.preventDefault();
 			return;
 		}
-		const action = actionFor(e, { tool: get(editor).tool, typing: false });
-		if (!action) return;
 		e.preventDefault();
 		runAction(action);
 	}
 
 	function onKeyup(e: KeyboardEvent) {
-		if (e.key === ' ') spaceDown = false;
+		if (releases(e, 'pan-hold')) spaceDown = false;
 	}
 
 	// ── pointer ────────────────────────────────────────────
@@ -308,8 +300,7 @@
 	let gesture: Gesture | null = null;
 
 	function devicePoint(e: PointerEvent | WheelEvent): [number, number] {
-		const r = canvas.getBoundingClientRect();
-		return [(e.clientX - r.left) * dpr(), (e.clientY - r.top) * dpr()];
+		return clientToDevice(e.clientX, e.clientY, canvas.getBoundingClientRect(), canvas.width, canvas.height);
 	}
 
 	function onWheel(e: WheelEvent) {
@@ -327,12 +318,12 @@
 		const [sx, sy] = devicePoint(e);
 		if (e.button === 1 || (e.button === 0 && spaceDown)) {
 			e.preventDefault();
-			canvas.setPointerCapture(e.pointerId);
+			canvas.setPointerCapture?.(e.pointerId);
 			gesture = { kind: 'pan', id: e.pointerId, x: sx, y: sy };
 			return;
 		}
 		if (e.button !== 0) return;
-		canvas.setPointerCapture(e.pointerId);
+		canvas.setPointerCapture?.(e.pointerId);
 		const [x, y] = screenToImage(view, sx, sy);
 		gesture = {
 			kind: 'press',
@@ -341,7 +332,11 @@
 			y: sy,
 			additive: e.shiftKey,
 			coarse: pickCoarse(x, y),
-			exact: pickAt(x, y).catch(() => -1),
+			// A failed pick ends the gesture; the reason is shown (once per image).
+			exact: pickAt(x, y).catch((err) => {
+				report(err, 'Could not select');
+				return -1;
+			}),
 			dragged: false
 		};
 	}
@@ -358,10 +353,10 @@
 			return;
 		}
 		if (g?.kind === 'press') {
-			if (!g.dragged && Math.hypot(sx - g.x, sy - g.y) > CLICK_SLOP * dpr()) g.dragged = true;
+			const k = canvasScale();
+			if (!g.dragged && Math.hypot(sx - g.x, sy - g.y) > CLICK_SLOP * k) g.dragged = true;
 			// A drag that starts on a cell is not a box select.
 			if (g.dragged && g.coarse === 0) {
-				const k = dpr();
 				band = {
 					left: Math.min(g.x, sx) / k,
 					top: Math.min(g.y, sy) / k,
@@ -374,12 +369,19 @@
 		hoverAt(...screenToImage(view, sx, sy));
 	}
 
+	/** The pointer was taken away: the gesture ends without acting (a cancelled press is not a click). */
+	function onPointerCancel(e: PointerEvent) {
+		if (gesture?.id !== e.pointerId) return;
+		gesture = null;
+		band = null;
+	}
+
 	async function onPointerUp(e: PointerEvent) {
 		const g = gesture;
 		if (!g || g.id !== e.pointerId) return;
 		gesture = null;
 		band = null;
-		if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+		if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 		if (g.kind !== 'press' || handle === null) return;
 		const gen = generation;
 		const start = await g.exact;
@@ -407,7 +409,7 @@
 			markInput('box-select');
 			selectMany(ids, g.additive);
 		} catch (err) {
-			if (gen === generation) message = describe(toEditorError(err), 'Could not select');
+			if (gen === generation) report(err, 'Could not select');
 		}
 	}
 
@@ -436,6 +438,7 @@
 			while (hoverPoint && gen === generation) {
 				const [x, y] = hoverPoint;
 				hoverPoint = null;
+				// Hover failures stay quiet: a click at the same place reports them.
 				const id = await pickAt(x, y).catch(() => -1);
 				if (id >= 0 && !hoverPoint && gen === generation) setHovered(id);
 			}
@@ -454,6 +457,7 @@
 	let unlistenCells: (() => void) | null = null;
 	let uninstallHooks = () => {};
 	let resizer: ResizeObserver | null = null;
+	let stopDprWatch = () => {};
 
 	onMount(() => {
 		renderer = new EditorRenderer(canvas);
@@ -461,7 +465,9 @@
 			noWebgl = true;
 			return;
 		}
-		renderer.setTileSource((key) => tileCache.peek(key));
+		// Reading a tile back for the GPU is a use of it.
+		renderer.setTileSource((key) => tileCache.get(key));
+		renderer.onContextRestored(() => requestDraw());
 		setIndexSink(renderer);
 
 		const resize = () => {
@@ -478,6 +484,19 @@
 		resizer = new ResizeObserver(resize);
 		resizer.observe(host);
 		resize();
+		// A ResizeObserver does not fire when only the device pixel ratio changes (another monitor).
+		let dprQuery: MediaQueryList | null = null;
+		const onDprChange = () => {
+			resize();
+			watchDpr();
+		};
+		const watchDpr = () => {
+			dprQuery?.removeEventListener('change', onDprChange);
+			dprQuery = window.matchMedia?.(`(resolution: ${dpr()}dppx)`) ?? null;
+			dprQuery?.addEventListener('change', onDprChange);
+		};
+		watchDpr();
+		stopDprWatch = () => dprQuery?.removeEventListener('change', onDprChange);
 
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 
@@ -534,6 +553,8 @@
 
 	onDestroy(() => {
 		generation++;
+		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands
+		stopDprWatch();
 		if (handle !== null) closeImage(handle).catch(() => {});
 		handle = null;
 		unlistenCells?.();
@@ -557,7 +578,7 @@
 		onpointerdown={onPointerDown}
 		onpointermove={onPointerMove}
 		onpointerup={onPointerUp}
-		onpointercancel={onPointerUp}
+		onpointercancel={onPointerCancel}
 		onpointerleave={onPointerLeave}
 		onmousedown={(e) => e.button === 1 && e.preventDefault()}
 		oncontextmenu={(e) => e.preventDefault()}

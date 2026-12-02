@@ -347,8 +347,9 @@ def test_engine_log_is_written_under_the_log_dir(app):
 
 # ── a real project: analysis, mask editor, export ─────────────────
 # These run the engine's Cellpose on the GPU for a minute or two, on a *copy* of two images of a test dataset.
-# They need CELLQUANT_TEST_DATASET (a folder of condition subfolders of TIFFs; `<repo>/test dataset` is
-# used if it exists), the built models (dist/models) and CUDA, and skip otherwise.
+# The dataset is CELLQUANT_TEST_DATASET (a folder of condition subfolders of TIFFs), else `<repo>/test dataset`
+# if it exists, else a synthetic one written into the test's temp dir (tests/desktop/synthetic_dataset.py).
+# They need the built models (dist/models) and CUDA, and skip otherwise.
 #
 # Downloads, observed by hand with the default WebView2 profile (no behaviour override): the CSV/Excel buttons
 # make a blob download that WebView2 saves silently, with no Save-As prompt, to the user's Downloads folder
@@ -358,7 +359,7 @@ def test_engine_log_is_written_under_the_log_dir(app):
 CHANNEL_SUFFIX = re.compile(r"_w\d+(?=\.tiff?$)", re.IGNORECASE)
 
 
-def _dataset() -> Path | None:
+def _real_dataset() -> Path | None:
     configured = os.environ.get("CELLQUANT_TEST_DATASET")
     for candidate in ([Path(configured)] if configured else []) + [PROJECT.parent / "test dataset"]:
         if candidate.is_dir() and any(d.is_dir() and any(d.glob("*.tif*")) for d in candidate.iterdir()):
@@ -366,9 +367,18 @@ def _dataset() -> Path | None:
     return None
 
 
+@pytest.fixture(scope="module")
+def dataset(tmp_path_factory) -> Path:
+    """The dataset the live tests copy from (never used in place)."""
+    real = _real_dataset()
+    if real is not None:
+        return real
+    from tests.desktop.synthetic_dataset import write_synthetic_dataset
+
+    return write_synthetic_dataset(tmp_path_factory.mktemp("cq synthetic dataset"))
+
+
 def _live_skip_reason() -> str | None:
-    if _dataset() is None:
-        return "set CELLQUANT_TEST_DATASET to a folder of condition subfolders of TIFFs (it is copied, never used in place)"
     if not (MODELS / "cpsam").exists():
         return "the Cellpose model weights are not built (dist/models; scripts/build-engine.ps1)"
     probe = subprocess.run([sys.executable, "-c", "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 3)"],
@@ -400,7 +410,7 @@ class Project:
 
 
 @pytest.fixture(scope="module")
-def project(app):
+def project(app, dataset):
     """Two images copied to the temp dir, scanned and analysed through the UI."""
     reason = _live_skip_reason()
     if reason:
@@ -413,7 +423,7 @@ def project(app):
     if not page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
         _create_admin(page)
     folder = app.root / "my data" / "test dataset"  # a copy, in a path with spaces
-    assert copy_subset(_dataset(), folder) == 2
+    assert copy_subset(dataset, folder) == 2
 
     page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
     box = "input[placeholder^='Select experiment folder']"
@@ -484,30 +494,52 @@ def _visible_channels(page) -> list:
     return page.eval("[...document.querySelectorAll('.channel-panel input[type=checkbox]')].map(c => c.checked)")
 
 
-def test_editor_canvas_is_upright(app, project):
-    """The WebGL canvas draws the image and its labels the right way up (not flipped, not shuffled), picks
-    the label under a point exactly, and the scan of the cells finishes."""
+def _set_display(page, masks: bool, mode: str | None, channels: list):
+    """Bring the editor's display to this state through its own keys (H, O, Alt+N)."""
+    if page.eval("document.querySelector('[data-masks]').dataset.masks") != ("on" if masks else "off"):
+        _press(page, "h", "KeyH")
+    if mode is not None:
+        for _ in range(3):
+            if page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == mode:
+                break
+            _press(page, "o", "KeyO")
+    for i, (now, wanted) in enumerate(zip(_visible_channels(page), channels)):
+        if now != wanted:
+            _press(page, str(i + 1), f"Digit{i + 1}", alt=True)
+    assert page.eval("document.querySelector('[data-masks]').dataset.masks") == ("on" if masks else "off")
+    assert mode is None or page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == mode
+    assert _visible_channels(page) == channels
+
+
+def _open_first_image(page) -> tuple[str, str]:
+    """The editor with the first image of the first condition open at fit, its tiles drawn and its cells
+    indexed (opened once; later calls reuse it). Returns (condition, base name)."""
+    if not page.eval("!!(window.__cqEditor && window.__cqEditor.info())"):
+        page.eval("localStorage.setItem('cq.perf', '1')")
+        page.eval("document.querySelector('a[href=\"/editor\"]').click()")
+        page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
+        page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
+                  " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+        page.wait_for("document.querySelector('button.thumb-card')", "the image thumbnails")
+        page.click_text("button.thumb-card", "")
+        page.wait_for("window.__cqPerf && window.__cqPerf.marks.some(m => m.name === 'tiles-complete')",
+                      "every visible tile at fit", timeout=120)
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+    condition = page.eval("document.querySelector('select.sidebar-select').value")
+    base = page.eval("document.querySelector('button.thumb-card.selected .thumb-label').innerText.trim()")
+    return condition, base
+
+
+def _check_upright(page, project, condition: str, base: str) -> dict:
+    """Capture the canvas and compare it with the image and mask files: upright, not flipped, not shuffled,
+    and an exact pick. Returns the measures."""
     import numpy as np
     import tifffile
     from scipy import ndimage as ndi
     from skimage.transform import resize
 
-    page = app.page
-    page.events.clear()
-    page.eval("localStorage.setItem('cq.perf', '1')")
-    page.eval("document.querySelector('a[href=\"/editor\"]').click()")
-    page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
-    condition = page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
-                          " s.dispatchEvent(new Event('change', {bubbles: true})); return s.value; })()")
-    page.wait_for("document.querySelector('button.thumb-card')", "the image thumbnails")
-    base = page.eval("document.querySelector('button.thumb-card .thumb-label').innerText.trim()")
-    page.click_text("button.thumb-card", "")
-    page.wait_for("window.__cqPerf && window.__cqPerf.marks.some(m => m.name === 'tiles-complete')",
-                  "every visible tile at fit", timeout=120)
     info = page.eval("window.__cqEditor.info()")
     renderer = page.eval("window.__cqEditor.rendererName()")
-    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
-
     channel = info["channels"][0]["name"]
     sources = sorted((project.folder / condition).glob(f"{base}*{channel}*.tif*"))
     assert len(sources) == 1, (condition, base, channel, sources)
@@ -515,12 +547,10 @@ def test_editor_canvas_is_upright(app, project):
     labels = np.load(project.output / "masks" / condition / f"{base}_masks.npy")
     assert image.shape == labels.shape == (info["height"], info["width"])
     assert labels.max() > 0, "the analysis found no cells to draw"
+    n = len(info["channels"])
 
     # Image: masks hidden, channel 0 only.
-    _press(page, "h", "KeyH")
-    for i in range(1, len(info["channels"])):
-        _press(page, str(i + 1), f"Digit{i + 1}", alt=True)
-    assert _visible_channels(page) == [True] + [False] * (len(info["channels"]) - 1)
+    _set_display(page, masks=False, mode=None, channels=[True] + [False] * (n - 1))
     crop, _, _ = _image_crop(page, _capture(page))
     lum = crop.mean(axis=2)
     small = resize(image, lum.shape, anti_aliasing=True, preserve_range=True)
@@ -529,14 +559,7 @@ def test_editor_canvas_is_upright(app, project):
     assert r_up > 0.5 and r_up - max(r_v, r_h) > 0.3, (r_up, r_v, r_h, renderer)
 
     # Labels: masks filled, every channel hidden.
-    _press(page, "h", "KeyH")
-    for _ in range(3):
-        if page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == "fill":
-            break
-        _press(page, "o", "KeyO")
-    assert page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == "fill"
-    _press(page, "1", "Digit1", alt=True)
-    assert not any(_visible_channels(page))
+    _set_display(page, masks=True, mode="fill", channels=[False] * n)
     crop, cols, rows = _image_crop(page, _capture(page))
     filled = crop.max(axis=2) > 20
     cells = labels > 0
@@ -554,6 +577,39 @@ def test_editor_canvas_is_upright(app, project):
     sx = (x + 0.5 - view["cx"]) * view["zoom"] + view["width"] / 2
     sy = (y + 0.5 - view["cy"]) * view["zoom"] + view["height"] / 2
     assert page.eval(f"window.__cqEditor.pick({sx}, {sy})") == int(labels[y, x]) == target
+    return {"r_up": r_up, "r_flipV": r_v, "r_flipH": r_h, "iou_up": iou_up, "iou_flipped": iou_flipped,
+            "renderer": renderer}
+
+
+def test_editor_canvas_is_upright(app, project):
+    """The WebGL canvas draws the image and its labels the right way up (not flipped, not shuffled), picks
+    the label under a point exactly, and the scan of the cells finishes."""
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    _check_upright(page, project, condition, base)
+    assert page.console_errors() == []
+
+
+def test_editor_canvas_is_upright_after_losing_its_webgl_context(app, project):
+    """A lost WebGL context (GPU reset, driver update, remote desktop) stops drawing, and once the browser
+    restores it the canvas rebuilds itself from the tiles it holds and draws upright again."""
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    page.eval("(() => { const c = document.querySelector('.editor-canvas canvas');"
+              " window.__cqLose = c.getContext('webgl2').getExtension('WEBGL_lose_context');"
+              " window.__cqLost = window.__cqRestored = false;"
+              " c.addEventListener('webglcontextlost', () => { window.__cqLost = true; }, {once: true});"
+              " c.addEventListener('webglcontextrestored', () => { window.__cqRestored = true; }, {once: true});"
+              " window.__cqLose.loseContext(); })()")
+    page.wait_for("window.__cqLost", "the context to be lost")
+    assert page.eval("window.__cqEditor.capture().width") == 0  # nothing can be drawn now
+    frames = page.eval("window.__cqPerf.frames.length")
+    page.eval("window.__cqLose.restoreContext()")
+    page.wait_for("window.__cqRestored", "the context to be restored")
+    page.wait_for(f"window.__cqPerf.frames.length > {frames}", "a frame after the restore")
+    _check_upright(page, project, condition, base)
     assert page.console_errors() == []
 
 
@@ -579,7 +635,7 @@ def test_results_export_downloads_a_file(app, project, tmp_path):
     assert page.console_errors() == []
 
 
-def test_baseline_capture_runs_against_the_desktop_engine(app, project, tmp_path, capsys):
+def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset, tmp_path, capsys):
     """scripts/baseline.py talks to a real, token-gated engine, and its capture passes its own identity check.
 
     This only exercises the tooling; a capture from this engine is not the Docker reference.
@@ -590,7 +646,7 @@ def test_baseline_capture_runs_against_the_desktop_engine(app, project, tmp_path
     engine = json.loads(app.page.eval("window.__TAURI_INTERNALS__.invoke('engine_info').then(JSON.stringify)"))
     assert engine["state"] == "Ready"
     folder, out = tmp_path / "capture data" / "subset", tmp_path / "capture"
-    assert copy_subset(_dataset(), folder) == 2
+    assert copy_subset(dataset, folder) == 2
     assert baseline.main(["capture", "--url", engine["base_url"], "--launch-token", engine["token"],
                           "--user", ADMIN["username"], "--password", ADMIN["password"],
                           "--folder", str(folder), "--out", str(out)]) == 0

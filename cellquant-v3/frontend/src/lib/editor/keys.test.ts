@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionFor, isTypingTarget, KEYMAP } from './keys';
+import { actionFor, chordMatches, isTypingTarget, KEYMAP, parseChord, releases } from './keys';
 
 const key = (init: KeyboardEventInit, target?: EventTarget) => {
 	const e = new KeyboardEvent('keydown', { bubbles: true, ...init });
@@ -12,7 +12,7 @@ describe('keys', () => {
 	it('F, 1, H, O, Esc and Alt+3 map to their actions; none fire while typing', () => {
 		const cases: [KeyboardEventInit, string][] = [
 			[{ key: 'f', code: 'KeyF' }, 'fit'],
-			[{ key: 'F', code: 'KeyF', shiftKey: true }, 'fit'],
+			[{ key: 'F', code: 'KeyF' }, 'fit'], // caps lock
 			[{ key: '1', code: 'Digit1' }, 'one-to-one'],
 			[{ key: 'h', code: 'KeyH' }, 'toggle-masks'],
 			[{ key: 'o', code: 'KeyO' }, 'cycle-mask-mode'],
@@ -51,5 +51,62 @@ describe('keys', () => {
 			expect(KEYMAP.filter((b) => b.keys === `Alt+${n}`)).toHaveLength(1);
 		}
 		expect(KEYMAP.every((b) => b.label.length > 0)).toBe(true);
+	});
+
+	it('Space is in the table, as the held pan key', () => {
+		expect(KEYMAP.find((b) => b.action === 'pan-hold')?.keys).toBe('Space');
+		expect(actionFor(key({ key: ' ', code: 'Space' }), ctx)).toBe('pan-hold');
+		expect(actionFor(key({ key: ' ', code: 'Space' }), { ...ctx, typing: true })).toBeNull();
+		// Its release is heard whatever the modifiers.
+		expect(releases(key({ key: ' ', code: 'Space', shiftKey: true }), 'pan-hold')).toBe(true);
+		expect(releases(key({ key: 'f', code: 'KeyF' }), 'pan-hold')).toBe(false);
+	});
+});
+
+describe('chord grammar', () => {
+	const ev = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+
+	it('parses + and - as keys, alone and after modifiers', () => {
+		expect(parseChord('+')).toMatchObject({ ctrl: false, alt: false, shift: false, kind: 'char', key: '+' });
+		expect(parseChord('-')).toMatchObject({ kind: 'char', key: '-' });
+		expect(parseChord('Ctrl++')).toMatchObject({ ctrl: true, kind: 'char', key: '+' });
+		expect(parseChord('Ctrl+Shift+Z')).toMatchObject({ ctrl: true, shift: true, alt: false, kind: 'letter', key: 'Z' });
+		expect(parseChord('Space')).toMatchObject({ kind: 'named', key: ' ' });
+		expect(parseChord('PgDn')).toMatchObject({ kind: 'named', key: 'PageDown' });
+		for (const bad of ['', 'Ctrl+', 'Ctrl+Ctrl+Z', 'f', 'Foo', 'Cmd+Z']) expect(() => parseChord(bad), bad).toThrow();
+	});
+
+	it('every KEYMAP chord parses', () => {
+		for (const b of KEYMAP) expect(() => parseChord(b.keys), b.keys).not.toThrow();
+	});
+
+	it('modifiers match exactly: Ctrl+Z is not Ctrl+Shift+Z', () => {
+		const undo = parseChord('Ctrl+Z');
+		const redo = parseChord('Ctrl+Shift+Z');
+		const plain = ev({ key: 'z', code: 'KeyZ', ctrlKey: true });
+		const shifted = ev({ key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true });
+		expect(chordMatches(plain, undo)).toBe(true);
+		expect(chordMatches(shifted, undo)).toBe(false);
+		expect(chordMatches(shifted, redo)).toBe(true);
+		expect(chordMatches(plain, redo)).toBe(false);
+		expect(chordMatches(ev({ key: 'z', code: 'KeyZ' }), undo)).toBe(false);
+		expect(chordMatches(ev({ key: 'z', code: 'KeyZ', ctrlKey: true, altKey: true }), undo)).toBe(false);
+		expect(chordMatches(ev({ key: 'z', code: 'KeyZ', ctrlKey: true, metaKey: true }), undo)).toBe(false);
+	});
+
+	it('+ and - match whether or not the layout needed Shift for them', () => {
+		const plus = parseChord('+');
+		expect(chordMatches(ev({ key: '+', code: 'Equal', shiftKey: true }), plus)).toBe(true); // US
+		expect(chordMatches(ev({ key: '+', code: 'NumpadAdd' }), plus)).toBe(true);
+		expect(chordMatches(ev({ key: '=', code: 'Equal' }), plus)).toBe(false);
+		expect(chordMatches(ev({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }), plus)).toBe(false);
+		expect(chordMatches(ev({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }), parseChord('Ctrl++'))).toBe(true);
+		expect(chordMatches(ev({ key: '-', code: 'Minus' }), parseChord('-'))).toBe(true);
+	});
+
+	it('digits match by physical key and exact Shift', () => {
+		expect(chordMatches(ev({ key: '!', code: 'Digit1', shiftKey: true }), parseChord('1'))).toBe(false);
+		expect(chordMatches(ev({ key: '1', code: 'Numpad1' }), parseChord('1'))).toBe(false);
+		expect(chordMatches(ev({ key: '1', code: 'Digit1' }), parseChord('1'))).toBe(true);
 	});
 });

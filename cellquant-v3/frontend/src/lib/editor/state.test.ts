@@ -33,7 +33,7 @@ function info(over: Partial<OpenInfo> = {}): OpenInfo {
 		height: 700,
 		tile: 512,
 		levels: 3,
-		channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 100 }],
+		channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 100, plane_min: 0, plane_max: 200 }],
 		editable: true,
 		view_only_reason: null,
 		available_kinds: ['cell'],
@@ -119,6 +119,18 @@ describe('editor state', () => {
 		tileCache.put(tileKey(0, 0, 1, 0), labelTile(0, 1, 0, 512, 512, 5));
 		expect(await pickAt(600, 10)).toBe(4_000_000_000);
 		expect(pickExactMock).not.toHaveBeenCalled();
+	});
+
+	it('picking counts as a use of the tile it reads', async () => {
+		addIndexPairs([[5, 55]]);
+		tileCache.put(tileKey(0, 0, 0, 0), labelTile(0, 0, 0, 512, 512, 5));
+		tileCache.put(tileKey(0, 2, 0, 0), labelTile(2, 0, 0, 325, 175, 5));
+		tileCache.put(tileKey(1, 0, 0, 0), { ...labelTile(0, 0, 0, 1, 1, 0), layer: 1 });
+		expect(await pickAt(3, 3)).toBe(55);
+		expect(tileCache.keys().at(-1)).toBe(tileKey(0, 0, 0, 0));
+		editor.update((s) => ({ ...s, viewport: { cx: 650, cy: 350, zoom: 0.2, width: 800, height: 600 } })); // level 2
+		expect(pickCoarse(3, 3)).toBe(55);
+		expect(tileCache.keys().at(-1)).toBe(tileKey(0, 2, 0, 0));
 	});
 
 	it('pickAt uses pickExact when only a coarse tile is cached', async () => {

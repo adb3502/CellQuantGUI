@@ -2,10 +2,25 @@
  * Every editor shortcut, in one table. Later tasks append to {@link KEYMAP};
  * the shortcut sheet reads it. Shortcuts never fire while focus is in a text
  * field.
+ *
+ * Chord grammar (`KeyBinding.keys`): zero or more of `Ctrl+`, `Alt+`,
+ * `Shift+`, then one key:
+ * - a letter `A`–`Z` (matched case-insensitively, so caps lock does not matter);
+ * - a digit `0`–`9` (matched by its physical key, `e.code` `DigitN`, because
+ *   some layouts turn Alt+3 into another character);
+ * - a name: `Esc`, `Space`, `Tab`, `Enter`, `Del`, `Backspace`, `PgUp`, `PgDn`;
+ * - any other single character, such as `+`, `-`, `=`, `[`, `]`, `?`
+ *   (`Ctrl++` is Ctrl with `+`).
+ *
+ * Ctrl and Alt must match exactly, and so must Shift for letters, digits and
+ * names: `Ctrl+Z` does not fire on Ctrl+Shift+Z. For a single character other
+ * than a letter or digit Shift is ignored, because the layout decides whether
+ * typing it needs Shift (`+` does on a US keyboard). Meta never matches.
  */
 import type { Tool } from './state';
 
 export type EditorAction =
+	| 'pan-hold'
 	| 'fit'
 	| 'one-to-one'
 	| 'toggle-masks'
@@ -14,7 +29,7 @@ export type EditorAction =
 	| `toggle-channel-${number}`;
 
 export interface KeyBinding {
-	/** `"F"`, `"Esc"`, `"Alt+3"`: modifiers joined by `+`, then the key. */
+	/** A chord in the grammar above, such as `"F"`, `"Esc"`, `"Alt+3"`, `"Ctrl+Shift+Z"`, `"+"`. */
 	keys: string;
 	action: EditorAction;
 	/** Only while the brush is (or is not) the active tool. */
@@ -29,6 +44,7 @@ const channelKeys: KeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
 }));
 
 export const KEYMAP: readonly KeyBinding[] = [
+	{ keys: 'Space', action: 'pan-hold', label: 'Hold and drag to pan' },
 	{ keys: 'F', action: 'fit', label: 'Fit the image to the window' },
 	{ keys: '1', action: 'one-to-one', label: 'Zoom to 1:1' },
 	{ keys: 'H', action: 'toggle-masks', label: 'Show or hide masks' },
@@ -46,45 +62,84 @@ export function isTypingTarget(target: EventTarget | null): boolean {
 	return editable !== null && editable.getAttribute('contenteditable')?.toLowerCase() !== 'false';
 }
 
-interface Chord {
+export interface Chord {
 	ctrl: boolean;
 	alt: boolean;
 	shift: boolean;
+	/** How the key is matched. */
+	kind: 'letter' | 'digit' | 'named' | 'char';
+	/** The `KeyboardEvent.key` it matches (upper case for a letter, the digit for a digit). */
 	key: string;
 }
 
-function parse(keys: string): Chord {
-	const parts = keys.split('+');
-	const key = parts.pop()!;
-	return { ctrl: parts.includes('Ctrl'), alt: parts.includes('Alt'), shift: parts.includes('Shift'), key };
+const NAMED: Record<string, string> = {
+	Esc: 'Escape',
+	Space: ' ',
+	Tab: 'Tab',
+	Enter: 'Enter',
+	Del: 'Delete',
+	Backspace: 'Backspace',
+	PgUp: 'PageUp',
+	PgDn: 'PageDown'
+};
+
+/** Parse a chord; throws on one the grammar does not allow (a typo in the table). */
+export function parseChord(keys: string): Chord {
+	const m = /^((?:(?:Ctrl|Alt|Shift)\+)*)(.+)$/.exec(keys);
+	if (!m) throw new Error(`bad key chord ${JSON.stringify(keys)}`);
+	const mods = m[1].split('+').filter(Boolean);
+	if (new Set(mods).size !== mods.length) throw new Error(`repeated modifier in ${JSON.stringify(keys)}`);
+	const name = m[2];
+	const base = { ctrl: mods.includes('Ctrl'), alt: mods.includes('Alt'), shift: mods.includes('Shift') };
+	if (/^[A-Z]$/.test(name)) return { ...base, kind: 'letter', key: name };
+	if (/^[0-9]$/.test(name)) return { ...base, kind: 'digit', key: name };
+	if (name in NAMED) return { ...base, kind: 'named', key: NAMED[name] };
+	if ([...name].length === 1 && !/^[a-z]$/.test(name)) return { ...base, kind: 'char', key: name };
+	throw new Error(`bad key ${JSON.stringify(name)} in ${JSON.stringify(keys)}`);
 }
 
-function matches(e: KeyboardEvent, chord: Chord): boolean {
-	if (e.ctrlKey !== chord.ctrl || e.altKey !== chord.alt || e.metaKey) return false;
-	if (chord.key === 'Esc') return e.key === 'Escape' && e.shiftKey === chord.shift;
-	if (/^[0-9]$/.test(chord.key)) {
-		// The code, not the key: some layouts turn Alt+3 into another character.
-		return e.code === `Digit${chord.key}` && e.shiftKey === chord.shift;
+export function chordMatches(e: KeyboardEvent, c: Chord): boolean {
+	if (e.ctrlKey !== c.ctrl || e.altKey !== c.alt || e.metaKey) return false;
+	switch (c.kind) {
+		case 'letter':
+			return e.shiftKey === c.shift && e.key.length === 1 && e.key.toUpperCase() === c.key;
+		case 'digit':
+			return e.shiftKey === c.shift && e.code === `Digit${c.key}`;
+		case 'named':
+			return e.shiftKey === c.shift && e.key === c.key;
+		case 'char':
+			return e.key === c.key;
 	}
-	if (/^[A-Z]$/.test(chord.key)) {
-		// A letter matches with or without Shift (caps lock), unless the binding names Shift.
-		return e.key.toUpperCase() === chord.key && (!chord.shift || e.shiftKey);
-	}
-	return e.key === chord.key && e.shiftKey === chord.shift;
 }
 
 const PARSED = new Map<string, Chord>();
+
+function chord(keys: string): Chord {
+	let c = PARSED.get(keys);
+	if (!c) PARSED.set(keys, (c = parseChord(keys)));
+	return c;
+}
 
 export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean }): EditorAction | null {
 	if (ctx.typing || isTypingTarget(e.target)) return null;
 	for (const b of KEYMAP) {
 		if (b.when === 'brush' && ctx.tool !== 'brush') continue;
 		if (b.when === 'not-brush' && ctx.tool === 'brush') continue;
-		let chord = PARSED.get(b.keys);
-		if (!chord) PARSED.set(b.keys, (chord = parse(b.keys)));
-		if (matches(e, chord)) return b.action;
+		if (chordMatches(e, chord(b.keys))) return b.action;
 	}
 	return null;
+}
+
+/**
+ * Whether `e` is (the release of) the key of a held action such as
+ * `pan-hold`, whatever the modifiers: a key-up can come with any of them.
+ */
+export function releases(e: KeyboardEvent, action: EditorAction): boolean {
+	return KEYMAP.some((b) => {
+		if (b.action !== action) return false;
+		const c = chord(b.keys);
+		return c.kind === 'digit' ? e.code === `Digit${c.key}` : e.key.toUpperCase() === c.key.toUpperCase();
+	});
 }
 
 /** The channel index (0-based) of a `toggle-channel-N` action, else null. */

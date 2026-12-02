@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	centreOnBox,
+	clientToDevice,
+	tilesForView,
 	fit,
 	imageToScreen,
 	levelFor,
@@ -105,5 +107,42 @@ describe('viewport', () => {
 		expect(tight.map((t) => `${t.tx}:${t.ty}`).sort()).toEqual(['0:0', '0:1', '1:0', '1:1']);
 		const loose = visibleTiles(v, 4096, 4096, 512, 0);
 		expect(loose).toHaveLength(9); // columns 0..2, rows 0..2
+	});
+});
+
+describe('tilesForView', () => {
+	it('lists the coarsest tile of each layer first, then the view near the centre first', () => {
+		const grid = { width: 4096, height: 4096, tile: 512, levels: 4 };
+		const reqs = tilesForView(view({ cx: 600, cy: 300, zoom: 1 }), grid, [0, 2], 0);
+		expect(reqs.slice(0, 2)).toEqual([
+			{ layer: 0, level: 3, tx: 0, ty: 0 },
+			{ layer: 2, level: 3, tx: 0, ty: 0 }
+		]);
+		expect(reqs.slice(2, 4)).toEqual([
+			{ layer: 0, level: 0, tx: 1, ty: 0 }, // centre (600, 300) lies in tile (1, 0)
+			{ layer: 2, level: 0, tx: 1, ty: 0 }
+		]);
+		expect(reqs).toHaveLength(2 + 4 * 2);
+	});
+
+	it('does not list the coarsest tile twice when the view is drawn at that level', () => {
+		const grid = { width: 1300, height: 700, tile: 512, levels: 3 };
+		const reqs = tilesForView(view({ cx: 650, cy: 350, zoom: 0.2 }), grid, [0]);
+		expect(reqs).toEqual([{ layer: 0, level: 2, tx: 0, ty: 0 }]);
+	});
+});
+
+describe('clientToDevice', () => {
+	it('scales by the canvas backing size, not devicePixelRatio', () => {
+		// The window moved to a 150 % monitor: the 400x300 CSS canvas still has its 400x300 backing store.
+		const rect = { left: 10, top: 20, width: 400, height: 300 };
+		Object.defineProperty(window, 'devicePixelRatio', { value: 1.5, configurable: true });
+		expect(clientToDevice(210, 170, rect, 400, 300)).toEqual([200, 150]);
+		// A backing store twice the CSS size.
+		expect(clientToDevice(210, 170, rect, 800, 600)).toEqual([400, 300]);
+		// A non-uniform one, and a zero-size rect.
+		expect(clientToDevice(210, 170, rect, 600, 300)).toEqual([300, 150]);
+		expect(clientToDevice(5, 6, { left: 0, top: 0, width: 0, height: 0 }, 10, 10)).toEqual([5, 6]);
+		Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
 	});
 });

@@ -28,6 +28,11 @@ export class TileCache {
 		return t;
 	}
 
+	/** Mark these tiles as just used (those present), in order: the last is the most recent. */
+	touch(keys: Iterable<string>): void {
+		for (const key of keys) this.get(key);
+	}
+
 	/** Without counting as a use. */
 	peek(key: string): Tile | undefined {
 		return this.tiles.get(key);

@@ -67,9 +67,6 @@ let maxIndex = 0;
 /** Every tile received for the open image. */
 export const tileCache = new TileCache(CPU_CACHE_BYTES);
 
-/** For f32 channels: the plane's value range, once known (the **Reset** contrast). */
-export const planeRanges = new Map<number, [number, number]>();
-
 /** Where per-index colours and flags go (the renderer's state texture). */
 export interface IndexStateSink {
 	setIndexState(indices: Uint32Array, rgbaFlags: Uint8Array): void;
@@ -85,7 +82,6 @@ function resetMaps(): void {
 	idToIndex.clear();
 	maxIndex = 0;
 	tileCache.clear();
-	planeRanges.clear();
 }
 
 /** A new image is open: everything about the previous one is dropped. */
@@ -233,7 +229,7 @@ export async function pickAt(x: number, y: number): Promise<number> {
 	const T = s.info.tile;
 	const tx = Math.floor(xi / T);
 	const ty = Math.floor(yi / T);
-	const t = tileCache.peek(tileKey(0, 0, tx, ty));
+	const t = tileCache.get(tileKey(0, 0, tx, ty)); // a use: refreshes its place in the LRU
 	if (t) return indexToId[labelAt(t, xi - tx * T, yi - ty * T)];
 	return pickExact(s.handle, xi, yi);
 }
@@ -249,8 +245,10 @@ export function pickCoarse(x: number, y: number): number {
 		const ly = Math.floor(y / 2 ** level);
 		const tx = Math.floor(lx / T);
 		const ty = Math.floor(ly / T);
-		const t = tileCache.peek(tileKey(0, level, tx, ty));
-		if (t) return indexToId[labelAt(t, lx - tx * T, ly - ty * T)];
+		const key = tileKey(0, level, tx, ty);
+		if (!tileCache.has(key)) continue;
+		const t = tileCache.get(key)!; // a use: refreshes its place in the LRU
+		return indexToId[labelAt(t, lx - tx * T, ly - ty * T)];
 	}
 	return 0;
 }

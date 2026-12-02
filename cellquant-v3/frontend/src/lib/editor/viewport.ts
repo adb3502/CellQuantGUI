@@ -1,3 +1,5 @@
+import type { TileReq } from './protocol';
+
 /**
  * The editor's view, as pure functions. `cx, cy` are the image pixels at the
  * canvas centre, `zoom` is device pixels per image (level-0) pixel, and
@@ -11,6 +13,14 @@ export interface Viewport {
 	zoom: number;
 	width: number;
 	height: number;
+}
+
+/** The image's size and tiling, as `OpenInfo` gives it. */
+export interface ImageGrid {
+	width: number;
+	height: number;
+	tile: number;
+	levels: number;
 }
 
 export interface TileKey {
@@ -103,4 +113,41 @@ export function visibleTiles(
 	const out: TileKey[] = [];
 	for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) out.push({ level, tx, ty });
 	return out;
+}
+
+/**
+ * Every tile the view needs, most needed first: the coarsest tile of each
+ * layer (every other level falls back to it), then the tiles of the drawn
+ * level within `margin` of the view, nearest the centre first.
+ */
+export function tilesForView(v: Viewport, grid: ImageGrid, layers: number[], margin = 1): TileReq[] {
+	const out: TileReq[] = [];
+	const coarsest = grid.levels - 1;
+	for (const layer of layers) out.push({ layer, level: coarsest, tx: 0, ty: 0 });
+	const level = levelFor(v.zoom, grid.levels);
+	const span = grid.tile * 2 ** level;
+	const near = (t: TileKey) => Math.hypot((t.tx + 0.5) * span - v.cx, (t.ty + 0.5) * span - v.cy);
+	const tiles = visibleTiles(v, grid.width, grid.height, grid.tile, level, margin).sort((a, b) => near(a) - near(b));
+	for (const t of tiles) {
+		if (t.level === coarsest) continue; // listed above
+		for (const layer of layers) out.push({ layer, level: t.level, tx: t.tx, ty: t.ty });
+	}
+	return out;
+}
+
+/**
+ * A pointer position in canvas device pixels. The scale is the canvas's own
+ * backing size over its on-screen size, not `devicePixelRatio`, which can
+ * change (another monitor) before the backing store is resized.
+ */
+export function clientToDevice(
+	clientX: number,
+	clientY: number,
+	rect: { left: number; top: number; width: number; height: number },
+	deviceW: number,
+	deviceH: number
+): [number, number] {
+	const sx = rect.width > 0 ? deviceW / rect.width : 1;
+	const sy = rect.height > 0 ? deviceH / rect.height : 1;
+	return [(clientX - rect.left) * sx, (clientY - rect.top) * sy];
 }
