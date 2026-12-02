@@ -518,6 +518,12 @@ def run_quantification_task(
                     f"kept {rej_counts.get('total_kept', 0)}, "
                     f"rejected {rej_counts.get('total_rejected', 0)}{detail}"
                 )
+                if "area_iqr_skipped_cells" in rej_counts:
+                    print(
+                        f"[CellQuant] Area filter skipped for {cond_name}/{base_name}: "
+                        f"{rej_counts['area_iqr_skipped_cells']} cells left after the other filters "
+                        f"(needs at least 4)"
+                    )
                 # Send structured QC data to frontend
                 task.progress_data = {
                     "qc": {

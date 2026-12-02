@@ -309,7 +309,7 @@
 												<span class="slider-value font-mono">{areaIqrFactor.toFixed(1)}</span>
 											</label>
 											<input type="range" min={0.5} max={5} step={0.5} bind:value={areaIqrFactor} />
-											<span class="field-hint font-ui">Removes cells whose area is far from the other cells in the same image. Higher = more permissive (1.5 = standard, 3.0 = lenient)</span>
+											<span class="field-hint font-ui">Applied last, per image: border cells and cells failing a ticked shape filter are removed first, then the remaining cells whose area is far from the others' are removed (skipped when fewer than 4 cells remain). Higher = more permissive (1.5 = standard, 3.0 = lenient). Careful where large cells are the phenotype (e.g. senescence).</span>
 										</div>
 									{/if}
 								</div>

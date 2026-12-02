@@ -100,14 +100,14 @@ def test_the_api_schema_carries_the_checkboxes_to_the_worker():
 
 
 def test_area_filter_removes_cells_outside_the_iqr_fences(dataset):
-    # areas 9..709 px; at 1.5 the fences are [1, 402] px: only the 709 px cell (7) goes
+    # 9 non-edge cells of 9..709 px; at 1.5 the fences are [1, 409.5] px: only the 709 px cell (7) goes
     conditions, out = dataset
     df = syn.run_quant(conditions, out, _request(use_area_iqr=True, area_iqr_factor=1.5))
     assert _cells(df) == [1, 2, 3, 4, 5, 6, 9, 10]
 
 
 def test_a_smaller_iqr_factor_is_stricter(dataset):
-    # at 0.5 the fences are [61, 288] px: the 9 px cell (6) and the 709 px cell (7) go
+    # at 0.5 the fences are [76.5, 298.5] px: the 9 px cell (6) and the 709 px cell (7) go
     conditions, out = dataset
     df = syn.run_quant(conditions, out, _request(use_area_iqr=True, area_iqr_factor=0.5))
     assert _cells(df) == [1, 2, 3, 4, 5, 9, 10]
@@ -135,6 +135,40 @@ def test_area_filter_counts_its_rejections_and_skips_tiny_samples():
     assert counts["total_rejected"] == 0
     # the default configuration (used by BatchPipeline) leaves the area filter off
     assert QCFilterConfig().area_iqr_factor is None
+
+
+# ── Review I6: fences come from the cells that pass border removal and the shape filters ──
+
+
+def test_area_fences_use_only_the_cells_that_pass_border_and_shape_filters(monkeypatch):
+    from cellquant.core.quantification import qc_filters
+    from cellquant.core.quantification.qc_filters import QCFilterConfig, apply_qc_filters
+
+    seen = []
+    real = qc_filters.auto_area_thresholds
+    monkeypatch.setattr(qc_filters, "auto_area_thresholds",
+                        lambda areas, k: seen.append(sorted(areas.tolist())) or real(areas, k))
+    cfg = QCFilterConfig(remove_border_objects=True, max_eccentricity=0.9, area_iqr_factor=0.5)
+    _, _, counts = apply_qc_filters(syn.cell_masks(), cfg)
+    # cell 8 (edge, 63 px) and cell 4 (eccentric, 243 px) are not part of the fences
+    assert seen == [[9.0, 113.0, 132.0, 149.0, 197.0, 197.0, 253.0, 709.0]]
+    # fences [85.4, 252.9]: cells 6 (9 px) small; 2 (253 px) and 7 (709 px) large.
+    # Only cells the other filters kept can be counted by the fences.
+    assert (counts["border"], counts["eccentricity"], counts["area_small"], counts["area_large"]) == (1, 1, 1, 2)
+    assert counts["total_rejected"] == 5
+
+
+def test_area_filter_skip_for_fewer_than_four_cells_is_logged(tmp_path, capsys):
+    import numpy as np
+
+    conditions = syn.write_dataset(tmp_path / "my data")
+    masks = syn.all_masks()
+    m = masks["ctrl"]["img 01"]
+    masks["ctrl"]["img 01"] = np.where(np.isin(m, [1, 2, 3]), m, 0)
+    df = syn.run_quant(conditions, tmp_path / "out", _request(use_area_iqr=True), masks)
+    log = capsys.readouterr().out
+    assert "Area filter skipped for ctrl/img 01: 3 cells" in log
+    assert _cells(df) == [1, 2, 3]
 
 
 # ── Defect 3: batch size is accepted from older clients and ignored ───────
