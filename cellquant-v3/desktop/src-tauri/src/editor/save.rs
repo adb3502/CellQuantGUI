@@ -12,7 +12,7 @@
 //!   edits (overwrite) or discard them (reload from disk).
 //!
 //! A save is, in order: snapshot (counted as in flight on the store, so a
-//! close keeps the store), write `.<mask>.cq-<pid>.tmp` (fsynced), commit
+//! close keeps the store), write `.<mask>.cq-<pid>-<random>.tmp` (fsynced), commit
 //! (the store's reads wait out the engine's replace, see
 //! [`LabelStore::begin_commit`]), rebase onto the committed file, then mark
 //! the snapshot's state saved ([`EditorHost::finish_save`]).
@@ -184,7 +184,9 @@ impl Wake {
 
 // ── the temp file ────────────────────────────────────────
 
-/// `.<mask file name>.cq-<pid>.tmp` beside `mask`: the file a save writes.
+/// `.<mask file name>.cq-<pid>-<16 random hex>.tmp` beside `mask`: the file
+/// a save writes. A new random part on every call: nobody can plant a file at
+/// the name in advance.
 pub fn tmp_path(mask: &Path) -> PathBuf {
     let mut name = OsString::from(".");
     name.push(mask.file_name().unwrap_or_default());
@@ -482,12 +484,12 @@ impl EditorHost {
     /// differs from the file. Called under the store's history lock, so the
     /// state follows the edits' order.
     pub(crate) fn after_edit(&self, store: &Arc<Store>, dirty: bool) {
-        if dirty {
-            self.ensure_base_copy(store);
-        }
         let mut slot = store.slot();
         if slot.conflict {
-            return; // nothing saves until the person chooses
+            return; // nothing saves until the person chooses; the base is gone, so no copy either
+        }
+        if dirty {
+            ensure_base_copy(store);
         }
         let before = slot.state;
         if !dirty {
@@ -507,40 +509,6 @@ impl EditorHost {
         }
         drop(slot);
         self.0.wake.notify();
-    }
-
-    /// Start copying the store's base file in the background unless a copy of
-    /// it exists or is being made ([`base_copy`]). Never waits.
-    fn ensure_base_copy(&self, store: &Arc<Store>) {
-        if !store.editable() {
-            return;
-        }
-        let mut state = store.base_copy();
-        let source = store.labels.source();
-        let Some(base) = source.fingerprint else { return }; // no file: nothing to keep
-        match &*state {
-            CopyState::Copying => return,
-            CopyState::Ready(c) if c.base == base => return,
-            _ => {}
-        }
-        *state = CopyState::Copying;
-        drop(state);
-        let copier = Arc::clone(store);
-        let spawned = std::thread::Builder::new().name("editor base copy".into()).spawn(move || {
-            let store = copier;
-            let made = base_copy::make_copy(&source, &store.prepared.staged_dir);
-            let mut state = store.base_copy();
-            *state = match made {
-                // Still the store's base, and the store still open: keep it.
-                Ok(copy) if !store.closed.load(Ordering::SeqCst) && store.labels.fingerprint() == Some(copy.base) => {
-                    CopyState::Ready(Arc::new(copy))
-                }
-                _ => CopyState::None, // dropping a copy deletes it; the next edit tries again
-            };
-        });
-        if spawned.is_err() {
-            *store.base_copy() = CopyState::None; // not started: the next edit tries again
-        }
     }
 
     /// The path of `handle`'s complete base copy, if it has one.
@@ -579,6 +547,7 @@ impl EditorHost {
             let history = store.history();
             let mut slot = store.slot();
             if slot.conflict && !force {
+                self.emit_save(store, &slot); // shows the choice again
                 return Err(EditorError::Conflict(slot.message.clone().unwrap_or_default()));
             }
             if !force && !history.is_dirty() {
@@ -632,7 +601,7 @@ impl EditorHost {
             *store.base_copy() = CopyState::None;
         }
         if history.is_dirty() {
-            self.ensure_base_copy(store);
+            ensure_base_copy(store);
         }
         let mut slot = store.slot();
         slot.failures = 0;
@@ -668,7 +637,14 @@ impl EditorHost {
         }
         let mut slot = store.slot();
         slot.message = Some(message_of(&e));
-        if matches!(e, EditorError::Conflict(_)) {
+        if slot.conflict && !matches!(e, EditorError::Conflict(_)) {
+            // "Keep my edits" failed for another reason (the engine down, the
+            // mask held open): the conflict stands, and the person is asked
+            // again, with why. Nothing retries on its own.
+            slot.message = Some(format!("Keep my edits did not work: {}", message_of(&e)));
+            slot.state = SaveState::Conflict;
+            slot.due = None;
+        } else if matches!(e, EditorError::Conflict(_)) {
             slot.conflict = true;
             slot.state = SaveState::Conflict;
             slot.due = None;
@@ -846,5 +822,66 @@ impl EditorHost {
             self.close_if_done(store);
         }
         Ok(status)
+    }
+}
+
+impl EditorHost {
+    /// A store is gone: its last save state must not keep saying "unsaved"
+    /// (a store in conflict undone back to the file, then closed).
+    pub(crate) fn forget_save_state(&self, store: &Store) {
+        let mut slot = store.slot();
+        if !matches!(slot.state, SaveState::Clean | SaveState::Saved) {
+            slot.conflict = false;
+            slot.settle();
+            self.emit_save(store, &slot);
+        }
+    }
+}
+
+/// Start copying the store's base file in the background unless a copy of it
+/// exists or is being made ([`base_copy`]). Never waits.
+fn ensure_base_copy(store: &Arc<Store>) {
+    if !store.editable() {
+        return;
+    }
+    let mut state = store.base_copy();
+    let source = store.labels.source();
+    let Some(base) = source.fingerprint else { return }; // no file: nothing to keep
+    match &*state {
+        CopyState::Copying => return,
+        CopyState::Ready(c) if c.base == base => return,
+        _ => {}
+    }
+    *state = CopyState::Copying;
+    drop(state);
+    let copier = Arc::clone(store);
+    let spawned = std::thread::Builder::new().name("editor base copy".into()).spawn(move || {
+        let store = copier;
+        let made = base_copy::make_copy(&source, &store.prepared.staged_dir);
+        let open = !store.closed.load(Ordering::SeqCst);
+        let mut state = store.base_copy();
+        let moved_on = match made {
+            // Still the store's base, and the store still open: keep it.
+            Ok(copy) if open && store.labels.fingerprint() == Some(copy.base) => {
+                *state = CopyState::Ready(Arc::new(copy));
+                false
+            }
+            // Copied a base the store has since saved past: copy the new one.
+            Ok(_) => {
+                *state = CopyState::None; // dropping the copy deletes it
+                open
+            }
+            Err(_) => {
+                *state = CopyState::None; // the next dirtying edit tries again
+                false
+            }
+        };
+        drop(state);
+        if moved_on && store.is_dirty() {
+            ensure_base_copy(&store);
+        }
+    });
+    if spawned.is_err() {
+        *store.base_copy() = CopyState::None; // not started: the next edit tries again
     }
 }

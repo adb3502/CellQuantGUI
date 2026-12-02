@@ -135,6 +135,21 @@ describe('SaveIndicator', () => {
 		expect(document.body.textContent).toContain(CONFLICT_TEXT);
 	});
 
+	it('a failed overwrite asks again, even after Decide later', async () => {
+		component = mount(SaveIndicator, { target, props: {} });
+		recordSaveEvent(ev(7, 'conflict', 'The mask was changed outside the editor since it was opened'));
+		flushSync();
+		click('Decide later');
+		flushSync();
+		expect(document.body.textContent).not.toContain(CONFLICT_TEXT);
+		// Rust's answer to a failed "Keep my edits", or to Ctrl+S while in conflict: a new conflict event.
+		recordSaveEvent(ev(7, 'conflict', 'Keep my edits did not work: the engine is not running'));
+		flushSync();
+		expect(document.body.textContent).toContain(CONFLICT_TEXT);
+		expect(document.body.textContent).toContain('Keep my edits did not work: the engine is not running');
+		expect(buttons()).toEqual(expect.arrayContaining(['Keep my edits (overwrite)', 'Discard my edits']));
+	});
+
 	it('says nothing for a view-only mask', () => {
 		setOpened(info(9, false));
 		component = mount(SaveIndicator, { target, props: {} });

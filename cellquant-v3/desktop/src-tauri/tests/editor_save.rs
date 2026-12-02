@@ -1239,3 +1239,90 @@ fn a_lost_answer_without_a_replace_is_still_a_failure() {
     assert_eq!(f.last_save_event()["state"], "error");
     assert!(f.dirty() && f.on_disk() == model && no_tmp(&f.mask));
 }
+
+// ── fix round 1 ──────────────────────────────────────────
+
+/// I3: "Keep my edits" that fails for a reason other than a conflict (the
+/// mask held open, the engine down) leaves the store in conflict, with why,
+/// so the choice is offered again and Discard is still reachable.
+#[test]
+fn an_overwrite_that_fails_otherwise_asks_again() {
+    let model = four_cells();
+    let mut other = model.clone();
+    other.merge(&[2, 4]);
+    let f = conflicted("cq save overwrite fails ", &model, &other);
+    f.set_commit(|req| {
+        assert!(req.force);
+        Err(EditorError::EngineUnavailable("The mask file is in use by another program".into()))
+    });
+    let failed = f.host.resolve_conflict(f.handle, "overwrite");
+    assert!(matches!(failed, Err(EditorError::EngineUnavailable(_))), "{failed:?}");
+    let event = f.last_save_event();
+    assert_eq!(event["state"], "conflict", "back to the choice, not a stranded error");
+    assert_eq!(event["message"], "Keep my edits did not work: The mask file is in use by another program");
+    assert_eq!(f.tick_at(Duration::from_secs(120)), 0, "nothing retries on its own");
+    assert!(f.on_disk() == other && no_tmp(&f.mask));
+
+    // Ctrl+S says so again (the dialog comes back) rather than nothing.
+    f.clear_events();
+    assert!(matches!(f.host.save(f.handle), Err(EditorError::Conflict(_))));
+    assert_eq!(f.states(), ["conflict"]);
+
+    // Both ways out still work.
+    *f.engine.commit.lock().unwrap() = None;
+    let mut mine = model.clone();
+    mine.delete(1);
+    mine.delete(3);
+    assert_eq!(f.host.resolve_conflict(f.handle, "overwrite").unwrap().state, SaveState::Saved);
+    assert!(f.on_disk() == mine);
+
+    let g = conflicted("cq save overwrite fails discard ", &model, &other);
+    g.set_commit(|_| Err(EditorError::EngineUnavailable("the engine is not running".into())));
+    assert!(g.host.resolve_conflict(g.handle, "overwrite").is_err());
+    assert_eq!(g.host.resolve_conflict(g.handle, "discard").unwrap().state, SaveState::Clean);
+    assert!(g.labels() == other);
+}
+
+/// The store rebases onto the fingerprint the commit answered, never one
+/// read afterwards: a file written by someone else right after the commit is
+/// a conflict, not silently adopted.
+#[test]
+fn rebase_uses_the_commit_answer_not_a_fresh_look() {
+    let mut model = four_cells();
+    let f = fixture("cq save rebase answer ", &model);
+    let mask = f.mask.clone();
+    let mut theirs = model.clone();
+    theirs.merge(&[2, 4]);
+    let written_after = theirs.clone();
+    f.set_commit(move |req| {
+        let committed = engine_commit(&mask, req)?;
+        rewrite(&mask, &written_after); // someone else, just after our replace
+        Ok(committed)
+    });
+    f.delete(1);
+    model.delete(1);
+    let result = f.host.save(f.handle);
+    assert_eq!(result.err(), Some(EditorError::Conflict("the mask changed on disk again just after it was saved".into())));
+    assert_eq!(f.last_save_event()["state"], "conflict");
+    assert!(f.on_disk() == theirs, "their file is not touched");
+    // The store still has the person's labels, not theirs: 2 and 4 are distinct here.
+    let store = f.host.store(f.handle).unwrap();
+    assert_ne!(store.labels.fingerprint(), fingerprint_of(&f.mask).unwrap(), "not rebased onto their file");
+    assert_eq!(store.labels.resident(0, 0).unwrap().ids[(30 + 1) * 514 + 30 + 1], 0, "1 is deleted in memory");
+}
+
+/// M4: a store in conflict that is undone back to the file and closed does
+/// not leave "unsaved" behind it.
+#[test]
+fn a_store_closed_in_conflict_after_undoing_everything_reports_clean() {
+    let model = four_cells();
+    let mut other = model.clone();
+    other.merge(&[2, 4]);
+    let f = conflicted("cq save conflict closed clean ", &model, &other);
+    f.host.undo(f.handle).unwrap();
+    f.host.undo(f.handle).unwrap();
+    assert!(!f.dirty());
+    f.host.close(f.handle).unwrap();
+    assert!(f.host.store(f.handle).is_err());
+    assert_eq!(f.last_save_event()["state"], "clean");
+}

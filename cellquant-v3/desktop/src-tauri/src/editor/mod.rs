@@ -822,6 +822,7 @@ impl EditorHost {
             store.closed.store(true, Ordering::SeqCst);
             store.stats.cancel();
             *store.base_copy() = base_copy::CopyState::None; // deletes the copy
+            self.forget_save_state(store);
         }
         let handle = store.handle;
         let mut stores = self.stores();

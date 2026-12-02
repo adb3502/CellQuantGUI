@@ -1,7 +1,7 @@
 """The editor's save: the engine commits a temp mask written by the desktop
 app's Rust core, atomically, under the project's read-only guard.
 
-The Rust core writes ``.<mask file>.cq-<pid>.tmp`` beside the mask; these
+The Rust core writes ``.<mask file>.cq-<pid>-<16 hex>.tmp`` beside the mask; these
 tests write that file themselves with ``np.save``.
 """
 import asyncio
@@ -392,5 +392,151 @@ def test_state_keeps_other_entries_and_survives_a_torn_file(tmp_path):
     s = state.load_state(session)
     assert set(s.edited["cell"]["c1"]) == {"A1", "A2"} and s.edited["cell"]["c1"]["A2"]["by"] == "eve"
     assert set(s.stale["nuclear"]["c2"]) == {"A1"}
+
+    # A corrupt file: a reader sees nothing (and touches nothing); a writer
+    # moves it aside, keeping its bytes, before writing a new one.
     (tmp_path / "editor" / "state.json").write_text("{not json")
     assert state.load_state(session).edited == {}
+    assert (tmp_path / "editor" / "state.json").read_text() == "{not json"
+    state.mark_saved(session, "cell", "c1", "A3", "bob")
+    aside = list((tmp_path / "editor").glob("state.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == "{not json"
+    assert set(state.load_state(session).edited["cell"]["c1"]) == {"A3"}
+
+
+def _hold_exclusively(path: Path):
+    """Open ``path`` with no sharing at all (as some scanners and sync tools do); returns a closer."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    handle = k32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)  # GENERIC_READ, no share, OPEN_EXISTING
+    assert handle not in (None, wintypes.HANDLE(-1).value), ctypes.get_last_error()
+    return lambda: k32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def test_state_that_cannot_be_read_is_never_overwritten(tmp_path, monkeypatch):
+    """A sharing violation is not an empty state: the write fails loudly and other entries survive."""
+    from cellquant.editor import state
+
+    monkeypatch.setattr(state, "SHARE_RETRY_SECONDS", 0.2)
+    session = _Session(tmp_path)
+    state.mark_saved(session, "cell", "c1", "A1", "bob")
+    path = tmp_path / "editor" / "state.json"
+    before = path.read_bytes()
+    release = _hold_exclusively(path)
+    try:
+        with pytest.raises(state.StateUnreadable):
+            state.mark_saved(session, "cell", "c1", "A2", "eve")
+    finally:
+        release()
+    assert path.read_bytes() == before
+    state.mark_saved(session, "cell", "c1", "A2", "eve")
+    assert set(state.load_state(session).edited["cell"]["c1"]) == {"A1", "A2"}
+
+
+def test_commit_refuses_when_the_state_file_cannot_be_written(tiny_project, monkeypatch):
+    """No mask is replaced without its edited/stale mark: an unreadable state.json fails the save (503)."""
+    from cellquant.editor import state
+
+    monkeypatch.setattr(state, "SHARE_RETRY_SECONDS", 0.2)
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    state.mark_saved(session_of(sid), "cell", "c2", "A1", "bob")  # an earlier edit of another image
+    mask = mask_path(out)
+    before = mask.read_bytes()
+    tmp = write_tmp(mask, edited_mask())
+    release = _hold_exclusively(out / "editor" / "state.json")
+    try:
+        r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
+    finally:
+        release()
+    assert r.status_code == 503, r.text
+    assert mask.read_bytes() == before and tmp.exists()
+    s = load_state(session_of(sid))
+    assert "A1" in s.edited["cell"]["c2"] and "c1" not in s.edited["cell"]
+
+
+def test_commit_marks_the_mask_before_replacing_it(tiny_project, monkeypatch):
+    """If the engine stops right after the replace, the mask is already marked (pending), never edited but unmarked."""
+    from cellquant.editor import state
+
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    tmp = write_tmp(mask_path(out), edited_mask())
+    seen = {}
+    real = state.replace_retrying
+
+    def spy(src, dst, timeout, before=None):
+        if Path(dst) == mask_path(out):  # the mask's replace (state.json is replaced this way too)
+            seen["state"] = load_state(session_of(sid))
+        return real(src, dst, timeout, before)
+
+    monkeypatch.setattr(state, "replace_retrying", spy)
+    assert commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0).status_code == 200
+    at_replace = seen["state"]
+    assert at_replace.edited["cell"]["c1"]["A1"]["pending"] is True
+    assert "A1" in at_replace.stale["cell"]["c1"]
+    after = load_state(session_of(sid))
+    assert "pending" not in after.edited["cell"]["c1"]["A1"] and after.edited["cell"]["c1"]["A1"]["by"] == ME
+
+
+def test_a_failed_replace_takes_its_pending_mark_back(tiny_project, monkeypatch):
+    from cellquant.editor import state
+
+    monkeypatch.setattr(commit_mod, "REPLACE_RETRY_SECONDS", 0.2)
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    state.mark_saved(session_of(sid), "cell", "c1", "A1", "eve")  # edited earlier by eve
+    earlier = load_state(session_of(sid)).edited["cell"]["c1"]["A1"]
+    mask = mask_path(out)
+    tmp = write_tmp(mask, edited_mask())
+    with open(mask, "rb"):
+        assert commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0).status_code == 503
+    s = load_state(session_of(sid))
+    assert s.edited["cell"]["c1"]["A1"] == earlier, "the earlier entry is back, not the pending one"
+
+
+# ── I1: nothing written while the replace waits is overwritten ─────────
+
+
+def test_commit_does_not_replace_a_mask_rewritten_while_the_replace_waits(tiny_project):
+    """A re-segmentation writing the mask in place (np.save, no commit lock) while the replace is
+    blocked by an open handle must end in 409, with the rewrite kept."""
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    tmp = write_tmp(mask, edited_mask())
+    resegmented = make_mask()
+    resegmented[resegmented == 1] = 7
+    reader = open(mask, "rb")  # blocks os.replace (no FILE_SHARE_DELETE)
+
+    def resegment():
+        time.sleep(0.25)
+        rewrite_later(mask, resegmented)  # an in-place write: allowed alongside the reader
+        time.sleep(0.15)
+        reader.close()
+
+    t = threading.Thread(target=resegment)
+    t.start()
+    r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
+    t.join()
+    assert r.status_code == 409, r.text
+    assert r.json()["current"] == fingerprint(mask)
+    assert np.array_equal(np.load(mask), resegmented), "the re-segmentation is kept"
+
+
+def test_commit_refuses_odd_names_and_truncated_files(tiny_project):
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    before = mask.read_bytes()
+    tmp = write_tmp(mask, edited_mask())
+    assert commit(client, sid, tmp_name=tmp.name + "\n", base_fingerprint=fp0).status_code == 400
+    data = tmp.read_bytes()
+    tmp.write_bytes(data[:-100])  # the right header, the data cut short
+    assert commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0).status_code == 400
+    assert mask.read_bytes() == before

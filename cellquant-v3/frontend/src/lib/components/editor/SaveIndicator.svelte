@@ -23,8 +23,11 @@
 	let event = $derived<SaveEvent | undefined>(handle === null ? undefined : $saveStates.get(handle));
 	let saveState = $derived(event?.state ?? 'clean');
 	let busy = $state(false);
-	/** The image whose conflict dialog the person put off with "Decide later". */
-	let deferred = $state<number | null>(null);
+	/**
+	 * The conflict event the person put off with "Decide later". A newer one
+	 * (a failed "Keep my edits", or Ctrl+S while in conflict) asks again.
+	 */
+	let deferred = $state.raw<SaveEvent | null>(null);
 
 	let label = $derived.by(() => {
 		switch (saveState) {
@@ -59,7 +62,7 @@
 		}
 	}
 
-	let dialogOpen = $derived(saveState === 'conflict' && !busy && deferred !== handle);
+	let dialogOpen = $derived(saveState === 'conflict' && !busy && (deferred === null || deferred !== event));
 </script>
 
 {#if handle !== null && !$editor.viewOnly}
@@ -67,7 +70,7 @@
 		{label}
 		{#if saveState === 'error'}
 			<button class="retry font-ui" onclick={retry}>Retry</button>
-		{:else if saveState === 'conflict' && deferred === handle}
+		{:else if saveState === 'conflict' && deferred !== null && deferred === event}
 			<button class="retry font-ui" onclick={() => (deferred = null)}>Resolve…</button>
 		{/if}
 	</span>
@@ -80,7 +83,7 @@
 	actions={[
 		{ label: 'Keep my edits (overwrite)', variant: 'primary', onclick: () => void choose('overwrite') },
 		{ label: 'Discard my edits', variant: 'danger', onclick: () => void choose('discard') },
-		{ label: 'Decide later', variant: 'secondary', onclick: () => (deferred = handle) }
+		{ label: 'Decide later', variant: 'secondary', onclick: () => (deferred = event ?? null) }
 	]}
 >
 	{#snippet body()}

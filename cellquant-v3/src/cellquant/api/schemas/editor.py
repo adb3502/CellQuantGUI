@@ -44,7 +44,7 @@ class CommitRequest(BaseModel):
     condition: str
     base_name: str
     kind: Literal["cell", "nuclear", "video", "tracked"]
-    # ".<mask file name>.cq-<pid>.tmp", in the mask's own folder.
+    # ".<mask file name>.cq-<pid>-<16 hex>.tmp", in the mask's own folder.
     tmp_name: str
     # The mask file the editor opened; None when there was none.
     base_fingerprint: Optional[MaskFingerprint] = None

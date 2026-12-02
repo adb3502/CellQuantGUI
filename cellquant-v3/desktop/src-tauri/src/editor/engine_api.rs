@@ -34,7 +34,7 @@ pub struct CommitRequest {
     pub condition: String,
     pub base_name: String,
     pub kind: MaskKind,
-    /// `.<mask file name>.cq-<pid>.tmp`, in the mask's own folder.
+    /// `.<mask file name>.cq-<pid>-<16 hex>.tmp`, in the mask's own folder.
     pub tmp_name: String,
     /// The mask file the store was reading; `None` when there was none.
     pub base_fingerprint: Option<Fingerprint>,
@@ -285,7 +285,7 @@ mod tests {
                 condition: "cond A".into(),
                 base_name: "img&1".into(),
                 kind: MaskKind::Cell,
-                tmp_name: ".img&1_masks.npy.cq-7.tmp".into(),
+                tmp_name: ".img&1_masks.npy.cq-7-0123456789abcdef.tmp".into(),
                 base_fingerprint: Some(Fingerprint { size: 10, mtime_ns: -5 }),
                 force: false,
             })
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
             serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "cell",
-                "tmp_name": ".img&1_masks.npy.cq-7.tmp", "base_fingerprint": {"size": 10, "mtime_ns": -5}, "force": false})
+                "tmp_name": ".img&1_masks.npy.cq-7-0123456789abcdef.tmp", "base_fingerprint": {"size": 10, "mtime_ns": -5}, "force": false})
         );
         assert_eq!(committed.fingerprint, Fingerprint { size: 120, mtime_ns: 1_700_000_000_000_000_001 });
         assert_eq!((committed.n_cells, committed.saved_at.as_str()), (2, "2026-12-02T10:00:00+00:00"));
