@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { customModelPath, modelLabel, modelOptions } from './models';
+import { customModelPath, modelLabel, modelOptions, recordedModelLabel } from './models';
 
 const custom = [{ name: 'senescent_v2', path: 'C:\\Users\\Saini Lab\\.cellquant\\models\\senescent_v2\\model' }];
 
@@ -25,6 +25,12 @@ describe('segmentation model picker', () => {
 			{ value: 'cpsam', label: 'Cellpose-SAM' },
 			{ value: 'senescent_v2', label: 'Cellpose-SAM (was: senescent_v2)' }
 		]);
+	});
+
+	it('shows the base model of an older fine-tuned model as what really trained it', () => {
+		expect(recordedModelLabel('cyto3')).toBe('Cellpose-SAM (recorded as: cyto3)');
+		expect(recordedModelLabel('nuclei')).toBe('Cellpose-SAM (recorded as: nuclei)');
+		expect(recordedModelLabel('cpsam')).toBe('Cellpose-SAM');
 	});
 
 	it('sends the model file for a fine-tuned model only', () => {

@@ -58,6 +58,17 @@ export function modelOptions(
 	return options;
 }
 
+/**
+ * How a base model recorded in a fine-tuned model's metadata is shown. Older
+ * metadata recorded the name asked for (e.g. "cyto3"), but fine-tuning loaded
+ * Cellpose-SAM: "Cellpose-SAM (recorded as: cyto3)".
+ */
+export function recordedModelLabel(recorded: string | undefined): string {
+	if (!recorded || recorded === CELLPOSE_SAM) return 'Cellpose-SAM';
+	if (recorded in LEGACY_LABELS) return `Cellpose-SAM (recorded as: ${recorded})`;
+	return recorded;
+}
+
 /** The fine-tuned model file to load for a model value, if it is one. */
 export function customModelPath(value: string, custom: CustomModel[]): string | null {
 	return custom.find((m) => m.name === value)?.path ?? null;

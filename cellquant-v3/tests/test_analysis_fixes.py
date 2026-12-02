@@ -481,3 +481,36 @@ def test_mito_correction_in_a_run_matches_the_algebra(dataset, monkeypatch):
     np.testing.assert_allclose(df.Green_CTCF, np.maximum(0, plain.Green_CTCF - df.Green_NuclearSignal))
     assert not df.loc[("ctrl", "img 01", 6), "mito_corrected"]  # no nucleus
     assert df.loc[("ctrl", "img 01", 1), "mito_corrected"]
+
+
+# ── Review I3: a fine-tuned model records the base model really used ──
+
+
+def test_finetune_records_the_base_model_actually_loaded(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+    from cellpose import models as cp_models
+    from cellpose import train as cp_train
+
+    from cellquant.core.segmentation import finetune
+
+    loaded = []
+
+    class FakeModel:
+        def __init__(self, gpu=True, pretrained_model="cpsam"):
+            loaded.append(pretrained_model)
+            self.net = object()
+
+    def fake_train_seg(net, save_path, **kw):
+        return str(tmp_path / "lib" / "m" / "model"), [0.5, 0.25], [0.3]
+
+    monkeypatch.setattr(cp_models, "CellposeModel", FakeModel)
+    monkeypatch.setattr(cp_train, "train_seg", fake_train_seg)
+    monkeypatch.setattr(finetune, "MODEL_LIBRARY", tmp_path / "my models")
+    img = [np.zeros((8, 8))] * 2
+    meta = finetune.run_finetune(img, img, base_model="cyto3", model_name="senescent v3", n_epochs=1)
+    assert loaded == ["cyto3"]  # loading unchanged
+    assert meta["base_model"] == "cpsam" and meta["base_model_requested"] == "cyto3"
+    saved = json.loads((tmp_path / "my models" / "senescent v3" / "metadata.json").read_text())
+    assert saved["base_model"] == "cpsam"
