@@ -1275,6 +1275,84 @@ fn p95(mut times: Vec<Duration>) -> Duration {
 
 #[test]
 #[ignore = "perf: run with --release -- --ignored perf_"]
+fn perf_stroke_journal_bytes_and_the_save_hitch() {
+    // A continuous stroke (radius 8, 3 px per segment, 60 Hz pointer) while
+    // saves commit: bytes per segment record, and how long a segment waits
+    // behind a save's journal rewrite under the history lock.
+    let mut m = Model::new(2048, 2048);
+    for id in 1..=500u32 {
+        let (gx, gy) = ((id - 1) % 25, (id - 1) / 25);
+        m = m.rect((10 + gx * 81, 10 + gy * 101, 60 + gx * 81, 70 + gy * 101), id);
+    }
+    let ds = Dataset::new("cq draw perf journal ", &m);
+    let app = ds.launch();
+    let h = app.handle;
+    let level0: Vec<TileReq> = (0..4).flat_map(|ty| (0..4).map(move |tx| TileReq { layer: 0, level: 0, tx, ty })).collect();
+    app.host.tiles(h, &level0).unwrap();
+    let journal = app.host.store(h).unwrap().journal().unwrap();
+
+    let seg = |k: u32| {
+        let x = 100.0 + (k % 600) as f32 * 3.0;
+        let y = 300.0 + (k / 600) as f32 * 25.0 + ((k as f32) * 0.05).sin() * 6.0;
+        EditOp::Brush { stroke_id: 1, points: vec![[x, y], [x + 3.0, y + 0.5]], radius: 8.0, label: None, erase: false, overwrite: false }
+    };
+    // Bytes per segment: 300 segments, no save.
+    let (b0, n0) = (journal.bytes_written(), journal.position());
+    for k in 0..300 {
+        app.host.edit(h, &seg(k)).unwrap();
+    }
+    let per = (journal.bytes_written() - b0) as f64 / (journal.position() - n0) as f64;
+
+    // The same stroke going on, with a save every 100 segments.
+    let mut quiet = Vec::new();
+    let mut after_save = Vec::new();
+    let mut saves = Vec::new();
+    for k in 300..900u32 {
+        if k % 100 == 0 {
+            let t = Instant::now();
+            app.host.save(h).unwrap();
+            saves.push(t.elapsed());
+            let t = Instant::now();
+            app.host.edit(h, &seg(k)).unwrap();
+            after_save.push(t.elapsed());
+            continue;
+        }
+        let t = Instant::now();
+        app.host.edit(h, &seg(k)).unwrap();
+        quiet.push(t.elapsed());
+    }
+    // The rewrite alone, as it runs inside a save (under the history and batch locks).
+    let store = app.host.store(h).unwrap();
+    for k in 900..1000 {
+        app.host.edit(h, &seg(k)).unwrap();
+    }
+    let records = journal.position();
+    drop(store);
+    let mut lock_held = Vec::new();
+    for _ in 0..6 {
+        // A concurrent segment, started while a save runs, waits at most for the locked part.
+        let host = app.host.clone();
+        let saver = std::thread::spawn(move || host.save(h).unwrap());
+        let t = Instant::now();
+        app.host.edit(h, &seg(1000)).unwrap();
+        lock_held.push(t.elapsed());
+        saver.join().unwrap();
+        app.host.edit(h, &seg(1001)).unwrap();
+    }
+    lock_held.sort();
+    let max_wait = *lock_held.last().unwrap();
+    eprintln!(
+        "perf_stroke_journal: {per:.0} bytes per segment record; segment p95 {:?}; first segment after a save {:?} (max); \
+         a save {:?} (max); a segment racing a save waited at most {max_wait:?}; {records} records before the last saves",
+        p95(quiet),
+        after_save.iter().max().unwrap(),
+        saves.iter().max().unwrap()
+    );
+    assert!(per < 4096.0, "a segment record of {per} bytes: diffs are not bbox-tight");
+}
+
+#[test]
+#[ignore = "perf: run with --release -- --ignored perf_"]
 fn perf_drawing_ops() {
     // 2048², 500 cells, journal on.
     let mut m = Model::new(2048, 2048);

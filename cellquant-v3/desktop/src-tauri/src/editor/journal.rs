@@ -610,6 +610,13 @@ impl Journal {
         self.inner().frames.len()
     }
 
+    /// Bytes of records in the file now (the header not counted). Every
+    /// record goes through `append_frame`, the one place a writer-side cap
+    /// or compaction would check this before writing.
+    pub fn bytes_written(&self) -> u64 {
+        self.inner().frames.iter().map(|f| f.len() as u64).sum()
+    }
+
     /// Why the journal stopped working, if it did.
     pub fn failure(&self) -> Option<String> {
         self.inner().failed.clone()
