@@ -25,12 +25,12 @@
 </script>
 
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { ArrowDown, ArrowUp } from 'lucide-svelte';
 	import Tag from './Tag.svelte';
 	import ExplainButton from './ExplainButton.svelte';
 	import { persisted } from './seams';
-	import type { RowSource } from './sources';
+	import type { RowKey, RowSource } from './sources';
 	import type { MenuItem } from './menu';
 	import ContextMenu from './ContextMenu.svelte';
 	import { visibleRange } from './virtual';
@@ -51,6 +51,8 @@
 		onactivate,
 		rowMenu,
 		empty,
+		onerror,
+		onexport,
 		class: klass = '',
 		'data-testid': testid
 	}: {
@@ -70,6 +72,10 @@
 		/** Right-click (or the Menu key) on a row: that row's menu. Right-clicking an unselected row selects it first. */
 		rowMenu?: (i: number) => MenuItem[];
 		empty?: Snippet;
+		/** Rows could not be loaded (the table also shows the message with Retry). */
+		onerror?: (message: string) => void;
+		/** Offered when a copy is too big for the clipboard. */
+		onexport?: () => void;
 		class?: string;
 		'data-testid'?: string;
 	} = $props();
@@ -80,7 +86,14 @@
 	const countStore = $derived(source.count);
 	const versionStore = $derived(source.version);
 	const loadedStore = $derived(source.loaded);
+	const epochStore = $derived(source.epoch);
+	const errorStore = $derived(source.error);
 	const count = $derived($countStore);
+	const loadError = $derived($errorStore);
+
+	$effect(() => {
+		if (loadError) untrack(() => onerror?.(loadError));
+	});
 
 	// ── viewport and window ────────────────────────────────────────
 	let grid: HTMLElement;
@@ -144,6 +157,11 @@
 		commitWidth(drag.col, drag.startW + e.clientX - drag.startX);
 		drag = null;
 	}
+	function onResizeCancel() {
+		if (!drag) return;
+		delete dragWidths[drag.col.id];
+		drag = null;
+	}
 	function onResizeKey(e: KeyboardEvent, c: Column, i: number) {
 		const step = e.shiftKey ? 50 : 10;
 		if (e.key === 'ArrowRight') commitWidth(c, widths[i] + step);
@@ -159,20 +177,121 @@
 	}
 
 	// ── selection and keyboard ─────────────────────────────────────
+	// The selection is by index within the current rows. When the rows change under it (a new
+	// version, invalidate(), another sort or source: review I-3) it follows its rows by key if the
+	// source has keys, and is cleared otherwise. Indices past the end are always dropped.
 	let internal = $state<Set<number>>(new Set());
 	let active = $state(-1);
 	let anchor = -1;
+	let allSelected = false;
 	const selected = $derived(selection ?? internal);
 
-	function emit(sel: Set<number>, act: number) {
+	let selKeys = new Map<number, RowKey>(); // keys of the selected rows that were loaded
+	let activeKey: RowKey | null = null;
+	let pendingKeys = new Set<RowKey>(); // selected rows not found again yet after a change
+	let pendingActive: RowKey | null = null;
+
+	function keyAt(i: number): RowKey | null {
+		const row = source.keyOf && i >= 0 ? source.get(i) : undefined;
+		return row ? source.keyOf!(row) : null;
+	}
+
+	function emit(sel: Set<number>, act: number, all = false) {
 		internal = sel;
 		active = act;
+		allSelected = all;
+		selKeys = new Map();
+		if (source.keyOf) {
+			for (const i of sel) {
+				const k = keyAt(i);
+				if (k !== null) selKeys.set(i, k);
+			}
+		}
+		activeKey = keyAt(act);
 		onselect?.(sel, act);
 	}
+
+	const allRows = (n: number) => new Set(Array.from({ length: n }, (_, k) => k));
+
+	function rowsChanged() {
+		anchor = -1;
+		if (allSelected) {
+			pendingKeys = new Set();
+			pendingActive = null;
+			emit(allRows(count), -1, true);
+			return;
+		}
+		const keyed = !!source.keyOf;
+		pendingKeys = keyed ? new Set(selKeys.values()) : new Set();
+		pendingActive = keyed ? activeKey : null;
+		emit(new Set(), -1);
+		remap();
+	}
+
+	// Find rows selected before the change among the rows loaded now.
+	function remap() {
+		const keyOf = source.keyOf;
+		if (!keyOf || (pendingKeys.size === 0 && pendingActive === null)) return;
+		const sel = new Set(internal);
+		let act = active;
+		let found = false;
+		for (let i = 0; i < count && (pendingKeys.size > 0 || pendingActive !== null); i++) {
+			const row = source.get(i);
+			if (!row) continue;
+			const k = keyOf(row);
+			if (pendingKeys.delete(k)) {
+				sel.add(i);
+				found = true;
+			}
+			if (k === pendingActive) {
+				act = anchor = i;
+				pendingActive = null;
+				found = true;
+			}
+		}
+		if (found) emit(sel, act);
+	}
+
+	function clampTo(n: number) {
+		if (allSelected) {
+			if (internal.size !== n) emit(allRows(n), Math.min(active, n - 1), true);
+			return;
+		}
+		let dropped = false;
+		const sel = new Set<number>();
+		for (const i of internal) {
+			if (i < n) sel.add(i);
+			else dropped = true;
+		}
+		if (!dropped && active < n) return;
+		const act = active < n ? active : sel.size ? Math.max(...sel) : n - 1;
+		anchor = Math.min(anchor, n - 1);
+		emit(sel, act);
+	}
+
+	let seen: { epoch: number; source: RowSource; col?: string; desc?: boolean } | null = null;
+	$effect.pre(() => {
+		const now = { epoch: $epochStore, source, col: sort?.col, desc: sort?.desc };
+		const prev = seen;
+		seen = now;
+		if (prev && (now.epoch !== prev.epoch || now.source !== prev.source || now.col !== prev.col || now.desc !== prev.desc)) {
+			untrack(rowsChanged);
+		}
+	});
+	$effect(() => {
+		const n = count;
+		untrack(() => clampTo(n));
+	});
+	$effect(() => {
+		void $loadedStore;
+		void count;
+		untrack(remap);
+	});
 
 	function moveTo(index: number, extend: boolean) {
 		if (count === 0) return;
 		const i = Math.max(0, Math.min(count - 1, index));
+		if (extend && anchor < 0 && active >= 0) anchor = Math.min(active, count - 1);
 		if (extend && anchor >= 0) {
 			const sel = new Set<number>();
 			for (let k = Math.min(anchor, i); k <= Math.max(anchor, i); k++) sel.add(k);
@@ -190,23 +309,35 @@
 		return String(v).replace(/[\t\r\n]+/g, ' ');
 	}
 
+	const fmt = (n: number) => n.toLocaleString('en-US');
+
+	// Copies exactly the selected rows or nothing, and says why not (review I-4).
 	async function copySelection() {
 		const indices = [...selected].sort((a, b) => a - b);
 		if (indices.length === 0) return;
-		const take = indices.slice(0, MAX_COPY_ROWS);
-		const lines = [columns.map((c) => c.label).join('\t')];
-		let missing = 0;
-		for (const i of take) {
-			const row = source.get(i);
-			if (row) lines.push(columns.map((c) => cellText(c, row)).join('\t'));
-			else missing++;
+		if (pendingKeys.size > 0) {
+			showToast(
+				`${fmt(pendingKeys.size)} selected rows moved when the table changed and have not loaded yet. Scroll to them or select them again to copy.`,
+				'info'
+			);
+			return;
 		}
-		const fmt = (n: number) => n.toLocaleString('en-US');
 		if (indices.length > MAX_COPY_ROWS) {
-			showToast(`Copied the first ${fmt(MAX_COPY_ROWS)} of ${fmt(indices.length)} selected rows`, 'info');
-		} else if (missing > 0) {
-			showToast(`Copied ${fmt(take.length - missing)} rows; ${fmt(missing)} were still loading`, 'info');
+			const what = `Copy takes at most ${fmt(MAX_COPY_ROWS)} rows and ${fmt(indices.length)} are selected.`;
+			if (onexport) showToast(`${what} Export them instead.`, 'info', { action: { label: 'Export…', run: onexport } });
+			else showToast(`${what} Select fewer rows to copy.`, 'info');
+			return;
 		}
+		let rows: Row[];
+		try {
+			rows = await source.read(indices);
+		} catch (e) {
+			const reason = e instanceof Error ? e.message : String(e);
+			showToast(`Could not copy the rows: ${reason}`, 'error', { action: { label: 'Retry', run: () => void copySelection() } });
+			return;
+		}
+		const lines = [columns.map((c) => c.label).join('\t')];
+		for (const row of rows) lines.push(columns.map((c) => cellText(c, row)).join('\t'));
 		try {
 			await navigator.clipboard.writeText(lines.join('\n'));
 		} catch {
@@ -241,10 +372,21 @@
 			case 'Enter':
 				if (active >= 0) onactivate?.(active);
 				break;
+			case ' ':
+				// Ctrl+Space adds or removes the active row: non-contiguous selection from the keyboard.
+				if (!ctrl || active < 0) return;
+				{
+					const sel = new Set(selected);
+					if (sel.has(active)) sel.delete(active);
+					else sel.add(active);
+					anchor = active;
+					emit(sel, active);
+				}
+				break;
 			case 'a':
 			case 'A':
 				if (!ctrl) return;
-				emit(new Set(Array.from({ length: count }, (_, k) => k)), Math.max(0, active));
+				emit(allRows(count), Math.max(0, active), true);
 				break;
 			case 'c':
 			case 'C':
@@ -297,7 +439,7 @@
 {#snippet table()}
 <div
 	bind:this={grid}
-	class="cq-vtable {klass}"
+	class="cq-vtable"
 	role="grid"
 	aria-label={label}
 	aria-rowcount={count + firstDataRow - 1}
@@ -331,7 +473,7 @@
 					aria-colindex={ci + 1}
 					aria-sort={sort?.col === c.id ? (sort.desc ? 'descending' : 'ascending') : 'none'}
 				>
-					<button type="button" class="sort" tabindex="-1" disabled={!onsort} onclick={() => onsort?.(nextSort(c.id))}>
+					<button type="button" class="sort" disabled={!onsort} onclick={() => onsort?.(nextSort(c.id))}>
 						<span class="th-label">{c.label}</span>
 						{#if sort?.col === c.id}
 							{#if sort.desc}<ArrowDown size={11} aria-hidden="true" />{:else}<ArrowUp size={11} aria-hidden="true" />{/if}
@@ -350,7 +492,7 @@
 						onpointerdown={(e) => onResizeDown(e, c, ci)}
 						onpointermove={onResizeMove}
 						onpointerup={onResizeUp}
-						onpointercancel={onResizeUp}
+						onpointercancel={onResizeCancel}
 						onkeydown={(e) => onResizeKey(e, c, ci)}
 					></div>
 				</div>
@@ -382,7 +524,7 @@
 					data-row={i}
 					aria-rowindex={i + firstDataRow}
 					aria-selected={selected.has(i)}
-					aria-busy={row ? undefined : 'true'}
+					aria-busy={row || loadError ? undefined : 'true'}
 					onclick={(e) => onRowClick(e, i)}
 					ondblclick={() => onactivate?.(i)}
 					oncontextmenu={() => onRowContextMenu(i)}
@@ -390,7 +532,7 @@
 					{#each columns as c (c.id)}
 						<div class="td" class:right={c.align === 'right'} class:mono={c.mono} role="gridcell">
 							{#if !row}
-								<span class="cq-skel"></span>
+								<span class="cq-skel" class:failed={!!loadError}></span>
 							{:else if c.tag}
 								{@const t = c.tag(row[c.id])}
 								{#if t}<Tag tone={t.tone}>{t.text}</Tag>{/if}
@@ -406,16 +548,60 @@
 </div>
 {/snippet}
 
-{#if rowMenu}
-	<ContextMenu items={menuItems}>{@render table()}</ContextMenu>
-{:else}
-	{@render table()}
-{/if}
+<div class="cq-vt-wrap {klass}">
+	{#if loadError}
+		<div class="cq-vt-error" role="alert">
+			<span class="cq-vt-error-text">{loadError}</span>
+			<button type="button" class="cq-vt-retry" onclick={() => source.retry()}>Retry</button>
+		</div>
+	{/if}
+	{#if rowMenu}
+		<ContextMenu items={menuItems}>{@render table()}</ContextMenu>
+	{:else}
+		{@render table()}
+	{/if}
+</div>
 
 <style>
+	/* Needs a sized parent (a dock panel body: flex: 1; min-height: 0): size containment below
+	   gives the table no intrinsic height of its own. */
+	.cq-vt-wrap {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		min-height: 0;
+	}
+	.cq-vt-error {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: var(--cq-h-banner);
+		padding: 0 8px;
+		border-bottom: 1px solid var(--cq-gutter);
+		background: var(--cq-bad-soft);
+		color: var(--cq-ink);
+		flex: none;
+	}
+	.cq-vt-error-text {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.cq-vt-retry {
+		height: var(--cq-h-control);
+		padding: 0 8px;
+		border: 0;
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p3);
+		color: var(--cq-ink);
+		cursor: default;
+	}
 	.cq-vtable {
 		position: relative;
-		height: 100%;
+		flex: 1;
+		min-height: 0;
 		overflow: auto;
 		background: var(--cq-p1);
 		cursor: default;
@@ -536,6 +722,10 @@
 		height: 7px;
 		border-radius: var(--cq-r-xs);
 		background: var(--cq-p3);
+	}
+	.cq-skel.failed {
+		background: transparent;
+		border: 1px dashed var(--cq-bad);
 	}
 	.right .cq-skel {
 		margin-left: auto;

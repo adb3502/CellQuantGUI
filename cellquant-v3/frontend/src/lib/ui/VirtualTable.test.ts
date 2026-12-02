@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { readable, writable } from 'svelte/store';
 import { cleanup, click, html, key, render } from './test-utils';
-import { arraySource, type Row, type RowSource } from './sources';
+import { arraySource, pagedSource, type PageResult, type Row, type RowSource } from './sources';
+import { reactive } from './test-state.svelte';
 import VirtualTable, { type Column } from './VirtualTable.svelte';
 
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
@@ -119,9 +120,13 @@ describe('VirtualTable window', () => {
 			count: readable(1000),
 			version: readable('v1'),
 			loaded: readable(0),
+			epoch: readable(0),
+			error: readable(null),
 			get: (i) => (i < 5 ? ROWS[i] : undefined),
 			ensure: vi.fn(),
-			invalidate: () => {}
+			invalidate: () => {},
+			retry: () => {},
+			read: async () => []
 		};
 		const t = table({ source });
 		const rows = t.bodyRows();
@@ -134,6 +139,171 @@ describe('VirtualTable window', () => {
 	it('shows the empty snippet when there are no rows', () => {
 		const t = table({ source: arraySource([]), empty: html('<p class="probe">Run quantification to see results.</p>') });
 		expect(t.grid.querySelector('.probe')!.textContent).toContain('Run quantification');
+	});
+});
+
+const tickAll = async () => {
+	for (let k = 0; k < 5; k++) await new Promise((r) => setTimeout(r, 0));
+	flushSync();
+};
+
+/** A paged source over ROWS (optionally re-sorted), with requests counted and failures switchable. */
+function pagedRows(rows: Row[] = ROWS, opts: { perPage?: number; maxPages?: number } = {}) {
+	const state = { failing: false, calls: 0, version: 'v1' };
+	const source = pagedSource(
+		async (page: number, perPage: number): Promise<PageResult> => {
+			state.calls++;
+			if (state.failing) throw new Error('engine is not running');
+			return { rows: rows.slice(page * perPage, (page + 1) * perPage), total: rows.length, version: state.version };
+		},
+		{ settleMs: 0, perPage: opts.perPage ?? 500, maxPages: opts.maxPages ?? 40, retryDelays: [] }
+	);
+	return { source, state };
+}
+
+describe('VirtualTable load errors (review I-1)', () => {
+	it('a failed first page shows what failed and a Retry that loads the rows', async () => {
+		const { source, state } = pagedRows();
+		state.failing = true;
+		const onerror = vi.fn();
+		const t = table({ source, onerror });
+		await tickAll();
+		const alert = t.target.querySelector('[role=alert]') as HTMLElement;
+		expect(alert).not.toBeNull();
+		expect(alert.textContent).toContain('Could not load rows: engine is not running');
+		expect(onerror).toHaveBeenCalledWith('Could not load rows: engine is not running');
+		expect(t.bodyRows()).toHaveLength(0);
+
+		state.failing = false;
+		(alert.querySelector('button') as HTMLButtonElement).click();
+		await tickAll();
+		expect(t.target.querySelector('[role=alert]')).toBeNull();
+		expect(t.bodyRows().length).toBeGreaterThan(20);
+		expect(t.bodyRows()[0].textContent).toContain('Control');
+	});
+
+	it('a failed page under loaded rows marks its rows as failed, not loading, and offers Retry', async () => {
+		const { source, state } = pagedRows();
+		const t = table({ source });
+		await tickAll();
+		state.failing = true;
+		t.scrollTo(30_000 * 21);
+		await tickAll();
+		const alert = t.target.querySelector('[role=alert]') as HTMLElement;
+		expect(alert.textContent).toContain('Could not load rows');
+		const row = t.bodyRows()[0];
+		expect(row.getAttribute('aria-busy')).toBeNull();
+		expect(row.querySelector('.cq-skel.failed')).not.toBeNull();
+		state.failing = false;
+		(alert.querySelector('button') as HTMLButtonElement).click();
+		await tickAll();
+		expect(t.bodyRows()[0].querySelector('.cq-skel')).toBeNull();
+	});
+});
+
+describe('VirtualTable selection when the rows change (review I-3)', () => {
+	const KEYED = ROWS.slice(0, 200);
+	const keyOf = (r: Row) => r.CellID as number;
+
+	it('with a row key, the selection follows its rows through a re-sort', async () => {
+		const props = reactive({
+			id: 'results',
+			label: 'Results',
+			columns: COLUMNS,
+			source: arraySource(KEYED, { keyOf }),
+			sort: null as { col: string; desc: boolean } | null,
+			onselect: vi.fn()
+		});
+		const m = render(VirtualTable, props);
+		const grid = m.target.querySelector('[role=grid]') as HTMLElement;
+		const rows = () => [...grid.querySelectorAll('[role=row][data-row]')] as HTMLElement[];
+		click(rows()[2]); // CellID 3
+		click(rows()[5], { ctrlKey: true }); // CellID 6
+		expect(props.onselect).toHaveBeenLastCalledWith(new Set([2, 5]), 5);
+
+		props.source = arraySource([...KEYED].reverse(), { keyOf }); // sorted descending
+		props.sort = { col: 'CellID', desc: true };
+		await tickAll();
+		// CellID 3 is now row 197 and CellID 6 row 194: found by key among the loaded rows, even
+		// though neither is on screen.
+		expect(props.onselect).toHaveBeenLastCalledWith(new Set([197, 194]), 194);
+	});
+
+	it('without a row key, a re-sort, a new version or invalidate() clears the selection', async () => {
+		const { source, state } = pagedRows(ROWS.slice(0, 2000));
+		const t = table({ source });
+		await tickAll();
+		click(t.bodyRows()[3]);
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set([3]), 3);
+		source.invalidate();
+		await tickAll();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+		expect(t.grid.querySelector('[aria-selected=true]')).toBeNull();
+
+		click(t.bodyRows()[4]);
+		state.version = 'v2';
+		source.invalidate(); // the refetch comes back as v2 (epoch bumps again)
+		await tickAll();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set(), -1);
+	});
+
+	it('indices past the end are dropped when the rows shrink', () => {
+		const count = writable(50);
+		const source: RowSource = { ...arraySource(ROWS), count };
+		const t = table({ source });
+		click(t.bodyRows()[5]);
+		click(t.bodyRows()[30], { ctrlKey: true });
+		count.set(10);
+		flushSync();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set([5]), 5);
+	});
+});
+
+describe('VirtualTable copy (review I-4)', () => {
+	it('copies every selected row from a paged source, loading the rows that are not cached', async () => {
+		const { source } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
+		const t = table({ source });
+		await tickAll();
+		key(t.grid, 'a', { ctrlKey: true });
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		const lines = clipboard!.split('\n');
+		expect(lines).toHaveLength(3001);
+		expect(lines[3000].split('\t')[0]).toBe('3000');
+		expect(toastMock).not.toHaveBeenCalled();
+	});
+
+	it('above 10 000 rows it copies nothing, says how many it can copy and offers Export', async () => {
+		const onexport = vi.fn();
+		const t = table({ onexport });
+		key(t.grid, 'a', { ctrlKey: true });
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		expect(clipboard).toBeNull();
+		const [message, kind, opts] = toastMock.mock.lastCall!;
+		expect(message).toBe('Copy takes at most 10,000 rows and 100,000 are selected. Export them instead.');
+		expect(kind).toBe('info');
+		expect(opts.action.label).toBe('Export…');
+		opts.action.run();
+		expect(onexport).toHaveBeenCalled();
+	});
+
+	it('if the rows cannot be loaded it copies nothing and says why, with Retry', async () => {
+		const { source, state } = pagedRows(ROWS.slice(0, 3000), { perPage: 100, maxPages: 2 });
+		const t = table({ source });
+		await tickAll();
+		key(t.grid, 'a', { ctrlKey: true });
+		state.failing = true;
+		key(t.grid, 'c', { ctrlKey: true });
+		await tickAll();
+		expect(clipboard).toBeNull();
+		const [message, kind, opts] = toastMock.mock.lastCall!;
+		expect(message).toBe('Could not copy the rows: engine is not running');
+		expect(kind).toBe('error');
+		state.failing = false;
+		opts.action.run();
+		await tickAll();
+		expect(clipboard!.split('\n')).toHaveLength(3001);
 	});
 });
 
@@ -150,7 +320,7 @@ describe('VirtualTable keyboard and selection', () => {
 		expect(t.bodyRows()[1].getAttribute('aria-selected')).toBe('true');
 
 		key(t.grid, 'c', { ctrlKey: true });
-		await Promise.resolve();
+		await tickAll();
 		expect(clipboard).toBe('Cell\tCondition\tTMRM_CTCF\tis_dim\n2\tH2O2\t1000.5\tfalse\n3\tControl\t1001\tfalse');
 		expect(toastMock).not.toHaveBeenCalled();
 
@@ -158,10 +328,21 @@ describe('VirtualTable keyboard and selection', () => {
 		const [all, active] = t.onselect.mock.lastCall!;
 		expect((all as Set<number>).size).toBe(N);
 		expect(active).toBe(2);
-		key(t.grid, 'c', { ctrlKey: true });
-		await Promise.resolve();
-		expect(clipboard!.split('\n')).toHaveLength(10_001); // header + the first 10 000
-		expect(toastMock).toHaveBeenCalledWith('Copied the first 10,000 of 100,000 selected rows', 'info');
+	});
+
+	it('keyboard-only: Ctrl+Space toggles the active row, Shift+arrow extends from it after Ctrl+A, headers sort from Tab', () => {
+		const t = table();
+		key(t.grid, 'ArrowDown');
+		key(t.grid, 'ArrowDown');
+		key(t.grid, ' ', { ctrlKey: true });
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set(), 1);
+		key(t.grid, ' ', { ctrlKey: true });
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set([1]), 1);
+		key(t.grid, 'a', { ctrlKey: true });
+		key(t.grid, 'ArrowDown', { shiftKey: true });
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set([1, 2]), 2);
+		const sortButton = t.grid.querySelector('[role=columnheader] button.sort') as HTMLButtonElement;
+		expect(sortButton.tabIndex).toBe(0);
 	});
 
 	it('PgDn, End and Home move the active row and scroll it into view', () => {
@@ -294,6 +475,18 @@ describe('VirtualTable columns', () => {
 		localStorage.setItem('cq.v1.table.results.columns', JSON.stringify({ CellID: 90, bogus: 'x' }));
 		const again = table();
 		expect(again.grid.style.getPropertyValue('--cq-vt-cols')).toBe('90px 120px 100px 70px');
+	});
+
+	it('a cancelled resize drag puts the width back', () => {
+		const t = table();
+		const handle = t.grid.querySelectorAll('[role=separator]')[0] as HTMLElement;
+		handle.setPointerCapture = vi.fn();
+		handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 100, pointerId: 1, button: 0 }));
+		handle.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 160, pointerId: 1 }));
+		handle.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+		flushSync();
+		expect(t.grid.style.getPropertyValue('--cq-vt-cols')).toBe('60px 120px 100px 70px');
+		expect(localStorage.getItem('cq.v1.table.results.columns')).toBeNull();
 	});
 
 	it('drag-resizing a column commits once on release', () => {
