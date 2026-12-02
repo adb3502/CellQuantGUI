@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+from cellquant.ai.config import LIMITS
 from cellquant.ai.providers.base import Transcript
 from cellquant.api.schemas.ai import Proposal
 
@@ -30,10 +31,52 @@ class Conversation:
     busy: bool = False  # a turn is running
 
 
+class ConversationBusy(Exception):
+    """This conversation (``same=True``) or another of this login is answering."""
+
+    def __init__(self, same: bool):
+        super().__init__("busy")
+        self.same = same
+
+
 class ConversationStore:
     def __init__(self):
         self._items: dict[tuple[int, str], Conversation] = {}
         self._lock = threading.Lock()
+
+    def claim(self, user_id: int, conv_id: str | None) -> tuple[Conversation, bool] | None:
+        """Mark a conversation as answering, atomically: the existing one, or a
+        new one when ``conv_id`` is None. ``(conversation, created)``; None if
+        ``conv_id`` is unknown. Raises ``ConversationBusy`` when a turn of this
+        login is already running in this engine."""
+        with self._lock:
+            mine = [c for (uid, _), c in self._items.items() if uid == user_id]
+            running = [c for c in mine if c.busy]
+            if running:
+                raise ConversationBusy(same=conv_id is not None and running[0].id == conv_id)
+            created = conv_id is None
+            if created:
+                idle = sorted(mine, key=lambda c: c.last_used)
+                while len(idle) >= LIMITS.max_conversations_per_login:
+                    old = idle.pop(0)
+                    self._drop([(user_id, old.id)])
+                conv = Conversation(id=uuid.uuid4().hex, user_id=user_id)
+                self._items[(user_id, conv.id)] = conv
+            else:
+                conv = self._items.get((user_id, conv_id))
+                if conv is None:
+                    return None
+            conv.busy = True
+            conv.cancel = asyncio.Event()
+            conv.last_used = time.monotonic()
+            return conv, created
+
+    def release(self, conv: Conversation, forget: bool = False) -> None:
+        with self._lock:
+            conv.busy = False
+            conv.last_used = time.monotonic()
+            if forget:
+                self._items.pop((conv.user_id, conv.id), None)
 
     def get(self, user_id: int, conv_id: str) -> Conversation | None:
         with self._lock:

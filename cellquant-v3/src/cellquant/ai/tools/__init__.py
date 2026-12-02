@@ -47,6 +47,8 @@ class ToolContext:
     queue: object | None  # cellquant.tasks.queue.TaskQueue
     # Whether this login accepted a notice that mentioned image previews.
     previews_consented: bool = False
+    # Previews sent in this turn (a ToolContext lives for one turn).
+    previews_sent: int = 0
 
 
 @dataclass

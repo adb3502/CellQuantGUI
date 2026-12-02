@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from dataclasses import asdict
 from datetime import date
 
@@ -21,7 +20,7 @@ from pydantic import ValidationError
 
 from cellquant.ai import secrets
 from cellquant.ai.config import AiSettings
-from cellquant.ai.conversations import STORE, Conversation
+from cellquant.ai.conversations import STORE, Conversation, ConversationBusy
 from cellquant.ai.kb import KbValueError, load_kb, validate_value
 from cellquant.ai.loop import MAX_USER_TURNS, TurnContext, error_event, fmt_units, run_turn
 from cellquant.ai.messages import MESSAGES
@@ -33,8 +32,8 @@ from cellquant.ai.store import (
     load_settings,
     record_consent,
     save_settings,
+    spent_and_held,
     today,
-    units_today,
     usage_for_day,
 )
 from cellquant.ai.tools import ToolContext
@@ -213,7 +212,8 @@ async def _gates(user: CurrentUser, settings: AiSettings, conv: Conversation | N
     if not await has_consent(user.id, NOTICE_VERSION, needs_previews=settings.previews_enabled):
         notice = notice_text(settings.previews_enabled, provider.id)
         return error_event("consent_required", notice.body), None
-    used = await units_today(user.id)
+    spent, held = await spent_and_held(user.id)  # held: steps running now in any engine
+    used = spent + held
     if used >= settings.daily_budget:
         return error_event("budget", MESSAGES["budget"].format(
             used=fmt_units(used), budget=fmt_units(settings.daily_budget))), None
@@ -226,50 +226,59 @@ def _line(event: dict) -> str:
     return json.dumps(event, ensure_ascii=False) + "\n"
 
 
+_BUSY_SAME = "The assistant is still answering in this conversation."
+_BUSY_OTHER = ("The assistant is already answering one of your questions. Wait for it to finish, "
+               "or stop it, then ask again.")
+
+
 @router.post("/chat")
 async def chat(body: ChatRequest, request: Request, user: CurrentUser = Depends(get_current_user)):
-    # One person at a time per engine: someone else's conversations go.
-    STORE.drop_all_except(user.id)
-    STORE.prune_idle()
-    conv = None
-    if body.conversation_id is not None:
-        conv = STORE.get(user.id, body.conversation_id)
-        if conv is None:  # unknown, someone else's, or cleared by a restart
-            raise HTTPException(status_code=404, detail=MESSAGES["restarted"])
-        if conv.busy:
-            raise HTTPException(status_code=409, detail="The assistant is still answering in this conversation.")
     session = None
     if body.session_id is not None:
         session = get_session_manager().get_session(body.session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="That experiment is not open.")
+    # Claim the conversation before anything awaits: a second request for it
+    # (another window, a double click) cannot slip in between check and claim.
+    try:
+        claimed = STORE.claim(user.id, body.conversation_id)
+    except ConversationBusy as exc:
+        if exc.same:
+            raise HTTPException(status_code=409, detail=_BUSY_SAME) from None
+        raise HTTPException(status_code=429, detail=_BUSY_OTHER) from None
+    if claimed is None:  # unknown, someone else's, or cleared by a restart
+        raise HTTPException(status_code=404, detail=MESSAGES["restarted"])
+    conv, created = claimed
+    started = False
+    try:
+        settings = await load_settings()
+        refusal, provider = await _gates(user, settings, conv)
+        if refusal is not None:
+            return StreamingResponse(iter([_line(refusal)]), media_type="application/x-ndjson")
+        # One person at a time per engine: someone else's conversations go
+        # (only once this person's request has passed the gates).
+        STORE.drop_all_except(user.id)
+        STORE.prune_idle()
+        tool_ctx = ToolContext(
+            session=session, ui=body.ui, app_state=body.app_state, settings=settings, caps=provider.caps,
+            kb=load_kb(), queue=get_task_queue(),
+            previews_consented=await has_consent(user.id, NOTICE_VERSION, needs_previews=True),
+        )
+        turn = TurnContext(provider, settings, user, conv, tool_ctx, body.feature)
+        events: asyncio.Queue = asyncio.Queue()
 
-    settings = await load_settings()
-    refusal, provider = await _gates(user, settings, conv)
-    if refusal is not None:
-        return StreamingResponse(iter([_line(refusal)]), media_type="application/x-ndjson")
+        async def runner():
+            try:
+                await run_turn(turn, body.message, events.put)
+            finally:
+                STORE.release(conv)
+                await events.put(None)
 
-    conv = conv or STORE.create(user.id)
-    conv.cancel = asyncio.Event()
-    conv.busy = True
-    conv.last_used = time.monotonic()
-    tool_ctx = ToolContext(
-        session=session, ui=body.ui, app_state=body.app_state, settings=settings, caps=provider.caps,
-        kb=load_kb(), queue=get_task_queue(),
-        previews_consented=await has_consent(user.id, NOTICE_VERSION, needs_previews=True),
-    )
-    turn = TurnContext(provider, settings, user, conv, tool_ctx, body.feature)
-    events: asyncio.Queue = asyncio.Queue()
-
-    async def runner():
-        try:
-            await run_turn(turn, body.message, events.put)
-        finally:
-            conv.busy = False
-            conv.last_used = time.monotonic()
-            await events.put(None)
-
-    task = asyncio.create_task(runner())
+        task = asyncio.create_task(runner())
+        started = True
+    finally:
+        if not started:
+            STORE.release(conv, forget=created)  # refused or failed before the turn began
 
     async def stream():
         try:

@@ -31,6 +31,33 @@ class AiSettings:
     effort: str = "medium"
 
 
+@dataclass(frozen=True)
+class AiLimits:
+    """Fixed limits that keep parallel work, and so the budget overshoot, bounded.
+
+    * One running turn per login per engine (a second request gets 409 on the
+      same conversation, 429 otherwise).
+    * ``max_conversations_per_login``: older idle conversations are dropped.
+    * ``max_tool_calls_per_step``: further calls in one step get an error result.
+    * ``max_previews_per_turn``: further previews are refused as data.
+    * Every model step first reserves ``step_reservation_units`` in the shared
+      ledger, in one database transaction that also checks the budget, and
+      settles the real usage afterwards. A step starts only while
+      ``spent + reserved < budget``, so across every engine the overshoot is at
+      most the cost of the steps already running: one step per running turn.
+      A reservation an engine never settled (it crashed) stops counting after
+      ``reservation_ttl_s``.
+    """
+
+    max_conversations_per_login: int = 5
+    max_tool_calls_per_step: int = 8
+    max_previews_per_turn: int = 3
+    step_reservation_units: int = 20_000
+    reservation_ttl_s: int = 600
+
+
+LIMITS = AiLimits()
+
 _warned_values: set[str] = set()
 
 

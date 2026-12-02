@@ -34,7 +34,8 @@ from cellquant.ai.providers.base import (
     ToolResult,
     UserTurn,
 )
-from cellquant.ai.store import add_data_use, add_usage, units_today
+from cellquant.ai.config import LIMITS
+from cellquant.ai.store import add_data_use, reserve, settle, spent_and_held
 from cellquant.ai.tools import ToolContext, execute, tool_specs
 from cellquant.ai.tools.untrusted import wrap
 from cellquant.ai.types import DataCategory, Feature, Usage
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_STEPS = 8
 TURN_TIMEOUT_S = 240
+CANCEL_GRACE_S = 5.0  # after the deadline, how long a provider may take to stop and report usage
 STEP_TIMEOUT_S = 180.0
 MAX_USER_TURNS = 30
 MAX_MESSAGE_CHARS = 4000
@@ -107,14 +109,20 @@ class _Turn:
         self.ctx = ctx
         self.emit = emit
         self.out = TurnOutcome(outcome="error:internal")
+        self.timed_out = False  # the turn's own deadline passed: report a timeout, not a cancel
 
-    async def account(self, usage: Usage | None) -> None:
-        if usage is None or usage == Usage():
-            return
-        self.out.usage = self.out.usage + usage
+    async def settle(self, reservation: str | None, usage: Usage | None) -> None:
+        """Release the step's hold on the budget and record what it really used."""
         user = self.ctx.user
-        used = await add_usage(user.id, user.username, usage)
-        await self.emit({"type": "usage", "used_today": used, "daily_budget": self.ctx.settings.daily_budget})
+        used = await settle(reservation, user.id, user.username, usage)
+        if usage is not None and usage != Usage():
+            self.out.usage = self.out.usage + usage
+            await self.emit({"type": "usage", "used_today": used, "daily_budget": self.ctx.settings.daily_budget})
+
+    async def stopped(self) -> str:
+        if self.timed_out:
+            return "error:timeout"  # run_turn reports it
+        return await self.done("cancelled", "cancelled")
 
     async def on_event(self, event: ProviderEvent) -> None:
         if isinstance(event, TextDelta):
@@ -131,11 +139,16 @@ class _Turn:
         """Run every call in order; all results go back in one user turn. False if cancelled."""
         conv, results = self.ctx.conversation, []
         cancelled = False
-        for call in turn.tool_calls:
+        cap = LIMITS.max_tool_calls_per_step
+        for i, call in enumerate(turn.tool_calls):
             if conv.cancel.is_set():
                 cancelled = True
                 results.append(ToolResult(call.id, wrap("error", {"message": "stopped by the person"}),
                                           is_error=True))
+                continue
+            if i >= cap:
+                results.append(ToolResult(call.id, wrap("error", {
+                    "message": f"not run: at most {cap} tool calls per step"}), is_error=True))
                 continue
             await self.emit({"type": "status", "text": STATUS_TEXT.get(call.name, "Working…")})
             result, proposal, categories = await execute(self.ctx.tool_ctx, call)
@@ -154,24 +167,32 @@ class _Turn:
         system, tools = system_blocks(ctx.tool_ctx.kb), tool_specs()
         for _ in range(MAX_STEPS):
             if conv.cancel.is_set():
-                return await self.done("cancelled", "cancelled")
-            used = await units_today(ctx.user.id)
-            if used >= ctx.settings.daily_budget:
+                return await self.stopped()
+            # Hold budget for this step, checked against spent + steps running in any engine.
+            reservation = await reserve(ctx.user.id, ctx.settings.daily_budget)
+            if reservation is None:
+                spent, held = await spent_and_held(ctx.user.id)
                 await self.emit(error_event("budget", MESSAGES["budget"].format(
-                    used=fmt_units(used), budget=fmt_units(ctx.settings.daily_budget))))
+                    used=fmt_units(spent + held), budget=fmt_units(ctx.settings.daily_budget))))
                 return "error:budget"
             req = StepRequest(system=system, tools=tools, transcript=list(conv.transcript),
                               model=ctx.settings.model, effort=ctx.settings.effort, timeout_s=STEP_TIMEOUT_S)
+            usage: Usage | None = None
+            failure: ProviderError | None = None
             try:
                 result = await ctx.provider.step(req, self.on_event, conv.cancel)
+                usage = result.usage
             except ProviderError as exc:
-                await self.account(exc.usage)  # failed steps are billed too
-                if exc.code == "cancelled":
-                    return await self.done("cancelled", "cancelled")
-                logger.warning("AI provider error %s", exc.code)
-                await self.emit(error_event(exc.code, provider_error_message(exc)))
-                return f"error:{exc.code}"
-            await self.account(result.usage)
+                failure, usage = exc, exc.usage  # failed, cancelled and timed-out steps are billed too
+            finally:
+                # Also when the turn is cancelled outright: the hold is released.
+                await asyncio.shield(self.settle(reservation, usage))
+            if failure is not None:
+                if failure.code == "cancelled":
+                    return await self.stopped()
+                logger.warning("AI provider error %s", failure.code)
+                await self.emit(error_event(failure.code, provider_error_message(failure)))
+                return f"error:{failure.code}"
             if result.stop == "refusal":
                 await self.emit(error_event("refusal", MESSAGES["refusal"]))
                 return "refusal"
@@ -182,7 +203,7 @@ class _Turn:
             if result.stop == "end_turn" or not result.turn.tool_calls:
                 return await self.done("end_turn", "ok")
             if not await self.run_tools(result.turn):
-                return await self.done("cancelled", "cancelled")
+                return await self.stopped()
         await self.emit({"type": "text", "delta": MESSAGES["step_limit"]})
         return await self.done("step_limit", "step_limit")
 
@@ -214,16 +235,35 @@ def _close_dangling_calls(conv: Conversation) -> None:
             ToolResult(c.id, wrap("error", {"message": "stopped"}), is_error=True) for c in last.tool_calls]))
 
 
+async def _run_with_deadline(turn: _Turn) -> str:
+    """The turn's loop, ended at ``TURN_TIMEOUT_S``. At the deadline the
+    provider is asked to stop through the cancel event, like the Stop button,
+    and given ``CANCEL_GRACE_S`` to return (with the usage it knows); only then
+    is the loop cancelled outright."""
+    task = asyncio.ensure_future(turn.loop())
+    done, _ = await asyncio.wait({task}, timeout=TURN_TIMEOUT_S)
+    if task in done:
+        return task.result()
+    turn.timed_out = True
+    turn.ctx.conversation.cancel.set()
+    done, _ = await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
+    if task not in done:
+        task.cancel()
+        await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
+    elif not task.cancelled() and task.exception() is not None:
+        raise task.exception()
+    return "error:timeout"
+
+
 async def run_turn(ctx: TurnContext, message: str, emit: Emit) -> TurnOutcome:
     conv = ctx.conversation
     start, replaced = _start_user_turn(conv, user_turn_text(ctx.tool_ctx.app_state, ctx.feature, message))
     conv.user_turns += 1
     turn = _Turn(ctx, emit)
     try:
-        turn.out.outcome = await asyncio.wait_for(turn.loop(), TURN_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        turn.out.outcome = "error:timeout"
-        await emit(error_event("timeout", MESSAGES["timeout"]))
+        turn.out.outcome = await _run_with_deadline(turn)
+        if turn.out.outcome == "error:timeout":
+            await emit(error_event("timeout", MESSAGES["timeout"]))
     except Exception:
         logger.exception("AI turn failed")
         turn.out.outcome = "error:internal"

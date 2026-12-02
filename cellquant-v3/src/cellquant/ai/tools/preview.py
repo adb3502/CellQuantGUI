@@ -24,6 +24,7 @@ from typing import Optional
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from cellquant.ai.config import LIMITS
 from cellquant.ai.providers.base import ImagePart
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
 from cellquant.ai.tools.context import conditions_of
@@ -105,6 +106,9 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
         return _refused("Image previews are not available on this connection.")
     if not ctx.previews_consented:
         return _refused("This person has not agreed to image previews being sent.")
+    if ctx.previews_sent >= LIMITS.max_previews_per_turn:
+        return _refused(f"At most {LIMITS.max_previews_per_turn} image previews per question; "
+                        "work from the ones already shown.")
     s = ctx.session
     if s is None:
         raise ToolError("no experiment is open")
@@ -150,5 +154,6 @@ async def get_image_preview(ctx: ToolContext, args: PreviewInput) -> ToolOutput:
                "width": width, "height": height, "scale": round(scale, 4),
                "source_width": int(shape[1]), "source_height": int(shape[0]),
                "with_masks": n_cells is not None, "n_cells": n_cells, "bytes": len(png)}
+    ctx.previews_sent += 1
     return ToolOutput(payload, images=[ImagePart("image/png", base64.b64encode(png).decode("ascii"))],
                       categories={"image_previews", "names"})
