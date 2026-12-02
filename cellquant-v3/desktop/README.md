@@ -19,7 +19,7 @@ cd frontend; npm ci; cd ..\desktop
 npm install
 npm run tauri dev                                   # native window on the Vite dev server
 cd src-tauri; cargo test; cd ..                     # Rust tests
-npm run tauri build -- --debug --no-bundle          # src-tauri\target\debug\cellquant-desktop.exe
+npm run tauri build -- --debug --no-bundle          # src-tauri\target\debug\CellQuant.exe
 ```
 
 `beforeDevCommand` / `beforeBuildCommand` run the frontend's `npm run dev` / `npm run build`

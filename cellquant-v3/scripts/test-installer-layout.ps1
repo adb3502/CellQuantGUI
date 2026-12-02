@@ -24,7 +24,9 @@ try {
     # The hook must contain the command shapes tested below.
     $hookText = Get-Content -Raw $Hooks
     Assert ($hookText.Contains('-xf "$EXEDIR\${CQ_ZIP}" -C "$INSTDIR"')) "hooks.nsh uses: tar -xf <zip> -C <instdir>"
-    Assert ($hookText.Contains('/grant "*S-1-5-32-545:(OI)(CI)M"')) "hooks.nsh grants *S-1-5-32-545:(OI)(CI)M"
+    Assert ($hookText.Contains('/grant "*S-1-5-32-545:(OI)(CI)M" /C /Q')) "hooks.nsh grants *S-1-5-32-545:(OI)(CI)M /C /Q"
+    Assert (-not ($hookText -match "icacls[^\r\n]*\s/T\b")) "hooks.nsh icacls grant has no /T"
+    Assert ($hookText.Contains('0x400')) "hooks.nsh refuses a reparse-point data folder"
     Assert (-not ($hookText -match 'CellQuant\\(models|logs)')) "hooks.nsh creates no ProgramData models/logs"
 
     # Fake engine zip, built the same way as build-engine.ps1.
@@ -50,8 +52,13 @@ try {
     New-Item -ItemType Directory -Force -Path $Data | Out-Null
     & $Icacls $Data /grant "*S-1-5-32-545:(OI)(CI)M" | Out-Null
     Assert ($LASTEXITCODE -eq 0) "icacls inheritable grant exits 0"
-    & $Icacls $Data /grant "*S-1-5-32-545:(OI)(CI)M" /T /C /Q | Out-Null
-    Assert ($LASTEXITCODE -eq 0) "icacls best-effort /T pass exits 0"
+    $Data2 = Join-Path $Root "Program Data 2\CellQuant"
+    New-Item -ItemType Directory -Force -Path $Data2 | Out-Null
+    & $Icacls $Data2 /grant "*S-1-5-32-545:(OI)(CI)M" /C /Q | Out-Null
+    Assert ($LASTEXITCODE -eq 0) "icacls /C /Q grant (as in hooks.nsh) exits 0"
+    Set-Content (Join-Path $Data2 "later.db") "x"
+    $fileAcl = (& $Icacls (Join-Path $Data2 "later.db")) -join "`n"
+    Assert ($fileAcl.Contains('BUILTIN\Users:(I)(M)')) "file created afterwards inherits Modify for Users"
     $acl = (& $Icacls $Data) -join "`n"
     Assert ($acl.Contains('BUILTIN\Users:(OI)(CI)(M)')) "ACL shows BUILTIN\Users:(OI)(CI)(M)"
 
