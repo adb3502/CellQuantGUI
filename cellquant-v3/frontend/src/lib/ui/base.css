@@ -1,0 +1,64 @@
+/* Studio Panels base layer (replaces the Tailwind reset once Task 29 removes it). */
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body,
+h1, h2, h3, h4, h5, h6,
+p, ul, ol, dl, dd, figure, blockquote, pre {
+	margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+/* Scrollbars: 8 px, --cq-p3 thumb over --cq-p0. */
+::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+::-webkit-scrollbar-track {
+	background: var(--cq-p0);
+}
+::-webkit-scrollbar-thumb {
+	background: var(--cq-p3);
+	border-radius: 4px;
+}
+::-webkit-scrollbar-corner {
+	background: var(--cq-p0);
+}
+* {
+	scrollbar-width: thin;
+	scrollbar-color: var(--cq-p3) var(--cq-p0);
+}
+
+:focus-visible {
+	outline: 2px solid var(--cq-sel);
+	outline-offset: 1px;
+}
+
+/* Chrome: no stray text selection, the default arrow everywhere. */
+.cq-chrome {
+	user-select: none;
+	cursor: default;
+}
+
+img,
+a {
+	-webkit-user-drag: none;
+}
+
+.cq-app {
+	font: var(--cq-fs-base)/1.35 var(--cq-font-ui);
+	font-variant-numeric: tabular-nums;
+	color: var(--cq-ink);
+	background: var(--cq-bg);
+}

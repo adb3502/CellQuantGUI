@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import '../app.css';
+	import '$lib/ui/fonts';
 	import Sidebar from '$components/layout/Sidebar.svelte';
 	import Header from '$components/layout/Header.svelte';
 	import { sidebarCollapsed } from '$stores/ui';

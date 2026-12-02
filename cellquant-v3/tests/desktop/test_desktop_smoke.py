@@ -319,6 +319,13 @@ def test_first_run_offers_admin_setup(app):
         assert app.page.eval(f"!!document.querySelector('input#{field}')"), field
 
 
+def test_no_external_requests(app):
+    # After the login page has loaded: fonts, styles and scripts all come from the app itself (spec §4).
+    app.page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
+    app.page.pump(1.0)
+    assert app.page.responses(r"^https?://(?!tauri\.localhost|127\.0\.0\.1)") == []
+
+
 def _create_admin(page):
     """Fill in and submit the first-run administrator form."""
     page.fill("input#username", ADMIN["username"])
