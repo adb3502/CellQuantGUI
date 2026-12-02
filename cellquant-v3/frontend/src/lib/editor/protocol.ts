@@ -185,3 +185,96 @@ export function decodeTiles(buf: ArrayBuffer): TileBatch {
 	}
 	return { tiles, newIndices };
 }
+
+/** An edit the Rust core applies (`editor_edit`): `ops.rs` `EditOp`. */
+export type EditOp =
+	/** Set every pixel of these cells to 0. */
+	| { op: 'delete'; ids: number[] }
+	/** Relabel these cells to the smallest of the ids; fewer than 2 ids is a no-op. */
+	| { op: 'merge'; ids: number[] };
+
+/** The JSON part of an edit result (`ops.rs` `EditMeta`). */
+export interface EditMeta {
+	/** 0 when nothing changed (an empty undo or redo, a no-op edit). */
+	edit_id: number;
+	/** What was done or undone ("Delete cell 12"); empty when nothing changed. */
+	label: string;
+	/** Cells whose area or bbox changed, with their display index. */
+	changed: CellStat[];
+	/** Ids no longer in the mask. */
+	removed: number[];
+	/** `(dense index, id)` pairs first assigned by this result. */
+	new_indices: [number, number][];
+	max_id: number;
+	/** The store holds edits the mask file does not. */
+	dirty: boolean;
+	/** Coarser label tiles `[level, tx, ty]` whose samples changed: drop and refetch them. */
+	coarse_invalid: [number, number, number][];
+	/** Why nothing changed, for the person; null when something did. */
+	message: string | null;
+}
+
+/**
+ * A changed rectangle of a level-0 label tile: `[x, x + w) × [y, y + h)` in
+ * the tile's apron coordinates ((0, 0) is the apron corner, (1, 1) the
+ * tile's first own pixel), and the dense indices now there, row-major.
+ */
+export interface LabelPatch {
+	tx: number;
+	ty: number;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	data: Uint32Array;
+}
+
+export interface EditResult {
+	meta: EditMeta;
+	patches: LabelPatch[];
+}
+
+/**
+ * Decode an edit result (`protocol.rs` `encode_edit_result`):
+ * `[json_len u32][json]`, then patches to the end, each
+ * `[tx u32][ty u32][x u16][y u16][w u16][h u16][w·h × u32]`, little-endian.
+ */
+export function decodeEditResult(buf: ArrayBuffer): EditResult {
+	const view = new DataView(buf);
+	let off = 0;
+	const bad = (why: string) => new EditorError('Invalid', `bad edit result at byte ${off}: ${why}`);
+	if (buf.byteLength < 4) throw bad('truncated header');
+	const len = view.getUint32(0, true);
+	if (4 + len > buf.byteLength) throw bad('truncated JSON');
+	const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))) as EditMeta;
+	off = 4 + len;
+	const patches: LabelPatch[] = [];
+	while (off < buf.byteLength) {
+		if (off + 16 > buf.byteLength) throw bad('truncated patch header');
+		const w = view.getUint16(off + 12, true);
+		const h = view.getUint16(off + 14, true);
+		const start = off + 16;
+		const bytes = w * h * 4;
+		if (start + bytes > buf.byteLength) throw bad('truncated patch');
+		patches.push({
+			tx: view.getUint32(off, true),
+			ty: view.getUint32(off + 4, true),
+			x: view.getUint16(off + 8, true),
+			y: view.getUint16(off + 10, true),
+			w,
+			h,
+			// Copied, so the patch needs no alignment.
+			data: new Uint32Array(buf.slice(start, start + bytes))
+		});
+		off = start + bytes;
+	}
+	return { meta, patches };
+}
+
+/** Write a patch into a cached level-0 label tile (which has a 1-pixel apron). */
+export function patchTile(t: Tile, p: LabelPatch): void {
+	const stride = t.w + 2;
+	for (let j = 0; j < p.h; j++) {
+		t.data.set(p.data.subarray(j * p.w, (j + 1) * p.w), (p.y + j) * stride + p.x);
+	}
+}

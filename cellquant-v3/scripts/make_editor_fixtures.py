@@ -3,14 +3,21 @@
     python scripts/make_editor_fixtures.py          # write them
     python scripts/make_editor_fixtures.py --check  # exit 1 if any file differs
 
-Writes ``desktop/src-tauri/tests/fixtures/editor/pyramid_small/``: the pyramid
-(format v1) of a 1300x700 u16 ramp ``v = (x + 3*y) % 65536``, plus a README
-giving three known pixel values.
+Writes, under ``desktop/src-tauri/tests/fixtures/editor/``:
+
+* ``pyramid_small/``: the pyramid (format v1) of a 1300x700 u16 ramp
+  ``v = (x + 3*y) % 65536``, plus a README giving three known pixel values.
+* ``vectors/{delete,merge}/cases.json``: a label mask and the results of
+  ``mask_utils.remove_cell`` (for each id in turn) and ``mask_utils.merge_cells``
+  on it, which the Rust edit core must reproduce exactly. Arrays are stored
+  row-major ((row, col) order, row 0 first) as run-length pairs
+  ``[value, count]``; Rust's ``(x, y)`` is ``(col, row)``.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -20,6 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from cellquant.core.segmentation import mask_utils  # noqa: E402
 from cellquant.editor.pyramid import write_pyramid  # noqa: E402
 
 FIXTURES = ROOT / "desktop" / "src-tauri" / "tests" / "fixtures" / "editor"
@@ -50,8 +58,84 @@ def build_pyramid_small(dest: Path) -> None:
     (dest / "README.txt").write_text(readme(), encoding="utf-8", newline="\n")
 
 
+# The label mask of the delete / merge vectors: 600 x 560 (cols x rows), so
+# tile seams at x = 512 and y = 512 cross it, ids up to 70 000 (an <i4 mask).
+VEC_W, VEC_H = 600, 560
+CORNER = 70_000  # a cell over the (512, 512) corner: in four tiles
+EDGE = 41  # a cell whose right edge is the column x = 511
+TOUCHING = 42  # touches CORNER (merge partner)
+
+
+def vector_mask() -> np.ndarray:
+    rng = np.random.default_rng(20261202)
+    m = np.zeros((VEC_H, VEC_W), dtype=np.int32)
+    rows, cols = np.mgrid[0:VEC_H, 0:VEC_W]
+    for cell_id in range(1, 31):
+        cy, cx = rng.integers(20, VEC_H - 20), rng.integers(20, VEC_W - 20)
+        ry, rx = rng.integers(6, 20), rng.integers(6, 20)
+        m[((rows - cy) / ry) ** 2 + ((cols - cx) / rx) ** 2 <= 1] = cell_id
+    m[490:535, 495:530] = CORNER
+    m[100:140, 480:512] = EDGE
+    m[535:550, 495:530] = TOUCHING
+    return m
+
+
+def rle(a: np.ndarray) -> list[list[int]]:
+    flat = a.ravel(order="C")
+    if flat.size == 0:
+        return []
+    edges = np.flatnonzero(flat[1:] != flat[:-1]) + 1
+    starts = np.concatenate(([0], edges))
+    counts = np.diff(np.concatenate((starts, [flat.size])))
+    return [[int(flat[s]), int(n)] for s, n in zip(starts, counts)]
+
+
+NOTE = (
+    "Arrays are row-major ((row, col), row 0 first) run-length pairs [value, count]. "
+    "Rust (x, y) = (col, row). Delete applies mask_utils.remove_cell for each id in turn; "
+    "merge applies mask_utils.merge_cells(mask, ids)."
+)
+
+
+def build_vectors(root: Path) -> None:
+    m = vector_mask()
+    ids = sorted(int(v) for v in np.unique(m) if v)
+    delete_cases = [[CORNER], [EDGE], [ids[0], ids[5], TOUCHING], [999], [0, 3]]
+    merge_cases = [
+        [CORNER, TOUCHING],
+        [EDGE, ids[2], ids[7]],
+        [ids[4]],
+        [ids[3], 999],
+        [ids[6], ids[6]],
+        [0, ids[8]],
+    ]
+    ops = {
+        "delete": (delete_cases, lambda a, c: _remove_each(a, c)),
+        "merge": (merge_cases, lambda a, c: mask_utils.merge_cells(a, list(c))),
+    }
+    for name, (cases, run) in ops.items():
+        out = {
+            "note": NOTE,
+            "width": VEC_W,
+            "height": VEC_H,
+            "dtype": "<i4",
+            "input": rle(m),
+            "cases": [{"ids": c, "output": rle(run(m, c))} for c in cases],
+        }
+        dest = root / "vectors" / name
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "cases.json").write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+
+
+def _remove_each(a: np.ndarray, ids: list[int]) -> np.ndarray:
+    for cell_id in ids:
+        a = mask_utils.remove_cell(a, cell_id)
+    return a
+
+
 def build_all(root: Path) -> None:
     build_pyramid_small(root / "pyramid_small")
+    build_vectors(root)
 
 
 def differences(committed: Path, fresh: Path) -> list[str]:

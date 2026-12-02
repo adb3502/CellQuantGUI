@@ -66,3 +66,43 @@ pub fn push_index_pairs(out: &mut Vec<u8>, pairs: &[(u32, u32)]) {
         out.extend(id.to_le_bytes());
     }
 }
+
+/// One changed rectangle of a level-0 label tile, as an edit returns it:
+/// `[x, x + w) × [y, y + h)` in the tile's apron coordinates ((0, 0) is the
+/// apron's corner, (1, 1) the tile's first own pixel), and the dense indices
+/// now there, row-major.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelPatch {
+    pub tx: u32,
+    pub ty: u32,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub data: Vec<u32>,
+}
+
+/// An edit result (`editor_edit`, `editor_undo`, `editor_redo`):
+///
+/// ```text
+/// [json_len u32][json: json_len bytes, UTF-8]
+/// then per patch: [tx u32][ty u32][x u16][y u16][w u16][h u16][w·h × u32]
+/// ```
+///
+/// little-endian; the patches run to the end of the message.
+pub fn encode_edit_result(json: &[u8], patches: &[LabelPatch]) -> Vec<u8> {
+    let bytes: usize = patches.iter().map(|p| 16 + p.data.len() * 4).sum();
+    let mut out = Vec::with_capacity(4 + json.len() + bytes);
+    out.extend(u32::try_from(json.len()).expect("edit result JSON fits in u32").to_le_bytes());
+    out.extend(json);
+    for p in patches {
+        assert_eq!(p.data.len(), p.w as usize * p.h as usize);
+        out.extend(p.tx.to_le_bytes());
+        out.extend(p.ty.to_le_bytes());
+        for v in [p.x, p.y, p.w, p.h] {
+            out.extend(v.to_le_bytes());
+        }
+        p.data.iter().for_each(|v| out.extend(v.to_le_bytes()));
+    }
+    out
+}

@@ -205,7 +205,10 @@ pub fn run() {
             editor::editor_pick,
             editor::editor_ids_in_rect,
             editor::editor_close,
-            editor::editor_mem_stats
+            editor::editor_mem_stats,
+            editor::editor_edit,
+            editor::editor_undo,
+            editor::editor_redo
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.

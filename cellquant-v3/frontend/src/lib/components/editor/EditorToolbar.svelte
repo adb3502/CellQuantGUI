@@ -1,6 +1,6 @@
 <script lang="ts">
-	/** View controls, the cell-index status and the view-only badge above the canvas. */
-	import { Eye, EyeOff, Maximize, MousePointer2, Layers } from 'lucide-svelte';
+	/** View and edit controls, the cell-index status and the view-only badge above the canvas. */
+	import { Eye, EyeOff, Maximize, Merge, MousePointer2, Layers, Redo2, Trash2, Undo2 } from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
 	import { editBlockedReason, editor } from '$lib/editor/state';
 	import ViewOnlyBadge from './ViewOnlyBadge.svelte';
@@ -12,6 +12,9 @@
 	let display = $derived($editor.display);
 	let open = $derived($editor.info !== null);
 	let blocked = $derived(editBlockedReason($editor));
+	/** Why edit buttons are off: no image, a view-only mask, or the cell index not ready. */
+	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null);
+	let selected = $derived($editor.selection.size);
 </script>
 
 <div class="editor-toolbar">
@@ -54,6 +57,31 @@
 		title="Fill, outline or both (O)"
 	>
 		<Layers size={16} /> <span class="tool-label">{display ? MODE_LABEL[display.maskMode] : 'Outline'}</span>
+	</button>
+
+	<div class="tool-separator"></div>
+
+	<button
+		class="tool-btn font-ui"
+		disabled={editOff || selected === 0}
+		onclick={() => onAction('delete')}
+		title="Delete the selected cells (Del)"
+	>
+		<Trash2 size={16} /> <span class="tool-label">Delete</span>
+	</button>
+	<button
+		class="tool-btn font-ui"
+		disabled={editOff || selected < 2}
+		onclick={() => onAction('merge')}
+		title="Merge the selected cells (M)"
+	>
+		<Merge size={16} /> <span class="tool-label">Merge</span>
+	</button>
+	<button class="tool-btn font-ui" disabled={editOff} onclick={() => onAction('undo')} title="Undo (Ctrl+Z)">
+		<Undo2 size={16} /> <span class="tool-label">Undo</span>
+	</button>
+	<button class="tool-btn font-ui" disabled={editOff} onclick={() => onAction('redo')} title="Redo (Ctrl+Y)">
+		<Redo2 size={16} /> <span class="tool-label">Redo</span>
 	</button>
 
 	<div class="status font-ui">

@@ -160,6 +160,28 @@ impl CellStats {
         }
     }
 
+    /// Record an edit: each of `set` replaces (or adds) its cell, and each id
+    /// in `removed` is dropped. `max_id` stays the largest id present. Only a
+    /// ready index is updated (edits wait for the scan).
+    pub(crate) fn update(&self, set: &[CellStat], removed: &[u32]) {
+        let mut phase = self.lock();
+        let Phase::Ready { cells, max_id } = &mut *phase else { return };
+        let mut lost_max = false;
+        for id in removed {
+            if cells.remove(id).is_some() && *id == *max_id {
+                lost_max = true;
+            }
+        }
+        for c in set {
+            cells.insert(c.id, *c);
+        }
+        *max_id = if lost_max {
+            cells.keys().copied().max().unwrap_or(0)
+        } else {
+            set.iter().map(|c| c.id).fold(*max_id, u32::max)
+        };
+    }
+
     /// Every cell, by id; empty when the index is not ready.
     pub fn cells(&self) -> Vec<CellStat> {
         let mut cells: Vec<CellStat> = match &*self.lock() {

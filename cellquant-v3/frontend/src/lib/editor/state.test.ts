@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { pickExactMock } = vi.hoisted(() => ({ pickExactMock: vi.fn() }));
 vi.mock('./core', () => ({ pickExact: pickExactMock }));
 
-import type { OpenInfo, Tile } from './protocol';
+import type { EditResult, LabelPatch, OpenInfo, Tile } from './protocol';
 import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
 import { hashColor } from './display';
 import {
 	addIndexPairs,
+	applyEditResult,
 	clearSelection,
 	editBlockedReason,
 	editor,
@@ -194,6 +195,103 @@ describe('editor state', () => {
 			expect([...dimmed.rgba.subarray(k * 4, k * 4 + 3)]).toEqual(hashColor(id));
 			expect([...plain.rgba.subarray(k * 4, k * 4 + 3)]).toEqual(hashColor(id));
 		}
+	});
+});
+
+describe('applyEditResult', () => {
+	beforeEach(() => {
+		setIndexSink(null);
+		setOpened(info());
+		setCells({
+			ready: true,
+			max_id: 9,
+			cells: [
+				{ id: 2, index: 1, area: 4, bbox: [0, 0, 2, 2] },
+				{ id: 3, index: 2, area: 6, bbox: [2, 0, 5, 2] },
+				{ id: 9, index: 3, area: 1, bbox: [600, 0, 601, 1] }
+			],
+			error: null
+		});
+	});
+
+	/** Merging 3 and 9 into 2, and a new id 70 000 announced by the result. */
+	function mergeResult(): EditResult {
+		return {
+			meta: {
+				edit_id: 4,
+				label: 'Merge 3 cells into cell 2',
+				changed: [{ id: 2, index: 1, area: 11, bbox: [0, 0, 601, 2] }],
+				removed: [3, 9],
+				new_indices: [[4, 70_000]],
+				max_id: 70_000,
+				dirty: true,
+				coarse_invalid: [[1, 0, 0]],
+				message: null
+			},
+			patches: [
+				// Tile (0, 0): own pixels (2..5, 0..2) are apron (3..6, 1..3).
+				{ tx: 0, ty: 0, x: 3, y: 1, w: 3, h: 2, data: Uint32Array.from([1, 1, 1, 1, 1, 4]) },
+				{ tx: 1, ty: 0, x: 0, y: 1, w: 1, h: 1, data: Uint32Array.from([1]) }
+			]
+		};
+	}
+
+	it('applying an edit result registers new indices, updates cells and selection', () => {
+		const sink = { setIndexState: vi.fn() };
+		setIndexSink(sink);
+		select(3, false);
+		select(9, true);
+		tileCache.put(tileKey(0, 1, 0, 0), labelTile(1, 0, 0, 300, 175, 2));
+		tileCache.put(tileKey(0, 0, 0, 0), labelTile(0, 0, 0, 512, 512, 2));
+		const patched: LabelPatch[] = [];
+
+		applyEditResult(mergeResult(), { patch: (p) => patched.push(p) }, [2]);
+
+		expect(indexToId[4]).toBe(70_000);
+		expect(idToIndex.get(70_000)).toBe(4);
+		expect(patched.map((p) => [p.tx, p.ty])).toEqual([
+			[0, 0],
+			[1, 0]
+		]);
+		expect(tileCache.has(tileKey(0, 1, 0, 0))).toBe(false); // the coarse tile is dropped, to be refetched
+		expect(tileCache.has(tileKey(0, 0, 0, 0))).toBe(true);
+		const s = get(editor);
+		expect(s.cells?.max_id).toBe(70_000);
+		expect(s.cells?.cells).toEqual([{ id: 2, index: 1, area: 11, bbox: [0, 0, 601, 2] }]);
+		expect(s.cells?.ready).toBe(true);
+		expect([...s.selection]).toEqual([2]); // after a merge: the merged cell
+		// The renderer heard of the new index and of each selection change.
+		const told = new Set(sink.setIndexState.mock.calls.flatMap(([indices]) => [...(indices as Uint32Array)]));
+		expect([...told].sort()).toEqual([1, 2, 3, 4]);
+	});
+
+	it('without a renderer the CPU tile is patched; removed cells leave the selection', async () => {
+		const tile = labelTile(0, 0, 0, 512, 512, 2);
+		tileCache.put(tileKey(0, 0, 0, 0), tile);
+		select(3, false);
+		select(2, true);
+		applyEditResult(mergeResult(), null);
+		// Own pixel (4, 1) is apron (5, 2): the new index 4, id 70 000, picked with no IPC.
+		expect(tile.data[2 * 514 + 5]).toBe(4);
+		expect(await pickAt(4, 1)).toBe(70_000);
+		expect(tile.data[1 * 514 + 3]).toBe(1);
+		expect(tile.data[1 * 514 + 2]).toBe(2); // outside the patch: untouched
+		expect([...get(editor).selection]).toEqual([2]); // 3 was removed
+		expect(pickExactMock).not.toHaveBeenCalled();
+	});
+
+	it('a result that changed nothing changes nothing', () => {
+		select(3, false);
+		const before = get(editor).cells;
+		applyEditResult(
+			{
+				meta: { ...mergeResult().meta, edit_id: 0, label: '', changed: [], removed: [], new_indices: [], max_id: 9, coarse_invalid: [], message: 'Nothing to undo' },
+				patches: []
+			},
+			null
+		);
+		expect(get(editor).cells).toBe(before);
+		expect([...get(editor).selection]).toEqual([3]);
 	});
 });
 

@@ -23,6 +23,9 @@
     "allow-editor-ids-in-rect",
     "allow-editor-close",
     "allow-editor-mem-stats",
+    "allow-editor-edit",
+    "allow-editor-undo",
+    "allow-editor-redo",
     "core:window:allow-destroy"
   ]
 }

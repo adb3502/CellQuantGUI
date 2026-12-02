@@ -10,7 +10,10 @@ const core = vi.hoisted(() => ({
 	idsInRect: vi.fn(),
 	closeImage: vi.fn(),
 	memStats: vi.fn(),
-	onCellsReady: vi.fn()
+	onCellsReady: vi.fn(),
+	edit: vi.fn(),
+	undo: vi.fn(),
+	redo: vi.fn()
 }));
 vi.mock('$lib/editor/core', () => core);
 
@@ -28,6 +31,7 @@ vi.mock('$lib/editor/renderer', async (original) => {
 		setHover() {}
 		setIndexState() {}
 		upload() {}
+		patch() {}
 		draw() {}
 		capture() {
 			return { width: 0, height: 0, rgba: new Uint8Array(0) };
@@ -41,8 +45,11 @@ vi.mock('$lib/editor/renderer', async (original) => {
 });
 
 import EditorCanvas from './EditorCanvas.svelte';
-import { editor } from '$lib/editor/state';
+import { editor, select, tileCache } from '$lib/editor/state';
+import { tileKey } from '$lib/editor/tilecache';
+import { toasts } from '$stores/toast';
 import { get } from 'svelte/store';
+import type { EditResult, Tile, TileBatch } from '$lib/editor/protocol';
 
 const info = (handle: number): OpenInfo => ({
 	handle,
@@ -142,5 +149,70 @@ describe('EditorCanvas', () => {
 		expect(get(editor).selection.size).toBe(0);
 		unmount(app);
 		expect(core.closeImage).toHaveBeenCalledWith(3);
+	});
+
+	const press = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+
+	it('a view-only mask refuses edit shortcuts with one toast and no IPC', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue({ ...info(4), editable: false, view_only_reason: 'the output folder cannot be written' });
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		select(0, false);
+		press({ key: 'Delete', code: 'Delete' });
+		press({ key: 'z', code: 'KeyZ', ctrlKey: true });
+		await settle();
+		expect(get(toasts).map((t) => t.message)).toEqual(['This mask is view-only — the output folder cannot be written']);
+		expect(core.edit).not.toHaveBeenCalled();
+		expect(core.undo).not.toHaveBeenCalled();
+		unmount(app);
+	});
+
+	it('Del deletes the selection in Rust; a label tile read before the edit is dropped and fetched again', async () => {
+		core.openImage.mockResolvedValue(info(5));
+		core.getCells.mockResolvedValue({
+			ready: true,
+			max_id: 8,
+			cells: [{ id: 8, index: 1, area: 4, bbox: [0, 0, 2, 2] }],
+			error: null
+		});
+		const first = deferred<TileBatch>();
+		core.fetchTiles.mockReturnValueOnce(first.promise);
+		const result: EditResult = {
+			meta: {
+				edit_id: 1,
+				label: 'Delete cell 8',
+				changed: [],
+				removed: [8],
+				new_indices: [],
+				max_id: 0,
+				dirty: true,
+				coarse_invalid: [],
+				message: null
+			},
+			patches: [{ tx: 0, ty: 0, x: 1, y: 1, w: 2, h: 2, data: new Uint32Array(4) }]
+		};
+		core.edit.mockResolvedValue(result);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		expect(core.fetchTiles).toHaveBeenCalled();
+		select(8, false);
+		press({ key: 'Delete', code: 'Delete' });
+		await settle();
+		expect(core.edit).toHaveBeenCalledWith(5, { op: 'delete', ids: [8] });
+		expect(get(editor).selection.size).toBe(0);
+		expect(get(editor).cells?.cells).toEqual([]);
+
+		// The batch asked for before the edit lands now, with the old labels.
+		const stale: Tile = { layer: 0, level: 0, tx: 0, ty: 0, w: 400, h: 300, apron: 1, data: new Uint32Array(402 * 302).fill(1) };
+		const channel: Tile = { layer: 1, level: 0, tx: 0, ty: 0, w: 400, h: 300, apron: 0, data: new Uint16Array(400 * 300) };
+		const calls = core.fetchTiles.mock.calls.length;
+		first.resolve({ tiles: [stale, channel], newIndices: [] });
+		await settle();
+		expect(tileCache.has(tileKey(0, 0, 0, 0))).toBe(false);
+		expect(tileCache.has(tileKey(1, 0, 0, 0))).toBe(true);
+		const again = core.fetchTiles.mock.calls.slice(calls).flatMap(([, reqs]) => reqs as { layer: number }[]);
+		expect(again.some((r) => r.layer === 0)).toBe(true);
+		unmount(app);
 	});
 });

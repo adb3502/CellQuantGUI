@@ -16,6 +16,9 @@ fn main() {
         "editor_ids_in_rect",
         "editor_close",
         "editor_mem_stats",
+        "editor_edit",
+        "editor_undo",
+        "editor_redo",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

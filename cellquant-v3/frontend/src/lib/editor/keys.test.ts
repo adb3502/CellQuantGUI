@@ -40,6 +40,36 @@ describe('keys', () => {
 		editable.remove();
 	});
 
+	it('Del deletes, M merges, Ctrl+Z undoes, Ctrl+Y redoes', () => {
+		const cases: [KeyboardEventInit, string | null][] = [
+			[{ key: 'Delete', code: 'Delete' }, 'delete'],
+			[{ key: 'Backspace', code: 'Backspace' }, 'delete'],
+			[{ key: 'm', code: 'KeyM' }, 'merge'],
+			[{ key: 'M', code: 'KeyM' }, 'merge'], // caps lock
+			[{ key: 'z', code: 'KeyZ', ctrlKey: true }, 'undo'],
+			[{ key: 'y', code: 'KeyY', ctrlKey: true }, 'redo'],
+			[{ key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true }, 'redo'],
+			[{ key: 'z', code: 'KeyZ' }, null],
+			[{ key: 'm', code: 'KeyM', ctrlKey: true }, null],
+			[{ key: 'Delete', code: 'Delete', shiftKey: true }, null]
+		];
+		for (const [init, action] of cases) expect(actionFor(key(init), ctx), JSON.stringify(init)).toBe(action);
+	});
+
+	it('no action while typing in an input', () => {
+		const input = document.createElement('input');
+		for (const init of [
+			{ key: 'Delete', code: 'Delete' },
+			{ key: 'Backspace', code: 'Backspace' },
+			{ key: 'm', code: 'KeyM' },
+			{ key: 'z', code: 'KeyZ', ctrlKey: true },
+			{ key: 'y', code: 'KeyY', ctrlKey: true }
+		]) {
+			expect(actionFor(key(init, input), ctx), JSON.stringify(init)).toBeNull();
+			expect(actionFor(key(init), { ...ctx, typing: true }), JSON.stringify(init)).toBeNull();
+		}
+	});
+
 	it('modifiers that are not bound do not match', () => {
 		expect(actionFor(key({ key: 'f', code: 'KeyF', ctrlKey: true }), ctx)).toBeNull();
 		expect(actionFor(key({ key: '1', code: 'Digit1', altKey: true }), ctx)).toBe('toggle-channel-1');

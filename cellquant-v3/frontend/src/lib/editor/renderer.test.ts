@@ -10,6 +10,8 @@ import { tileKey } from './tilecache';
  */
 function fakeGl() {
 	const calls: string[] = [];
+	/** Each call with its arguments. */
+	const log: [string, unknown[]][] = [];
 	const fns = new Map<string, (...a: unknown[]) => unknown>();
 	const gl = new Proxy({} as Record<string, unknown>, {
 		get(_, prop) {
@@ -18,15 +20,16 @@ function fakeGl() {
 			if (prop === 'getExtension') return () => null;
 			if (prop === 'getUniformLocation') return () => ({});
 			if (!fns.has(prop)) {
-				fns.set(prop, (..._args: unknown[]) => {
+				fns.set(prop, (...args: unknown[]) => {
 					calls.push(prop);
+					log.push([prop, args]);
 					return prop.startsWith('create') ? { kind: prop } : true;
 				});
 			}
 			return fns.get(prop);
 		}
 	});
-	return { gl, calls };
+	return { gl, calls, log };
 }
 
 function canvasWith(gl: unknown): HTMLCanvasElement {
@@ -93,6 +96,41 @@ describe('EditorRenderer context loss', () => {
 		expect(calls).toContain('createProgram'); // programs rebuilt
 		expect(calls).toContain('drawArrays');
 		expect(r.lastDrawComplete).toBe(false); // no labels tile in this test
+	});
+
+	it('patch writes the CPU tile and the uploaded texture, and a restore draws the edited tile', () => {
+		const { gl, calls, log } = fakeGl();
+		const canvas = canvasWith(gl);
+		const r = new EditorRenderer(canvas);
+		const labels: Tile = { layer: 0, level: 0, tx: 0, ty: 0, w: 100, h: 100, apron: 1, data: new Uint32Array(102 * 102).fill(1) };
+		const source = new Map([[tileKey(0, 0, 0, 0), labels]]);
+		r.setTileSource((k) => source.get(k));
+		r.setImage(info);
+		r.setDisplay(defaultDisplay(info));
+		r.upload(labels);
+		log.length = 0;
+
+		// Own pixels (0, 0) and (1, 0) are apron (1, 1) and (2, 1).
+		r.patch({ tx: 0, ty: 0, x: 1, y: 1, w: 2, h: 1, data: Uint32Array.from([0, 3]) });
+		expect([labels.data[103], labels.data[104], labels.data[105]]).toEqual([0, 3, 1]);
+		const sub = log.find(([name]) => name === 'texSubImage2D');
+		expect(sub?.[1].slice(2, 6)).toEqual([1, 1, 2, 1]);
+		expect(Array.from(sub?.[1][8] as Uint32Array)).toEqual([0, 3]);
+
+		// A tile that is in neither place is fetched later with the edit in it.
+		r.patch({ tx: 1, ty: 0, x: 0, y: 1, w: 1, h: 1, data: Uint32Array.from([0]) });
+
+		// While the context is lost only the CPU copy changes; the restore redraws from it.
+		canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+		calls.length = 0;
+		r.patch({ tx: 0, ty: 0, x: 1, y: 2, w: 1, h: 1, data: Uint32Array.from([5]) });
+		expect(labels.data[102 * 2 + 1]).toBe(5);
+		expect(calls).toEqual([]);
+		canvas.dispatchEvent(new Event('webglcontextrestored'));
+		log.length = 0;
+		r.draw(view);
+		const upload = log.find(([name, args]) => name === 'texImage2D' && args[8] === labels.data);
+		expect(upload, 'the label tile is uploaded again from its patched CPU copy').toBeDefined();
 	});
 
 	it('destroy stops listening', () => {

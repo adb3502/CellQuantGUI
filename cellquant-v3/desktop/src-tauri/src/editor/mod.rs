@@ -5,24 +5,29 @@
 //! `[x0, x1) × [y0, y1)`.
 
 pub mod engine_api;
+pub mod history;
 pub mod index;
 pub mod labels;
 pub mod npy;
+pub mod ops;
 pub mod protocol;
 pub mod pyramid;
+pub mod rle;
 pub mod stats;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use engine_api::{EngineApi, Prepared};
+use engine_api::{EngineApi, Fingerprint, Prepared};
+use history::History;
 use index::DisplayIndex;
 use labels::{LabelStore, MemBudget};
+use ops::{EditOp, EditResult};
 use pyramid::{Pyramid, TileData, TILE};
 use stats::CellStats;
 
@@ -37,6 +42,9 @@ pub const COMMANDS: &[&str] = &[
     "editor_ids_in_rect",
     "editor_close",
     "editor_mem_stats",
+    "editor_edit",
+    "editor_undo",
+    "editor_redo",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -198,8 +206,12 @@ pub struct Store {
     preview: AtomicBool,
     closing: AtomicBool,
     /// Serialises tile batches, so every index a batch carries was announced
-    /// by that batch's closing record or by an earlier batch.
+    /// by that batch's closing record or by an earlier batch. Edits hold it
+    /// too, so a batch never carries a half-applied edit.
     batch: Mutex<()>,
+    /// This image's undo and redo, shared with the host (it outlives the store).
+    /// Holding it serialises the store's edits.
+    history: Arc<Mutex<History>>,
 }
 
 impl Store {
@@ -211,10 +223,14 @@ impl Store {
         !self.preview() && self.prepared.editable
     }
 
-    /// Whether the store holds unsaved edits. (Editing arrives in Task 4,
-    /// saving in Task 5.)
+    /// Whether the store holds edits the mask file does not.
     pub fn is_dirty(&self) -> bool {
-        false
+        self.history().is_dirty()
+    }
+
+    /// This image's undo and redo. Holding the guard serialises edits.
+    pub fn history(&self) -> MutexGuard<'_, History> {
+        self.history.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn index(&self) -> MutexGuard<'_, DisplayIndex> {
@@ -362,6 +378,11 @@ struct HostInner {
     /// One gate per key being opened, so concurrent opens of one key share a store.
     opening: Mutex<HashMap<StoreKey, Arc<Mutex<()>>>>,
     next_handle: AtomicU32,
+    /// Undo and redo per store key, for the app's lifetime (closing and
+    /// reopening an image keeps them while the mask file is unchanged).
+    histories: Mutex<HashMap<StoreKey, Arc<Mutex<History>>>>,
+    /// The next edit id (0 means "nothing changed").
+    next_edit: AtomicU64,
 }
 
 /// All open stores of the window. Cheap to clone; clones share the stores.
@@ -377,6 +398,8 @@ impl EditorHost {
             stores: Mutex::default(),
             opening: Mutex::default(),
             next_handle: AtomicU32::new(1),
+            histories: Mutex::default(),
+            next_edit: AtomicU64::new(1),
         }))
     }
 
@@ -457,6 +480,7 @@ impl EditorHost {
             }
             channels.push(pyr);
         }
+        let history = self.history_for(&key, prepared.mask_fingerprint);
         let handle = self.0.next_handle.fetch_add(1, Ordering::SeqCst);
         let store = Arc::new(Store {
             handle,
@@ -469,6 +493,7 @@ impl EditorHost {
             preview: AtomicBool::new(req.preview),
             closing: AtomicBool::new(false),
             batch: Mutex::default(),
+            history,
         });
         let info = store.info();
 
@@ -487,6 +512,49 @@ impl EditorHost {
         stores.by_key.insert(key, handle);
         stores.by_handle.insert(handle, store);
         Ok(info)
+    }
+
+    /// The history of `key`, kept if it was built on the mask file `base`
+    /// (the fingerprint `prepare` just reported) and started afresh otherwise:
+    /// diffs of another file must never be applied.
+    fn history_for(&self, key: &StoreKey, base: Option<Fingerprint>) -> Arc<Mutex<History>> {
+        let mut histories = self.0.histories.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = histories.get(key) {
+            if h.lock().unwrap_or_else(|e| e.into_inner()).base == base {
+                return Arc::clone(h);
+            }
+        }
+        let h = Arc::new(Mutex::new(History::new(base)));
+        histories.insert(key.clone(), Arc::clone(&h));
+        h
+    }
+
+    /// Delete or merge cells. Refuses a store that may not be edited before
+    /// touching anything, then waits for the cell index.
+    pub fn edit(&self, handle: u32, op: &EditOp) -> Result<EditResult, EditorError> {
+        self.edit_with(handle, |store, history| ops::edit(store, history, op, &self.0.next_edit))
+    }
+
+    /// Undo the image's last edit (`edit_id` 0 when there is none).
+    pub fn undo(&self, handle: u32) -> Result<EditResult, EditorError> {
+        self.edit_with(handle, |store, history| ops::undo(store, history, &self.0.next_edit))
+    }
+
+    /// Redo the image's last undone edit (`edit_id` 0 when there is none).
+    pub fn redo(&self, handle: u32) -> Result<EditResult, EditorError> {
+        self.edit_with(handle, |store, history| ops::redo(store, history, &self.0.next_edit))
+    }
+
+    fn edit_with(
+        &self,
+        handle: u32,
+        run: impl FnOnce(&Store, &mut History) -> Result<EditResult, EditorError>,
+    ) -> Result<EditResult, EditorError> {
+        let store = self.editable_store(handle)?;
+        store.stats.wait_ready()?;
+        let mut history = store.history();
+        let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
+        run(&store, &mut history)
     }
 
     /// Encode a batch of tiles (see [`protocol`]).
@@ -522,8 +590,9 @@ impl EditorHost {
         self.store(handle)?.ids_in_rect(x0, y0, x1, y1)
     }
 
-    /// Close a store. Returns at once; a store with unsaved edits stays alive
-    /// until they are saved (Task 5). Unknown handles are ignored.
+    /// Close a store. Returns at once. A store with unsaved edits stays alive
+    /// with them (saving it in the background is Task 5), and reopening the
+    /// image returns it. Unknown handles are ignored.
     pub fn close(&self, handle: u32) -> Result<(), EditorError> {
         let mut stores = self.stores();
         let Some(store) = stores.by_handle.get(&handle).cloned() else { return Ok(()) };
@@ -616,6 +685,28 @@ pub async fn editor_ids_in_rect(
 ) -> Result<Vec<u32>, EditorError> {
     let host = host.inner().clone();
     blocking(move || host.ids_in_rect(handle, x0, y0, x1, y1)).await
+}
+
+#[tauri::command]
+pub async fn editor_edit(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    op: EditOp,
+) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.edit(handle, &op).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+pub async fn editor_undo(host: State<'_, EditorHost>, handle: u32) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.undo(handle).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+pub async fn editor_redo(host: State<'_, EditorHost>, handle: u32) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.redo(handle).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]

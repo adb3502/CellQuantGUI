@@ -613,6 +613,111 @@ def test_editor_canvas_is_upright_after_losing_its_webgl_context(app, project):
     assert page.console_errors() == []
 
 
+def _key(page, key: str, code: str, ctrl: bool = False, shift: bool = False):
+    """A key press with Ctrl / Shift, as the editor hears it (on the window)."""
+    page.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: %s, code: %s, ctrlKey: %s, shiftKey: %s,"
+              " bubbles: true}))" % (json.dumps(key), json.dumps(code), json.dumps(ctrl), json.dumps(shift)))
+
+
+def _screen_point(page, x: int, y: int) -> tuple[float, float]:
+    """The canvas device pixel at the centre of image pixel (x = column, y = row)."""
+    view = page.eval("window.__cqEditor.viewport()")
+    return ((x + 0.5 - view["cx"]) * view["zoom"] + view["width"] / 2,
+            (y + 0.5 - view["cy"]) * view["zoom"] + view["height"] / 2)
+
+
+def _click_image(page, x: int, y: int, shift: bool = False):
+    """A real left click (CDP mouse input) on image pixel (x, y), then the mouse leaves the canvas."""
+    sx, sy = _screen_point(page, x, y)
+    cx, cy = page.eval("(() => { const c = document.querySelector('.editor-canvas canvas'); const r = c.getBoundingClientRect();"
+                       f" return [r.left + {sx} * r.width / c.width, r.top + {sy} * r.height / c.height]; }})()")
+    modifiers = 8 if shift else 0
+    for kind in ("mousePressed", "mouseReleased"):
+        page.call("Input.dispatchMouseEvent", type=kind, x=cx, y=cy, button="left", clickCount=1, modifiers=modifiers)
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)  # off the canvas: no hover highlight
+
+
+def _rust_pick(page, x: int, y: int) -> int:
+    """The label Rust holds at (x, y), asked directly (not the webview's tile copy)."""
+    return page.eval("window.__TAURI_INTERNALS__.invoke('editor_pick',"
+                     f" {{handle: window.__cqEditor.info().handle, x: {x}, y: {y}}})")
+
+
+def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
+    """Select, Del, M, Ctrl+Z and Ctrl+Y on the live canvas: Rust's labels, the webview's exact pick and the
+    drawn pixels all follow each edit, and undo / redo restore them exactly."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    labels = np.load(project.output / "masks" / condition / f"{base}_masks.npy")
+    n = len(page.eval("window.__cqEditor.info()")["channels"])
+    _set_display(page, masks=True, mode="fill", channels=[False] * n)
+
+    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    a, b = (int(v) for v in ids[np.argsort(counts)[-2:]])  # the two largest cells
+    inner = lambda cell: tuple(int(v) for v in np.unravel_index(ndi.distance_transform_edt(labels == cell).argmax(), labels.shape))
+    (ay, ax), (by, bx) = inner(a), inner(b)
+    pick = lambda x, y: page.eval("window.__cqEditor.pick(%f, %f)" % _screen_point(page, x, y))
+
+    def pixel(x, y):
+        sx, sy = _screen_point(page, x, y)
+        return tuple(int(v) for v in _capture(page)[int(sy), int(sx), :3])
+
+    def wait_ids(want_a, want_b, what):
+        """The webview's exact pick at a's and b's inner pixels says these ids; then so does Rust."""
+        p = ("(x, y) => { const v = window.__cqEditor.viewport(); return window.__cqEditor.pick("
+             "(x + 0.5 - v.cx) * v.zoom + v.width / 2, (y + 0.5 - v.cy) * v.zoom + v.height / 2); }")
+        page.wait_for(f"(async () => {{ const p = {p}; return (await p({ax}, {ay})) === {want_a}"
+                      f" && (await p({bx}, {by})) === {want_b}; }})()", what, timeout=30)
+        assert (_rust_pick(page, ax, ay), _rust_pick(page, bx, by)) == (want_a, want_b), what
+
+    assert (pick(ax, ay), pick(bx, by)) == (a, b)
+    filled = lambda rgb: max(rgb) > 20
+    color_a, color_b = pixel(ax, ay), pixel(bx, by)
+    assert filled(color_a) and filled(color_b) and color_a != color_b, (color_a, color_b)
+
+    # Delete a: gone from Rust, from the webview's tiles and from the screen.
+    _click_image(page, ax, ay)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "a selected")
+    _key(page, "Delete", "Delete")
+    wait_ids(0, b, "a deleted")
+    page.wait_for("!/selected/.test(document.querySelector('.editor-toolbar').innerText)", "the selection to clear")
+    assert not filled(pixel(ax, ay)) and pixel(bx, by) == color_b
+
+    _key(page, "z", "KeyZ", ctrl=True)
+    wait_ids(a, b, "the delete undone")
+    assert pixel(ax, ay) == color_a
+    _key(page, "y", "KeyY", ctrl=True)
+    wait_ids(0, b, "the delete redone")
+    assert not filled(pixel(ax, ay))
+    _key(page, "z", "KeyZ", ctrl=True)
+    wait_ids(a, b, "the delete undone again")
+
+    # Merge a and b: both become the smaller id and draw in its colour.
+    _click_image(page, ax, ay)
+    _click_image(page, bx, by, shift=True)
+    page.wait_for("/2 selected/.test(document.querySelector('.editor-toolbar').innerText)", "a and b selected")
+    _key(page, "m", "KeyM")
+    merged = min(a, b)
+    wait_ids(merged, merged, "a and b merged")
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the merged cell selected")
+    assert pixel(ax, ay) == pixel(bx, by)
+
+    _key(page, "z", "KeyZ", ctrl=True)  # Ctrl+Z, not Ctrl+Shift+Z
+    wait_ids(a, b, "the merge undone")
+    _key(page, "Escape", "Escape")
+    page.wait_for("!/selected/.test(document.querySelector('.editor-toolbar').innerText)", "the selection to clear")
+    assert (pixel(ax, ay), pixel(bx, by)) == (color_a, color_b)
+    _key(page, "Z", "KeyZ", ctrl=True, shift=True)  # redo the merge, then undo it: the image ends unedited
+    wait_ids(merged, merged, "the merge redone")
+    _key(page, "z", "KeyZ", ctrl=True)
+    wait_ids(a, b, "the merge undone again")
+    assert page.console_errors() == []
+
+
 def test_results_export_downloads_a_file(app, project, tmp_path):
     page = app.page
     downloads = tmp_path / "downloads"

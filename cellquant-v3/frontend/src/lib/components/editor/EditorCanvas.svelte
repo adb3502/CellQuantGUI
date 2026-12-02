@@ -7,14 +7,22 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { showToast } from '$stores/toast';
-	import { closeImage, fetchTiles, getCells, idsInRect, onCellsReady, openImage } from '$lib/editor/core';
+	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, openImage, redo, undo } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
-	import { actionFor, channelOf, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
+	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
-	import { EditorError, toEditorError, type MaskKind, type OpenInfo, type TileReq } from '$lib/editor/protocol';
+	import {
+		EditorError,
+		toEditorError,
+		type EditResult,
+		type MaskKind,
+		type OpenInfo,
+		type TileReq
+	} from '$lib/editor/protocol';
 	import { EditorRenderer, NO_WEBGL2 } from '$lib/editor/renderer';
 	import {
 		addIndexPairs,
+		applyEditResult,
 		clearSelection,
 		closeEditor,
 		editor,
@@ -74,6 +82,15 @@
 	let loadFailed = false;
 	const inflight = new Set<string>();
 	let lastDisplay: DisplaySettings | null = null;
+	/**
+	 * Bumped by every applied edit. A label tile fetched before an edit but
+	 * arriving after it holds the old labels: it is dropped and fetched again.
+	 */
+	let labelEpoch = 0;
+	/** Edits run one after another, so their results apply in order. */
+	let editQueue: Promise<void> = Promise.resolve();
+	/** The view-only toast is shown for the first edit shortcut of an image only. */
+	let viewOnlyToastShown = false;
 
 	const dpr = () => window.devicePixelRatio || 1;
 
@@ -139,6 +156,7 @@
 
 	function load(reqs: TileReq[]) {
 		const gen = generation;
+		const epoch = labelEpoch;
 		const h = handle!;
 		const keys = reqs.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		keys.forEach((k) => inflight.add(k));
@@ -148,6 +166,7 @@
 				// Indices first: the tiles below may use them.
 				addIndexPairs(batch.newIndices);
 				for (const t of batch.tiles) {
+					if (t.layer === 0 && epoch !== labelEpoch) continue; // read before an edit: refetched
 					tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
 					renderer?.upload(t);
 				}
@@ -182,6 +201,7 @@
 		inflight.clear();
 		tilesMarked = false;
 		loadFailed = false;
+		viewOnlyToastShown = false;
 		message = null;
 		opening = true;
 		closeEditor();
@@ -237,8 +257,66 @@
 		editor.update((s) => (s.display ? { ...s, display: change(s.display) } : s));
 	}
 
-	export function runAction(action: EditorAction) {
+	// ── edits ──────────────────────────────────────────────
+
+	/**
+	 * Delete, merge, undo or redo through the Rust core, one at a time, and
+	 * apply what it returns. A view-only mask refuses with a toast (once per
+	 * image); edits wait in Rust until the cell index is ready.
+	 */
+	function runEdit(action: EditorAction, fromKey: boolean) {
+		const s = get(editor);
+		if (!info || handle === null) return;
+		if (s.viewOnly) {
+			if (fromKey && !viewOnlyToastShown) {
+				viewOnlyToastShown = true;
+				showToast(`This mask is view-only — ${s.viewOnly}`, 'info');
+			}
+			return;
+		}
+		const ids = [...s.selection];
+		if (action === 'delete' && ids.length === 0) return;
+		const t0 = performance.now();
+		const h = handle;
+		const gen = generation;
+		const run = (): Promise<{ r: EditResult; selection?: number[] }> => {
+			switch (action) {
+				case 'delete':
+					return edit(h, { op: 'delete', ids }).then((r) => ({ r, selection: [] }));
+				case 'merge':
+					return edit(h, { op: 'merge', ids }).then((r) => ({ r, selection: ids.length ? [Math.min(...ids)] : [] }));
+				case 'undo':
+					return undo(h).then((r) => ({ r }));
+				default:
+					return redo(h).then((r) => ({ r }));
+			}
+		};
+		editQueue = editQueue
+			.then(run)
+			.then(({ r, selection }) => {
+				if (gen !== generation) return;
+				if (r.meta.edit_id === 0) {
+					if (r.meta.message) showToast(r.meta.message, 'info');
+					return;
+				}
+				labelEpoch++;
+				applyEditResult(r, renderer, selection);
+				markInput(action, t0);
+				requestDraw();
+			})
+			.catch((e) => {
+				if (gen !== generation) return;
+				const err = toEditorError(e);
+				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, 'Could not edit'), 'error');
+			});
+	}
+
+	export function runAction(action: EditorAction, fromKey = false) {
 		if (!info) return;
+		if (EDIT_ACTIONS.has(action)) {
+			runEdit(action, fromKey);
+			return;
+		}
 		const ch = channelOf(action);
 		if (ch !== null) {
 			const d = get(editor).display;
@@ -285,7 +363,7 @@
 			return;
 		}
 		e.preventDefault();
-		runAction(action);
+		runAction(action, true);
 	}
 
 	function onKeyup(e: KeyboardEvent) {

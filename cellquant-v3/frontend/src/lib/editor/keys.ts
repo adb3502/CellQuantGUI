@@ -26,7 +26,14 @@ export type EditorAction =
 	| 'toggle-masks'
 	| 'cycle-mask-mode'
 	| 'clear-selection'
+	| 'delete'
+	| 'merge'
+	| 'undo'
+	| 'redo'
 	| `toggle-channel-${number}`;
+
+/** Actions that change the mask (refused on a view-only mask). */
+export const EDIT_ACTIONS: ReadonlySet<EditorAction> = new Set(['delete', 'merge', 'undo', 'redo']);
 
 export interface KeyBinding {
 	/** A chord in the grammar above, such as `"F"`, `"Esc"`, `"Alt+3"`, `"Ctrl+Shift+Z"`, `"+"`. */
@@ -50,6 +57,12 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'H', action: 'toggle-masks', label: 'Show or hide masks' },
 	{ keys: 'O', action: 'cycle-mask-mode', label: 'Cycle fill, outline, both' },
 	{ keys: 'Esc', action: 'clear-selection', label: 'Clear the selection' },
+	{ keys: 'Del', action: 'delete', label: 'Delete the selected cells' },
+	{ keys: 'Backspace', action: 'delete', label: 'Delete the selected cells' },
+	{ keys: 'M', action: 'merge', label: 'Merge the selected cells' },
+	{ keys: 'Ctrl+Z', action: 'undo', label: 'Undo' },
+	{ keys: 'Ctrl+Y', action: 'redo', label: 'Redo' },
+	{ keys: 'Ctrl+Shift+Z', action: 'redo', label: 'Redo' },
 	...channelKeys
 ];
 

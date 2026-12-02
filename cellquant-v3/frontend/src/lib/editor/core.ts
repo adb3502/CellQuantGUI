@@ -5,10 +5,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
+	decodeEditResult,
 	decodeTiles,
 	toEditorError,
 	type CellsEvent,
 	type CellsInfo,
+	type EditOp,
+	type EditResult,
 	type MemStats,
 	type OpenInfo,
 	type OpenRequest,
@@ -63,4 +66,26 @@ export function memStats(): Promise<MemStats> {
 /** Hear every store's cell-scan result; callers ignore other handles. */
 export function onCellsReady(cb: (e: CellsEvent) => void): Promise<UnlistenFn> {
 	return listen<CellsEvent>(CELLS_EVENT, (e) => cb(e.payload));
+}
+
+async function editCall(cmd: string, args: Record<string, unknown>): Promise<EditResult> {
+	const raw = await call<ArrayBuffer | Uint8Array | number[]>(cmd, args);
+	if (raw instanceof ArrayBuffer) return decodeEditResult(raw);
+	const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(raw);
+	return decodeEditResult(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+}
+
+/** Delete or merge cells. A view-only store rejects with `ViewOnly`; edits wait for the cell index. */
+export function edit(handle: number, op: EditOp): Promise<EditResult> {
+	return editCall('editor_edit', { handle, op });
+}
+
+/** Undo the image's last edit (`edit_id` 0 when there is none). */
+export function undo(handle: number): Promise<EditResult> {
+	return editCall('editor_undo', { handle });
+}
+
+/** Redo the image's last undone edit (`edit_id` 0 when there is none). */
+export function redo(handle: number): Promise<EditResult> {
+	return editCall('editor_redo', { handle });
 }

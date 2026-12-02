@@ -1,14 +1,50 @@
 import { describe, expect, it } from 'vitest';
-import { decodeTiles, EditorError, toEditorError } from './protocol';
+import { decodeEditResult, decodeTiles, EditorError, toEditorError } from './protocol';
 
-// Written by the Rust test `tile_batch_matches_golden` from bytes spelled out by hand there.
-// Inlined by Vite as a base64 data URL.
+// Written by the Rust tests `tile_batch_matches_golden` and `edit_result_matches_golden`
+// from bytes spelled out by hand there. Inlined by Vite as base64 data URLs.
 import GOLDEN from '../../../../desktop/src-tauri/tests/fixtures/editor/tile_batch.bin?inline';
+import GOLDEN_EDIT from '../../../../desktop/src-tauri/tests/fixtures/editor/edit_result.bin?inline';
 
-function golden(): ArrayBuffer {
-	const b64 = GOLDEN.slice(GOLDEN.indexOf(',') + 1);
+function bytesOf(dataUrl: string): ArrayBuffer {
+	const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
 	return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
 }
+
+const golden = () => bytesOf(GOLDEN);
+
+describe('decodeEditResult', () => {
+	it('decodes the golden edit result', () => {
+		const r = decodeEditResult(bytesOf(GOLDEN_EDIT));
+		expect(r.meta).toEqual({
+			edit_id: 7,
+			label: 'Merge 2 cells into cell 3',
+			changed: [{ id: 3, index: 1, area: 5, bbox: [1, 2, 4, 4] }],
+			removed: [9],
+			new_indices: [[2, 70_000]],
+			max_id: 70_000,
+			dirty: true,
+			coarse_invalid: [[1, 0, 0]],
+			message: null
+		});
+		expect(r.patches).toHaveLength(2);
+		expect(r.patches[0]).toMatchObject({ tx: 1, ty: 2, x: 3, y: 4, w: 2, h: 1 });
+		expect(r.patches[0].data).toBeInstanceOf(Uint32Array);
+		expect(Array.from(r.patches[0].data)).toEqual([1, 2]);
+		expect(r.patches[1]).toMatchObject({ tx: 0, ty: 0, x: 513, y: 0, w: 1, h: 1 });
+		expect(Array.from(r.patches[1].data)).toEqual([0]);
+	});
+
+	it('decodes at an unaligned offset and rejects a truncated result', () => {
+		const bytes = new Uint8Array(bytesOf(GOLDEN_EDIT));
+		const shifted = new Uint8Array(bytes.length + 1);
+		shifted.set(bytes, 1);
+		const r = decodeEditResult(shifted.buffer.slice(1));
+		expect(Array.from(r.patches[0].data)).toEqual([1, 2]);
+		expect(() => decodeEditResult(bytes.slice(0, bytes.length - 2).buffer)).toThrow(EditorError);
+		expect(() => decodeEditResult(bytes.slice(0, 10).buffer)).toThrow(EditorError);
+	});
+});
 
 describe('decodeTiles', () => {
 	it('decodes the golden tile batch with its index pairs', () => {

@@ -11,13 +11,17 @@
 //!
 //! The mask file is opened for each read and never held open, and every read
 //! checks that the file is still the one the store was opened on (see
-//! [`MaskSource::read`]). `value_at` and `ids_in_tile_rect` read the file only where
-//! no level-0 tile is resident, so a resident (possibly dirty) tile is the
-//! truth for its pixels. Coarser levels, however, are sampled from the file
-//! alone: once tiles can be dirty, coarser tiles over them must be rebuilt
-//! from the level-0 tiles, not re-read.
+//! [`MaskSource::read`]).
+//!
+//! Edits ([`LabelStore::write`]) change level-0 tiles in memory only, copy on
+//! write, and mark them dirty: a dirty tile is the truth for its pixels and
+//! stays resident until saved. Every tile read from the file afterwards (a
+//! coarser level, or a level-0 neighbour whose apron reaches into a dirty
+//! tile) takes the pixels that fall on dirty tiles from those tiles, never
+//! from the file. `value_at` and `ids_in_tile_rect` read the file only where
+//! no level-0 tile is resident, which is always a clean tile.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,17 +137,64 @@ impl MemBudget {
         r.label_bytes += tile.bytes();
         r.lru.insert(tick, key);
         r.entries.insert(key, Entry { tile: Arc::clone(&tile), dirty: false, tick });
+        self.evict(&mut r);
+        tile
+    }
+
+    /// Evict clean tiles, oldest first, until under the cap.
+    fn evict(&self, r: &mut Resident) {
         while r.label_bytes > self.cap {
             let Some((_, oldest)) = r.lru.pop_first() else { break };
             if let Some(e) = r.entries.remove(&oldest) {
                 r.label_bytes -= e.tile.bytes();
             }
         }
-        tile
+    }
+
+    /// Edit a tile in place and pin it (dirty). `tile` is the tile as the
+    /// caller read it; it is used only if the tile was evicted meanwhile.
+    /// The caller must hold no other clone of the tile's `Arc`, or the edit
+    /// copies the tile (copy on write: a reader keeps the version it has).
+    pub(crate) fn modify(&self, key: TileKey, tile: Arc<LabelTile>, f: impl FnOnce(&mut LabelTile)) {
+        let mut guard = self.lock();
+        let r = &mut *guard;
+        if r.entries.contains_key(&key) {
+            drop(tile);
+        } else {
+            r.tick += 1;
+            r.label_bytes += tile.bytes();
+            r.entries.insert(key, Entry { tile, dirty: false, tick: r.tick });
+        }
+        let e = r.entries.get_mut(&key).expect("just made resident");
+        if !e.dirty {
+            r.lru.remove(&e.tick);
+            e.dirty = true;
+            r.dirty_bytes += e.tile.bytes();
+        }
+        f(Arc::make_mut(&mut e.tile));
+        self.evict(r);
+    }
+
+    /// Edit a tile only if it is resident, without changing whether it is
+    /// dirty (an apron copied from a neighbour: a clean tile read again from
+    /// the file gets the same apron).
+    pub(crate) fn modify_resident(&self, key: &TileKey, f: impl FnOnce(&mut LabelTile)) {
+        let mut r = self.lock();
+        if let Some(e) = r.entries.get_mut(key) {
+            f(Arc::make_mut(&mut e.tile));
+        }
+    }
+
+    /// Forget a clean tile (it is out of date and will be read again).
+    pub(crate) fn remove_clean(&self, key: &TileKey) {
+        let mut r = self.lock();
+        if r.entries.get(key).is_some_and(|e| !e.dirty) {
+            Self::remove_entry(&mut r, key);
+        }
     }
 
     /// Pin or unpin a resident tile. A dirty tile is never evicted.
-    #[allow(dead_code)] // the edit core (Task 4) marks tiles dirty
+    #[allow(dead_code)] // saving (Task 5) marks saved tiles clean again
     pub(crate) fn set_dirty(&self, key: &TileKey, dirty: bool) {
         let mut r = self.lock();
         let r = &mut *r;
@@ -290,6 +341,9 @@ pub struct LabelStore {
     height: u32,
     levels: u8,
     budget: Arc<MemBudget>,
+    /// Level-0 tiles `(tx, ty)` holding edits that are not in the file. Each
+    /// is resident and pinned in the budget.
+    dirty: Mutex<BTreeSet<(u32, u32)>>,
 }
 
 impl LabelStore {
@@ -314,6 +368,7 @@ impl LabelStore {
             height,
             levels: level_count(width, height),
             budget,
+            dirty: Mutex::default(),
         })
     }
 
@@ -401,12 +456,11 @@ impl LabelStore {
         let (cw, ch) = (ax1 - ax0, ay1 - ay0);
         let mut region = vec![0u32; cw as usize * ch as usize];
         let step = 1u32 << level;
-        let read = self.source().read(|file, header| {
+        // No file (an empty store) reads as all zero.
+        self.source().read(|file, header| {
             npy::read_sampled(file, header, ax0 * step, ay0 * step, step, cw, ch, &mut region)
         })?;
-        if read.is_none() {
-            return Ok(LabelTile { w: w as u16, h: h as u16, ids });
-        }
+        self.overlay_dirty(step, (ax0, ay0, ax1, ay1), &mut region);
         // Where the clipped region starts inside the apron grid.
         let (ox, oy) = ((ax0 + 1 - x0) as usize, (ay0 + 1 - y0) as usize);
         for (j, row) in region.chunks_exact(cw as usize).enumerate() {
@@ -414,6 +468,62 @@ impl LabelStore {
             ids[at..at + cw as usize].copy_from_slice(row);
         }
         Ok(LabelTile { w: w as u16, h: h as u16, ids })
+    }
+
+    /// Replace the pixels of `region` (level-n pixels `[ax0, ax1) × [ay0,
+    /// ay1)`, row-major, sampling level 0 every `step` pixels) that fall on a
+    /// dirty level-0 tile with that tile's values: the file is out of date there.
+    fn overlay_dirty(&self, step: u32, (ax0, ay0, ax1, ay1): (u32, u32, u32, u32), region: &mut [u32]) {
+        let cw = (ax1 - ax0) as usize;
+        let dirty = self.dirty_tiles();
+        for (dtx, dty) in dirty {
+            let (bx0, by0) = (dtx * TILE, dty * TILE);
+            let (bx1, by1) = ((bx0 + TILE).min(self.width), (by0 + TILE).min(self.height));
+            // Level-n pixels whose level-0 sample lies in the tile's body.
+            let (px0, px1) = (bx0.div_ceil(step).max(ax0), bx1.div_ceil(step).min(ax1));
+            let (py0, py1) = (by0.div_ceil(step).max(ay0), by1.div_ceil(step).min(ay1));
+            if px0 >= px1 || py0 >= py1 {
+                continue;
+            }
+            // Dirty tiles are pinned, so always resident.
+            let Some(tile) = self.budget.get(&self.key(0, dtx, dty)) else { continue };
+            let stride = tile.w as usize + 2;
+            for py in py0..py1 {
+                let src = (py * step - by0 + 1) as usize * stride;
+                let dst = (py - ay0) as usize * cw;
+                for px in px0..px1 {
+                    region[dst + (px - ax0) as usize] = tile.ids[src + (px * step - bx0 + 1) as usize];
+                }
+            }
+        }
+    }
+
+    fn dirty_set(&self) -> std::sync::MutexGuard<'_, BTreeSet<(u32, u32)>> {
+        self.dirty.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The level-0 tiles holding edits that are not in the file.
+    pub fn dirty_tiles(&self) -> Vec<(u32, u32)> {
+        self.dirty_set().iter().copied().collect()
+    }
+
+    /// Edit level-0 tile (tx, ty) in memory and pin it until saved. `tile`
+    /// is the tile as read with [`LabelStore::tile`]; pass the only clone,
+    /// so the edit happens in place.
+    pub(crate) fn write(&self, tx: u32, ty: u32, tile: Arc<LabelTile>, f: impl FnOnce(&mut LabelTile)) {
+        self.budget.modify(self.key(0, tx, ty), tile, f);
+        self.dirty_set().insert((tx, ty));
+    }
+
+    /// Edit a tile only if it is resident (to update its apron).
+    pub(crate) fn update_resident(&self, level: u8, tx: u32, ty: u32, f: impl FnOnce(&mut LabelTile)) {
+        self.budget.modify_resident(&self.key(level, tx, ty), f);
+    }
+
+    /// Forget a coarser-level tile whose samples changed; it is derived again
+    /// (from the file and the dirty level-0 tiles) when next asked for.
+    pub(crate) fn invalidate(&self, level: u8, tx: u32, ty: u32) {
+        self.budget.remove_clean(&self.key(level, tx, ty));
     }
 
     /// The label at level-0 pixel (x, y). A resident tile answers from memory

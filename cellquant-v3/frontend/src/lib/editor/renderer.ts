@@ -6,7 +6,7 @@
  */
 import type { DisplaySettings } from './display';
 import { MAX_VISIBLE_CHANNELS } from './display';
-import type { OpenInfo, Tile } from './protocol';
+import { patchTile, type LabelPatch, type OpenInfo, type Tile } from './protocol';
 import { fragmentShader, STATE_WIDTH, VERTEX_SHADER, type ChannelKind } from './shaders';
 import { tileKey } from './tilecache';
 import { levelFor, visibleTiles, type Viewport } from './viewport';
@@ -190,6 +190,24 @@ export class EditorRenderer {
 		this.tiles.set(key, { tex, bytes: t.data.byteLength, used: this.frame });
 		this.gpuBytes += t.data.byteLength;
 		this.evict();
+	}
+
+	/**
+	 * Write an edit's patch into level-0 label tile (tx, ty): its CPU copy
+	 * (which picking reads, and a restored context is redrawn from) and its
+	 * texture, when uploaded. A tile held in neither is fetched later with the
+	 * edit already in it.
+	 */
+	patch(p: LabelPatch): void {
+		const key = tileKey(0, 0, p.tx, p.ty);
+		const cpu = this.source(key);
+		if (cpu) patchTile(cpu, p);
+		const gl = this.live();
+		const gpu = this.tiles.get(key);
+		if (!gl || !gpu) return;
+		gl.activeTexture(gl.TEXTURE0 + SCRATCH_UNIT);
+		gl.bindTexture(gl.TEXTURE_2D, gpu.tex);
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RED_INTEGER, gl.UNSIGNED_INT, p.data);
 	}
 
 	has(key: string): boolean {

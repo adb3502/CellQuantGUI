@@ -6,7 +6,7 @@
 import { get, writable } from 'svelte/store';
 import { pickExact } from './core';
 import { defaultDisplay, hashColor, type DisplaySettings } from './display';
-import type { CellsInfo, OpenInfo, Tile } from './protocol';
+import { patchTile, type CellsInfo, type EditResult, type LabelPatch, type OpenInfo, type Tile } from './protocol';
 import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
 import { CPU_CACHE_BYTES, TileCache, tileKey } from './tilecache';
 import { levelFor, type Viewport } from './viewport';
@@ -209,6 +209,47 @@ export function selectMany(ids: Iterable<number>, additive = false): void {
 
 export function clearSelection(): void {
 	setSelection(new Set());
+}
+
+/** Patches label tiles where they are drawn: the renderer (its GPU texture and the CPU tile). */
+export interface LabelPatcher {
+	patch(p: LabelPatch): void;
+}
+
+/**
+ * Apply what Rust returned for an edit, undo or redo: register its new
+ * indices, patch the level-0 label tiles (through `patcher`, else the CPU
+ * tile alone), drop the coarser tiles it made stale (the canvas refetches the
+ * visible ones), and update the cell list. The selection becomes `selection`
+ * when given (the merged cell after a merge, none after a delete); otherwise
+ * removed cells leave it. A result with `edit_id` 0 changed nothing.
+ */
+export function applyEditResult(r: EditResult, patcher: LabelPatcher | null, selection?: Iterable<number>): void {
+	const m = r.meta;
+	if (m.edit_id === 0) return;
+	addIndexPairs(m.new_indices);
+	addIndexPairs(m.changed.map((c) => [c.index, c.id] as const));
+	for (const p of r.patches) {
+		if (patcher) {
+			patcher.patch(p);
+		} else {
+			const t = tileCache.peek(tileKey(0, 0, p.tx, p.ty));
+			if (t) patchTile(t, p);
+		}
+	}
+	for (const [level, tx, ty] of m.coarse_invalid) tileCache.delete(tileKey(0, level, tx, ty));
+
+	const removed = new Set(m.removed);
+	editor.update((s) => {
+		if (!s.cells?.ready) return s;
+		const byId = new Map(s.cells.cells.map((c) => [c.id, c]));
+		for (const id of removed) byId.delete(id);
+		for (const c of m.changed) byId.set(c.id, c);
+		const cells = [...byId.values()].sort((a, b) => a.id - b.id);
+		return { ...s, cells: { ...s.cells, cells, max_id: m.max_id } };
+	});
+	const current = get(editor).selection;
+	setSelection(selection ? new Set(selection) : new Set([...current].filter((id) => !removed.has(id))));
 }
 
 /** The dense index at tile-local pixel `(lx, ly)` of a label tile (which has a 1-pixel apron). */

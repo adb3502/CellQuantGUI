@@ -45,10 +45,14 @@ function record(): PerfRecord | null {
 
 const pending: { name: string; t: number }[] = [];
 
-/** An input happened; the next drawn frame closes the mark. */
-export function markInput(name: string): void {
+/**
+ * An input happened (at `t`, by default now); the next drawn frame closes the
+ * mark. An edit passes the time of its key or click when its result arrives,
+ * so the mark spans input to the frame that shows the result.
+ */
+export function markInput(name: string, t: number = performance.now()): void {
 	if (!record()) return;
-	pending.push({ name, t: performance.now() });
+	pending.push({ name, t });
 }
 
 /** A frame was drawn. */
