@@ -32,6 +32,7 @@ class FakeMessagesApi:
         self.steps: list[FakeStep] = []
         self.bodies: list[dict] = []
         self.headers: list[dict] = []
+        self.urls: list[str] = []
         self._n = 0
 
     def transport(self) -> httpx2.MockTransport:
@@ -41,6 +42,7 @@ class FakeMessagesApi:
         body = json.loads(request.content.decode("utf-8")) if request.content else {}
         self.bodies.append(body)
         self.headers.append({k.lower(): v for k, v in request.headers.items()})
+        self.urls.append(str(request.url))
         step = self.steps.pop(0)
         n = self._n
         self._n += 1

@@ -257,7 +257,6 @@ def _anthropic(tmp_path: Path) -> tuple[Provider, Backend]:
     write_api_key("sk-ant-" + "conformance" * 3)
     backend = FakeApiBackend()
     provider = AnthropicApiProvider(
-        base_url="https://api.test.invalid",
         http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=backend.api.transport()),
         max_retries=0,  # retries would replay the script; the production default (2) is pinned elsewhere
     )

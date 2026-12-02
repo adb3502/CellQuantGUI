@@ -15,9 +15,16 @@ Constraints), following the claude-api skill:
   top-level ``cache_control={"type": "ephemeral"}`` for the conversation tail;
 * every tool is ``strict: true`` with ``eager_input_streaming: true``; no
   forced ``tool_choice``; every tool input is validated by the engine anyway;
-* the key is read **at every call** (``secrets.read_api_key``) and always
-  passed explicitly, so a replaced key works at once and the SDK never falls
-  back to another credential on the machine;
+* the key is read **at every call** (``secrets.read_api_key``: the key the
+  administrator stored, or the documented ``ANTHROPIC_API_KEY`` override) and
+  always passed explicitly, so a replaced key works at once and the SDK never
+  falls back to another credential on the machine (``ANTHROPIC_AUTH_TOKEN``,
+  profiles, workload identity);
+* requests go to ``https://api.anthropic.com`` only: the base URL is passed
+  explicitly, so ``ANTHROPIC_BASE_URL`` cannot redirect the key and the
+  prompts, and every header named in ``ANTHROPIC_CUSTOM_HEADERS`` (which the
+  SDK always merges) is cancelled; the SDK's own loggers are held at WARNING,
+  so ``ANTHROPIC_LOG=debug`` cannot write request bodies to the engine log;
 * typed SDK errors map to ``ProviderError`` codes, most specific first, with
   the usage seen so far.
 """
@@ -27,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import os
 from typing import Any
 
 import anthropic
@@ -52,6 +60,8 @@ logger = logging.getLogger(__name__)
 LABEL = "Anthropic API"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 CLIENT_TIMEOUT = anthropic.Timeout(120.0, connect=10.0)
+API_BASE_URL = "https://api.anthropic.com"
+_SDK_LOGGERS = ("anthropic", "httpx2", "httpcore2")
 
 # JSON-schema keywords strict tool use does not accept (claude-api skill, JSON Schema Limitations).
 _UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
@@ -247,6 +257,24 @@ def _error_kind(exc) -> str | None:
     return None
 
 
+def _cancel_env_headers(key: str) -> dict:
+    """Default headers that cancel every header ``ANTHROPIC_CUSTOM_HEADERS`` names.
+
+    The SDK merges that variable into every request whatever the caller
+    passes, parsed exactly as here (``_client.py``: one ``Name: value`` per
+    line); explicitly passed default headers win per name. An ``Authorization``
+    header is pinned to the stored key, anything else is omitted.
+    """
+    out: dict = {}
+    for line in os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").split("\n"):
+        colon = line.find(":")
+        if colon < 0:
+            continue
+        name = line[:colon].strip()
+        out[name] = f"Bearer {key}" if name.lower() == "authorization" else anthropic.Omit()
+    return out
+
+
 class AnthropicApiProvider:
     id = "anthropic"
     label = LABEL
@@ -254,10 +282,13 @@ class AnthropicApiProvider:
     # Codes a step can end with; "not_signed_in" belongs to the CLI provider only.
     error_codes = ("unavailable", "auth", "rate_limited", "overloaded", "bad_request", "timeout", "cancelled")
 
-    def __init__(self, base_url: str | None = None, http_client_factory=None, max_retries: int = 2):
-        self._base_url = base_url
+    def __init__(self, http_client_factory=None, max_retries: int = 2):
+        # ``http_client_factory`` lets tests put a fake transport under the real
+        # SDK; the base URL is never configurable.
         self._http_client_factory = http_client_factory
         self._max_retries = max_retries
+        for name in _SDK_LOGGERS:
+            logging.getLogger(name).setLevel(logging.WARNING)
 
     async def health(self) -> str | None:
         return None if read_api_key() is not None else MESSAGES["no_provider"]
@@ -266,9 +297,10 @@ class AnthropicApiProvider:
         key = read_api_key()  # at call time: a replaced or removed key takes effect at once
         if key is None:
             raise ProviderError("auth", "no API key is configured")
-        kwargs: dict = {"api_key": key.value, "timeout": CLIENT_TIMEOUT, "max_retries": self._max_retries}
-        if self._base_url is not None:
-            kwargs["base_url"] = self._base_url
+        for name in _SDK_LOGGERS:  # ANTHROPIC_LOG may have been set after start-up
+            logging.getLogger(name).setLevel(logging.WARNING)
+        kwargs: dict = {"api_key": key.value, "base_url": API_BASE_URL, "timeout": CLIENT_TIMEOUT,
+                        "max_retries": self._max_retries, "default_headers": _cancel_env_headers(key.value)}
         if self._http_client_factory is not None:
             kwargs["http_client"] = self._http_client_factory()
         return anthropic.AsyncAnthropic(**kwargs)

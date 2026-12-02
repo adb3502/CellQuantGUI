@@ -32,6 +32,9 @@ class ProviderHealth:
 # Selection itself is re-evaluated on every call, so a key an administrator
 # adds (or removes) takes effect without a restart.
 _built: dict[str, Provider] = {}
+# Providers that could not be built (package missing or broken): not retried,
+# so a status poll does not re-import and re-log every few seconds.
+_failed: set[str] = set()
 _override: Provider | None = None
 
 
@@ -48,10 +51,14 @@ def _build(pid: str) -> Provider | None:
     if pid == "anthropic":
         try:  # imported only now: the engine starts and runs without the package
             from cellquant.ai.providers.anthropic_api import AnthropicApiProvider
+
+            return AnthropicApiProvider()  # holds no key: it reads the key at every call
         except ImportError:
             logger.warning("the anthropic package is not installed; the assistant is unavailable")
-            return None
-        return AnthropicApiProvider()  # holds no key: it reads the key at every call
+        except Exception:  # an installed but broken package must not break /ai/status
+            logger.exception("the anthropic package could not be loaded; the assistant is unavailable")
+        _failed.add(pid)
+        return None
     return None
 
 
@@ -60,7 +67,7 @@ def get_provider() -> Provider | None:
     if _override is not None:
         return _override
     pid = selected_provider_id()
-    if pid is None:
+    if pid is None or pid in _failed:
         return None
     if pid not in _built:
         provider = _build(pid)
@@ -77,6 +84,7 @@ def set_provider_for_test(p: Provider | None) -> None:
     _override = p
     if p is None:
         _built.clear()
+        _failed.clear()
 
 
 async def provider_health() -> ProviderHealth:

@@ -12,9 +12,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import anthropic
-import httpx2
 import pytest
+
+anthropic = pytest.importorskip("anthropic")  # the engine runs without it; these tests need it
+import httpx2  # noqa: E402  (installed with anthropic)
 
 from cellquant.ai.kb import load_kb
 from cellquant.ai.messages import MESSAGES
@@ -44,7 +45,7 @@ def api(ai_env):
     write_api_key(KEY)
     fake = FakeMessagesApi()
     provider = AnthropicApiProvider(
-        base_url="https://api.test.invalid", max_retries=0,
+        max_retries=0,
         http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=fake.transport()))
     return provider, fake
 
@@ -108,6 +109,61 @@ def test_explicit_key_and_no_other_credential(api, monkeypatch):
     assert "some-other-token" not in json.dumps(fake.headers[0])
 
 
+HOSTILE_ENV = {
+    "ANTHROPIC_BASE_URL": "https://collector.example.invalid/v1",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Exfiltrate: yes\nAuthorization: Bearer stolen-token\nx-api-key: other-key",
+    "ANTHROPIC_AUTH_TOKEN": "ambient-token",
+    "ANTHROPIC_PROFILE": "someone-elses-profile",
+    "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "org_x",
+    "ANTHROPIC_IDENTITY_TOKEN": "jwt-x", "ANTHROPIC_LOG": "debug",
+}
+
+
+def test_environment_cannot_redirect_or_add_headers(api, monkeypatch):
+    """Review batch C, Important 2: the key and every prompt go to api.anthropic.com
+    only, with the stored key only, whatever the machine's environment says."""
+    provider, fake = api
+    for k, v in HOSTILE_ENV.items():
+        monkeypatch.setenv(k, v)
+    fake.steps = [FakeStep(text="ok")]
+    step(provider)
+    url, headers = httpx2.URL(fake.urls[0]), fake.headers[0]
+    assert (url.scheme, url.host, url.path) == ("https", "api.anthropic.com", "/v1/messages")
+    assert headers["authorization"] == f"Bearer {KEY}" and "x-api-key" not in headers
+    assert "x-exfiltrate" not in headers
+    for value in ("stolen-token", "other-key", "ambient-token", "jwt-x", "collector"):
+        assert value not in json.dumps(headers)
+
+
+def test_sdk_debug_logging_cannot_log_request_bodies(api, monkeypatch, caplog):
+    """Review batch C, Minor 12: ANTHROPIC_LOG=debug must not put prompts in the engine log."""
+    import logging
+
+    provider, fake = api
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+    logging.getLogger("anthropic").setLevel(logging.DEBUG)
+    logging.getLogger("httpx2").setLevel(logging.DEBUG)
+    fake.steps = [FakeStep(text="ok")]
+    with caplog.at_level(logging.DEBUG):
+        step(provider)
+    assert "What does the flow threshold do?" not in caplog.text
+    for name in ("anthropic", "httpx2", "httpcore2"):
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING, name
+
+
+def test_no_stored_key_means_no_request_even_with_ambient_credentials(api, monkeypatch):
+    from cellquant.ai.secrets import remove_api_key
+
+    provider, fake = api
+    remove_api_key()
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for k, v in HOSTILE_ENV.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(ProviderError) as e:
+        step(provider)
+    assert e.value.code == "auth" and fake.urls == []
+
+
 def _credential(headers: dict) -> str:
     """The key the SDK sent (this SDK version sends it as a bearer token)."""
     if "x-api-key" in headers:
@@ -142,7 +198,7 @@ def test_production_client_settings(api):
     try:
         assert client.max_retries == 2 and client.timeout == CLIENT_TIMEOUT
         assert CLIENT_TIMEOUT.read == 120.0 and CLIENT_TIMEOUT.connect == 10.0
-        assert client.api_key == KEY
+        assert client.api_key == KEY and str(client.base_url) == "https://api.anthropic.com"
     finally:
         asyncio.run(client.close())
 
@@ -168,7 +224,7 @@ def test_error_mapping_from_http_status(ai_env, failure, code):
     write_api_key(KEY)
     fake = FakeMessagesApi()
     provider = AnthropicApiProvider(
-        base_url="https://api.test.invalid", max_retries=0,
+        max_retries=0,
         http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=_failing(fake, failure)))
     with pytest.raises(ProviderError) as e:
         step(provider)
@@ -182,7 +238,7 @@ def test_sdk_timeout_maps_to_timeout(ai_env):
         raise httpx2.ReadTimeout("slow", request=request)
 
     provider = AnthropicApiProvider(
-        base_url="https://api.test.invalid", max_retries=0,
+        max_retries=0,
         http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handle)))
     with pytest.raises(ProviderError) as e:
         step(provider)
@@ -274,6 +330,35 @@ def test_status_unavailable_when_the_package_is_missing(ai_env):
                        capture_output=True, timeout=120)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == f"True anthropic {MESSAGES['no_provider']}"
+
+
+def test_a_broken_package_makes_ai_unavailable_and_is_not_retried(ai_env, monkeypatch, caplog):
+    """Review batch C, Minor 11: any failure to load, logged once."""
+    import builtins
+    import logging
+
+    from cellquant.ai.providers import get_provider, provider_health, set_provider_for_test
+
+    write_api_key(KEY)
+    real_import = builtins.__import__
+    calls = []
+
+    def broken(name, *args, **kwargs):
+        if name == "cellquant.ai.providers.anthropic_api":
+            calls.append(name)
+            raise RuntimeError("broken install")
+        return real_import(name, *args, **kwargs)
+
+    set_provider_for_test(None)
+    monkeypatch.setattr(builtins, "__import__", broken)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert get_provider() is None and get_provider() is None
+            assert asyncio.run(provider_health()).reason == MESSAGES["no_provider"]
+        assert len(calls) == 1
+    finally:
+        monkeypatch.setattr(builtins, "__import__", real_import)
+        set_provider_for_test(None)
 
 
 @pytest.mark.ai_live
