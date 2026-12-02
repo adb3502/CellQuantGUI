@@ -31,6 +31,8 @@
 	import ExplainButton from './ExplainButton.svelte';
 	import { persisted } from './seams';
 	import type { RowSource } from './sources';
+	import type { MenuItem } from './menu';
+	import ContextMenu from './ContextMenu.svelte';
 	import { visibleRange } from './virtual';
 	import { measureHeight, scrollRowIntoView } from './viewport';
 	import { showToast } from '$stores/toast';
@@ -65,8 +67,8 @@
 		selection?: ReadonlySet<number>;
 		onselect?: (sel: Set<number>, active: number) => void;
 		onactivate?: (i: number) => void;
-		/** Right-click menu for a row. Accepted and ignored until the menus land (plan Task 8). */
-		rowMenu?: (i: number) => unknown[];
+		/** Right-click (or the Menu key) on a row: that row's menu. Right-clicking an unselected row selects it first. */
+		rowMenu?: (i: number) => MenuItem[];
 		empty?: Snippet;
 		class?: string;
 		'data-testid'?: string;
@@ -271,12 +273,28 @@
 		}
 	}
 
+	// The row a context menu is for: the one right-clicked, or the active row for the Menu key.
+	let menuRow = -1;
+	function onRowContextMenu(i: number) {
+		menuRow = i;
+		if (!selected.has(i)) {
+			anchor = i;
+			emit(new Set([i]), i);
+		}
+	}
+	function menuItems(): MenuItem[] {
+		const i = menuRow >= 0 ? menuRow : active;
+		menuRow = -1;
+		return rowMenu && i >= 0 && i < count ? rowMenu(i) : [];
+	}
+
 	const rowId = (i: number) => `${uid}-r${i}`;
 	// The header is row 1, the filter row (if any) row 2; data rows follow.
 	const firstDataRow = $derived(filterRow ? 3 : 2);
 	const activeShown = $derived(active >= range.start && active < range.end);
 </script>
 
+{#snippet table()}
 <div
 	bind:this={grid}
 	class="cq-vtable {klass}"
@@ -294,7 +312,17 @@
 	onscroll={() => (scrollTop = grid.scrollTop)}
 >
 	<div class="cq-vt-head" style:min-width="{totalWidth}px">
-		<div class="cq-vt-row header" role="row" aria-rowindex="1">
+		<!-- svelte-ignore a11y_interactive_supports_focus -->
+		<div
+			class="cq-vt-row header"
+			role="row"
+			aria-rowindex="1"
+			oncontextmenu={(e) => {
+				// Headers have no menu: neither ours nor the browser's.
+				e.preventDefault();
+				e.stopPropagation();
+			}}
+		>
 			{#each columns as c, ci (c.id)}
 				<div
 					class="th"
@@ -357,6 +385,7 @@
 					aria-busy={row ? undefined : 'true'}
 					onclick={(e) => onRowClick(e, i)}
 					ondblclick={() => onactivate?.(i)}
+					oncontextmenu={() => onRowContextMenu(i)}
 				>
 					{#each columns as c (c.id)}
 						<div class="td" class:right={c.align === 'right'} class:mono={c.mono} role="gridcell">
@@ -375,6 +404,13 @@
 		</div>
 	{/if}
 </div>
+{/snippet}
+
+{#if rowMenu}
+	<ContextMenu items={menuItems}>{@render table()}</ContextMenu>
+{:else}
+	{@render table()}
+{/if}
 
 <style>
 	.cq-vtable {

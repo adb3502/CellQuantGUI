@@ -217,6 +217,41 @@ describe('VirtualTable keyboard and selection', () => {
 	});
 });
 
+describe('VirtualTable row menu', () => {
+	it('right-click on a row selects it and opens the menu for that row; the header has none', async () => {
+		const openInEdit = vi.fn();
+		const rowMenu = vi.fn((i: number) => [
+			{ kind: 'item' as const, id: 'copy', label: 'Copy', run: () => {} },
+			{ kind: 'item' as const, id: 'edit', label: 'Open in Edit', run: () => openInEdit(i) }
+		]);
+		const t = table({ rowMenu });
+		expect(t.grid.closest('[data-native-menu]')).not.toBeNull();
+		const rightClick = (el: Element) =>
+			el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }));
+		const settle = async () => {
+			flushSync();
+			await new Promise((r) => setTimeout(r, 0));
+			flushSync();
+		};
+
+		rightClick(t.bodyRows()[4].querySelector('[role=gridcell]')!);
+		await settle();
+		expect(t.onselect).toHaveBeenLastCalledWith(new Set([4]), 4);
+		expect(rowMenu).toHaveBeenLastCalledWith(4);
+		const items = [...document.querySelectorAll('[role=menu] [role=menuitem]')] as HTMLElement[];
+		expect(items.map((i) => i.textContent?.trim())).toEqual(['Copy', 'Open in Edit']);
+		items[1].click();
+		await settle();
+		expect(openInEdit).toHaveBeenCalledWith(4);
+
+		rowMenu.mockClear();
+		rightClick(t.grid.querySelector('[role=columnheader]')!);
+		await settle();
+		expect(rowMenu).not.toHaveBeenCalled();
+		expect(document.querySelector('[role=menu]')).toBeNull();
+	});
+});
+
 describe('VirtualTable columns', () => {
 	it('header click cycles sort asc → desc → none', () => {
 		const t = table({ sort: null });
