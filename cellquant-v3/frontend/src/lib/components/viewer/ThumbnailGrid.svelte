@@ -31,7 +31,7 @@
 		<button
 			class="thumb-card"
 			class:selected={selected === img}
-			onclick={() => { selected = img; onSelect(img); }}
+			onclick={() => { if (current === undefined) selected = img; onSelect(img); }}
 		>
 			<img
 				src={thumbnailUrl(sessionId, condition, img)}

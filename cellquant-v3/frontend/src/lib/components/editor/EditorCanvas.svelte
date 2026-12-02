@@ -59,7 +59,8 @@
 		condition,
 		baseName,
 		kind = 'cell',
-		onready
+		onready,
+		onescape
 	}: {
 		sessionId: string;
 		condition: string;
@@ -67,6 +68,8 @@
 		kind?: MaskKind;
 		/** The opened image's view first drew complete (once per image): time to preload its neighbours. */
 		onready?: (info: OpenInfo) => void;
+		/** Esc reached the selection: true when the page used it (it ended cell stepping), so the selection stays. */
+		onescape?: () => boolean;
 	} = $props();
 
 	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
@@ -534,6 +537,11 @@
 		if (!action) return;
 		// Cells, images and conditions: the editor page's (Tab keeps its default outside the editor area).
 		if (NAV_ACTIONS.has(action)) return;
+		// Esc: a drawing in progress was cancelled above; next it ends cell stepping (the page's), then clears the selection.
+		if (action === 'clear-selection' && onescape?.()) {
+			e.preventDefault();
+			return;
+		}
 		if (action === 'pan-hold') {
 			// Space on a focused button presses it; anywhere else it is the pan key.
 			if (e.target instanceof HTMLButtonElement) return;

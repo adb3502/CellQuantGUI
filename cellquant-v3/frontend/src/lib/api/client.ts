@@ -1132,6 +1132,10 @@ export interface CellFlagsResponse {
 	flags: Record<string, string[]>;
 	/** The project has results at all (an image without rows may have had every cell rejected by QC). */
 	project_quantified: boolean;
+	/** `"ctcf"`, `"other"` (results without CTCF columns: Nellie's alone) or null. */
+	results_source?: string | null;
+	/** The saved mask is newer than the results (or they cannot be dated): stale. */
+	results_older_than_mask?: boolean;
 }
 
 /** A failure throws; its text is `apiErrorMessage(e)` (the engine's sentence). */

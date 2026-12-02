@@ -46,6 +46,7 @@ export type EditorAction =
 	| 'prev-cell'
 	| 'next-condition'
 	| 'prev-condition'
+	| 'leave-cell-stepping'
 	| `toggle-channel-${number}`;
 
 /** Moving between cells, images and conditions: the editor page runs these, not the canvas. */
@@ -58,7 +59,7 @@ export const NAV_ACTIONS: ReadonlySet<EditorAction> = new Set([
 	'prev-condition'
 ]);
 
-/** Cell steps take Tab and the arrows, so they act only while focus is in the editor area (the image or the cell list). */
+/** Cell steps: Tab on the image in cell-stepping mode, the arrows in the cell list. */
 export const CELL_NAV_ACTIONS: ReadonlySet<EditorAction> = new Set(['next-cell', 'prev-cell']);
 
 /** Actions that change the mask (refused on a view-only mask). */
@@ -79,8 +80,17 @@ export interface KeyBinding {
 	action: EditorAction;
 	/** Only while the brush or the eraser is (or is not) the active tool. */
 	when?: 'brush' | 'not-brush';
+	/**
+	 * Only in this mode (the caller says which: `actionFor`'s `ctx.mode`):
+	 * - `cell-stepping`: focus on the image, after Tab with a cell selected; Esc ends it;
+	 * - `cell-list`: focus in the cell list (a listbox: Tab leaves it as usual).
+	 * Rows without a mode match in every mode.
+	 */
+	mode?: KeyMode;
 	label: string;
 }
+
+export type KeyMode = 'cell-stepping' | 'cell-list';
 
 const channelKeys: KeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
 	keys: `Alt+${i + 1}`,
@@ -94,6 +104,7 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: '1', action: 'one-to-one', label: 'Zoom to 1:1' },
 	{ keys: 'H', action: 'toggle-masks', label: 'Show or hide masks' },
 	{ keys: 'O', action: 'cycle-mask-mode', label: 'Cycle fill, outline, both' },
+	{ keys: 'Esc', action: 'leave-cell-stepping', mode: 'cell-stepping', label: 'Leave cell stepping (after cancelling a drawing in progress)' },
 	{ keys: 'Esc', action: 'clear-selection', label: 'Clear the selection' },
 	{ keys: 'Del', action: 'delete', label: 'Delete the selected cells' },
 	{ keys: 'Backspace', action: 'delete', label: 'Delete the selected cells' },
@@ -121,10 +132,11 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'Ctrl+[', action: 'prev-condition', when: 'not-brush', label: 'First image of the previous condition' },
 	{ keys: 'Ctrl+PgDn', action: 'next-condition', when: 'brush', label: 'Next condition (while brushing)' },
 	{ keys: 'Ctrl+PgUp', action: 'prev-condition', when: 'brush', label: 'Previous condition (while brushing)' },
-	{ keys: 'Tab', action: 'next-cell', label: 'Next cell in the list (with the image or the list focused)' },
-	{ keys: 'Shift+Tab', action: 'prev-cell', label: 'Previous cell in the list' },
-	{ keys: 'Down', action: 'next-cell', label: 'Next cell in the list (with the image or the list focused)' },
-	{ keys: 'Up', action: 'prev-cell', label: 'Previous cell in the list' },
+	// Cell stepping (on the image): Tab with a cell selected starts it, Esc ends it; F6 is never taken.
+	{ keys: 'Tab', action: 'next-cell', mode: 'cell-stepping', label: 'Next cell in the list (cell stepping)' },
+	{ keys: 'Shift+Tab', action: 'prev-cell', mode: 'cell-stepping', label: 'Previous cell in the list (cell stepping)' },
+	{ keys: 'Down', action: 'next-cell', mode: 'cell-list', label: 'Next row of the cell list' },
+	{ keys: 'Up', action: 'prev-cell', mode: 'cell-list', label: 'Previous row of the cell list' },
 	...channelKeys
 ];
 
@@ -197,12 +209,13 @@ function chord(keys: string): Chord {
 	return c;
 }
 
-export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean }): EditorAction | null {
+export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean; mode?: KeyMode }): EditorAction | null {
 	if (ctx.typing || isTypingTarget(e.target)) return null;
 	const brushing = ctx.tool === 'brush' || ctx.tool === 'erase';
 	for (const b of KEYMAP) {
 		if (b.when === 'brush' && !brushing) continue;
 		if (b.when === 'not-brush' && brushing) continue;
+		if (b.mode !== undefined && b.mode !== ctx.mode) continue;
 		if (chordMatches(e, chord(b.keys))) return b.action;
 	}
 	return null;

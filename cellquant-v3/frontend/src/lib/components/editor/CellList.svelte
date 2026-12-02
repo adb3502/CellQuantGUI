@@ -20,7 +20,9 @@
 	 * Self-contained: the caller hands in the rows already sorted and filtered
 	 * (the same order Tab follows) and hears `onselect` / `onactivate`.
 	 */
+	import { untrack } from 'svelte';
 	import { hashColor, rgbToHex } from '$lib/editor/display';
+	import { actionFor } from '$lib/editor/keys';
 	import type { CellSort } from '$lib/editor/nav';
 	import type { CellStat } from '$lib/editor/protocol';
 
@@ -66,10 +68,11 @@
 
 	/** The single selected cell, kept in view when it changes (Tab, a click on the image). */
 	let focusId = $derived(selected.size === 1 ? selected.values().next().value! : null);
+	// Only when the selected cell changes: an edit (new rows) must not drag the list back to it.
 	$effect(() => {
 		const id = focusId;
 		if (id === null || !scroller) return;
-		const i = rows.findIndex((c) => c.id === id);
+		const i = untrack(() => rows.findIndex((c) => c.id === id));
 		if (i < 0) return;
 		const top = i * ROW_HEIGHT;
 		const el = scroller;
@@ -84,6 +87,19 @@
 		if (!additive) onactivate(id);
 	}
 
+	/** A listbox: Up and Down move to the next row (select and centre it), without wrapping. Tab leaves. */
+	function onkeydown(e: KeyboardEvent) {
+		const action = actionFor(e, { tool: 'select', typing: false, mode: 'cell-list' });
+		if (action !== 'next-cell' && action !== 'prev-cell') return;
+		e.preventDefault();
+		if (rows.length === 0) return;
+		const at = focusId === null ? -1 : rows.findIndex((c) => c.id === focusId);
+		const next = at < 0 ? 0 : at + (action === 'next-cell' ? 1 : -1);
+		if (next < 0 || next >= rows.length) return;
+		onselect(rows[next].id, false);
+		onactivate(rows[next].id);
+	}
+
 	function flagText(id: number): string {
 		return (flags.get(id) ?? []).map(flagLabel).join(', ');
 	}
@@ -91,7 +107,7 @@
 
 <div class="cell-list font-ui" data-testid="cell-list">
 	<div class="header">
-		<span class="count" data-testid="cell-list-count">
+		<span class="count" data-testid="cell-list-count" aria-live="polite">
 			{status ?? `${total} cells · ${flaggedCount} flagged`}
 		</span>
 		<div class="controls">
@@ -117,16 +133,17 @@
 		bind:this={scroller}
 		bind:clientHeight={height}
 		onscroll={() => (scrollTop = scroller?.scrollTop ?? 0)}
+		{onkeydown}
 		role="listbox"
 		aria-label="Cells"
 		aria-multiselectable="true"
+		aria-activedescendant={focusId === null ? undefined : `cell-row-${focusId}`}
 		tabindex="0"
-		data-editor-area
 	>
 		<div class="spacer" style="height: {rows.length * ROW_HEIGHT}px">
 			{#each visible as c, k (c.id)}
 				{@const text = flagText(c.id)}
-				<!-- svelte-ignore a11y_click_events_have_key_events (keys: Tab and the arrows, on the list) -->
+				<!-- svelte-ignore a11y_click_events_have_key_events (keys: Up and Down, on the list) -->
 				<div
 					class="row"
 					class:selected={selected.has(c.id)}
@@ -136,6 +153,7 @@
 					tabindex="-1"
 					aria-selected={selected.has(c.id)}
 					data-id={c.id}
+					id="cell-row-{c.id}"
 					onclick={(e) => click(e, c.id)}
 				>
 					<span class="swatch" style="background: {rgbToHex(hashColor(c.id))}"></span>

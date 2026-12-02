@@ -17,6 +17,7 @@ import {
 	cellOrder,
 	centreOnCell,
 	flagMap,
+	flagsNote,
 	imageList,
 	neighbours,
 	nextCell,
@@ -127,6 +128,24 @@ describe('cells', () => {
 	});
 });
 
+describe('the results note', () => {
+	const base = { quantified: true, stale: false, projectQuantified: true, resultsSource: 'ctcf', resultsOlder: false };
+	it('says what the results are, in each case', () => {
+		expect(flagsNote(base)).toBeNull();
+		expect(flagsNote({ ...base, stale: true })).toContain('edited after it was quantified');
+		expect(flagsNote({ ...base, stale: true, resultsOlder: true })).toContain('results are older than this mask');
+		expect(flagsNote({ ...base, quantified: false })).toBe(
+			'No results for this image: it was not quantified, or no cell in it passed QC.'
+		);
+		expect(flagsNote({ ...base, quantified: false, projectQuantified: false, resultsSource: null })).toBe(
+			'Not quantified yet: there are no outlier or QC flags.'
+		);
+		expect(flagsNote({ ...base, quantified: false, projectQuantified: false, resultsSource: 'other' })).toContain(
+			'only other analyses, such as Nellie'
+		);
+	});
+});
+
 describe('images and conditions', () => {
 	it('imageList lists a condition, and nothing for an unknown one', () => {
 		expect(imageList(CONDS, 'ctrl')).toEqual(['a1', 'a2', 'a3']);
@@ -184,19 +203,30 @@ describe('keys', () => {
 
 	it('Tab is not captured while typing', () => {
 		const ctx = { tool: 'select' as const, typing: false };
+		const stepping = { ...ctx, mode: 'cell-stepping' as const };
 		const tab = key({ key: 'Tab' }, input);
-		expect(actionFor(tab, ctx)).toBeNull();
+		expect(actionFor(tab, stepping)).toBeNull();
 		expect(cellNavAllowed(tab)).toBe(false);
-		// Outside the editor area (a toolbar button, the page) Tab moves focus as usual.
+		// Outside the image (a toolbar button, the page, the area itself) Tab moves focus as usual.
 		expect(cellNavAllowed(key({ key: 'Tab' }, toolbarButton))).toBe(false);
 		expect(cellNavAllowed(key({ key: 'Tab' }, document.body))).toBe(false);
-		// On the image or the cell list it steps through the cells.
-		const onArea = key({ key: 'Tab' }, area);
-		expect(cellNavAllowed(onArea)).toBe(true);
-		expect(actionFor(onArea, ctx)).toBe('next-cell');
-		expect(actionFor(key({ key: 'Tab', shiftKey: true }, area), ctx)).toBe('prev-cell');
-		expect(actionFor(key({ key: 'ArrowDown' }, area), ctx)).toBe('next-cell');
-		expect(actionFor(key({ key: 'ArrowUp' }, area), ctx)).toBe('prev-cell');
+		expect(cellNavAllowed(key({ key: 'Tab' }, area))).toBe(false);
+		// Only on the image (its canvas), and only in cell-stepping mode, is Tab a cell step.
+		const canvas = document.createElement('canvas');
+		area.append(canvas);
+		expect(cellNavAllowed(key({ key: 'Tab' }, canvas))).toBe(true);
+		expect(actionFor(key({ key: 'Tab' }, canvas), ctx)).toBeNull();
+		expect(actionFor(key({ key: 'Tab' }, canvas), stepping)).toBe('next-cell');
+		expect(actionFor(key({ key: 'Tab', shiftKey: true }, canvas), stepping)).toBe('prev-cell');
+		expect(actionFor(key({ key: 'Escape' }, canvas), stepping)).toBe('leave-cell-stepping');
+		expect(actionFor(key({ key: 'Escape' }, canvas), ctx)).toBe('clear-selection');
+		// The arrows are the cell list's (a listbox), nowhere else.
+		const list = { ...ctx, mode: 'cell-list' as const };
+		expect(actionFor(key({ key: 'ArrowDown' }, area), ctx)).toBeNull();
+		expect(actionFor(key({ key: 'ArrowDown' }, area), list)).toBe('next-cell');
+		expect(actionFor(key({ key: 'ArrowUp' }, area), list)).toBe('prev-cell');
+		expect(actionFor(key({ key: 'Tab' }, area), list)).toBeNull();
+		expect(actionFor(key({ key: 'F6' }, canvas), stepping)).toBeNull();
 	});
 
 	it('] and [ step images unless brushing; Ctrl steps conditions; PgDn while brushing', () => {

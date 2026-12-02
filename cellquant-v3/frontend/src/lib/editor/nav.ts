@@ -86,13 +86,41 @@ export function flagMap(r: CellFlagsResponse): Map<number, string[]> {
 	return m;
 }
 
-/** The editor area: the image and the cell list. Tab steps through cells only while focus is there. */
+/** What the engine said about an image's results (`/flags`), for the cell list's note. */
+export interface FlagsSummary {
+	quantified: boolean;
+	stale: boolean;
+	projectQuantified: boolean;
+	/** `"ctcf"`, `"other"` (results without CTCF columns, such as Nellie's alone) or null. */
+	resultsSource: string | null;
+	/** The mask is newer than the results (or they cannot be dated). */
+	resultsOlder: boolean;
+}
+
+/** The line under the cell list's header about the results, or null when there is nothing to say. */
+export function flagsNote(f: FlagsSummary): string | null {
+	if (f.quantified && f.resultsOlder) {
+		return 'The results are older than this mask: it was changed after it was quantified. QC rejections are not shown until it is quantified again.';
+	}
+	if (f.quantified && f.stale) {
+		return 'Results are out of date: this image was edited after it was quantified. QC rejections are not shown until it is quantified again.';
+	}
+	if (f.quantified) return null;
+	if (f.resultsSource === 'other') {
+		return 'This project has no CTCF results (only other analyses, such as Nellie): there are no outlier or QC flags.';
+	}
+	// Nothing records "quantified, every cell rejected by QC": both look like no rows.
+	if (f.projectQuantified) return 'No results for this image: it was not quantified, or no cell in it passed QC.';
+	return 'Not quantified yet: there are no outlier or QC flags.';
+}
+
+/** The editor area: the image's stage. Cell stepping happens only on its canvas. */
 export const EDITOR_AREA_ATTR = 'data-editor-area';
 
-/** Whether a cell step (Tab, Shift+Tab, the arrows) may take this key: focus is in the editor area and not in a text field. */
+/** Whether a key may be a cell step: focus is on the image itself (its canvas in the editor area), not in a text field. */
 export function cellNavAllowed(e: KeyboardEvent): boolean {
 	const t = e.target;
-	if (!(t instanceof Element) || isTypingTarget(t)) return false;
+	if (!(t instanceof HTMLCanvasElement) || isTypingTarget(t)) return false;
 	return t.closest(`[${EDITOR_AREA_ATTR}]`) !== null;
 }
 

@@ -113,10 +113,49 @@ describe('CellList', () => {
 		unmount(c);
 	});
 
-	it('the list is the editor area (Tab steps cells there); the controls are not', () => {
+	it('a listbox: Up and Down move between rows (select and centre); Tab leaves as usual', () => {
+		const { c, onselect, onactivate } = render({ selected: new Set([2]) });
+		const box = target.querySelector('[role="listbox"]') as HTMLElement;
+		expect(box.hasAttribute('data-editor-area')).toBe(false);
+		expect(box.getAttribute('aria-activedescendant')).toBe('cell-row-2');
+		const press = (key: string, extra: KeyboardEventInit = {}) => {
+			const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra });
+			box.dispatchEvent(e);
+			return e.defaultPrevented;
+		};
+		expect(press('ArrowDown')).toBe(true);
+		expect(onselect).toHaveBeenLastCalledWith(3, false);
+		expect(onactivate).toHaveBeenLastCalledWith(3);
+		expect(press('ArrowUp')).toBe(true);
+		expect(onselect).toHaveBeenLastCalledWith(1, false);
+		expect(press('Tab')).toBe(false);
+		expect(press('Tab', { shiftKey: true })).toBe(false);
+		expect(press('F6')).toBe(false);
+		unmount(c);
+	});
+
+	it('Down with nothing selected goes to the first row; the ends do not wrap', () => {
+		const { c, onselect } = render({ selected: new Set([5]) });
+		const box = target.querySelector('[role="listbox"]') as HTMLElement;
+		box.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+		expect(onselect).not.toHaveBeenCalled();
+		unmount(c);
+		const r = render({});
+		const box2 = target.querySelector('[role="listbox"]') as HTMLElement;
+		box2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+		expect(r.onselect).toHaveBeenLastCalledWith(1, false);
+		unmount(r.c);
+	});
+
+	it('the count is announced politely', () => {
 		const { c } = render({});
-		expect(target.querySelector('[role="listbox"]')!.hasAttribute('data-editor-area')).toBe(true);
-		expect(target.querySelector('select')!.closest('[data-editor-area]')).toBeNull();
+		expect(target.querySelector('[data-testid="cell-list-count"]')!.getAttribute('aria-live')).toBe('polite');
+		unmount(c);
+	});
+
+	it('the controls are outside the list', () => {
+		const { c } = render({});
+		expect(target.querySelector('select')!.closest('[role="listbox"]')).toBeNull();
 		unmount(c);
 	});
 

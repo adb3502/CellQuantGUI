@@ -25,9 +25,13 @@
 	import CellList from '$components/editor/CellList.svelte';
 	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
 	import {
-		cellNavAllowed, cellOrder, flagMap, neighbours, nextCell, openKey, Preloader,
-		stepCondition, stepImage, type CellSort, type NavTarget
+		cellOrder, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
+		stepCondition, stepImage, type CellSort, type FlagsSummary, type NavTarget
 	} from '$lib/editor/nav';
+	import {
+		cellKey, FrameCoalescer, NavGuard, StepCoalescer, STEPPING_OFF, STEPPING_ON,
+		type LeavePath, type LeaveTarget
+	} from '$lib/editor/nav-guard';
 	import type { CellStat, OpenInfo } from '$lib/editor/protocol';
 	import { editor, saveStates, select, setFlagState } from '$lib/editor/state';
 
@@ -78,7 +82,7 @@
 	async function handleImageSelect(baseName: string) {
 		if (!$sessionId || !$selectedCondition) return;
 		if (desktop) {
-			void navigate({ condition: $selectedCondition, base: baseName });
+			void navigate({ condition: $selectedCondition, base: baseName }, 'thumbnail');
 			return;
 		}
 		selectedImage = baseName;
@@ -172,6 +176,7 @@
 	}
 
 	// ── Task 9: cell list, flags, and moving between cells, images and conditions ──
+	// The rules live in lib/editor/nav.ts and nav-guard.ts (tested); this wires them to the page.
 
 	/** The image to show once a condition change lands (stepping into another condition). */
 	let pendingImage: string | null = null;
@@ -195,7 +200,7 @@
 	const NO_FLAGS: ReadonlyMap<number, string[]> = new Map();
 	let cellSort = $state<CellSort>('id');
 	let onlyFlagged = $state(false);
-	let flagInfo = $state<{ handle: number; flags: Map<number, string[]>; quantified: boolean; stale: boolean; projectQuantified: boolean } | null>(null);
+	let flagInfo = $state<({ handle: number; flags: Map<number, string[]> } & FlagsSummary) | null>(null);
 	let flagsError = $state<{ handle: number; text: string } | null>(null);
 
 	// Deriveds keep their value when it is equal, so a pan (a new editor state) recomputes nothing below.
@@ -217,15 +222,7 @@
 	let listNote = $derived.by(() => {
 		if (currentKind !== null && currentKind !== 'cell') return 'Outlier and QC flags are for the cell mask.';
 		if (flagsError && flagsError.handle === currentHandle) return flagsError.text;
-		const f = flagInfo && flagInfo.handle === currentHandle ? flagInfo : null;
-		if (!f) return null;
-		if (f.quantified && f.stale) {
-			return 'Results are out of date: this image was edited after it was quantified. QC rejections are not shown until it is quantified again.';
-		}
-		if (f.quantified) return null;
-		// Nothing records "quantified, every cell rejected by QC": both look like no rows.
-		if (f.projectQuantified) return 'No results for this image: it was not quantified, or no cell in it passed QC.';
-		return 'Not quantified yet: there are no outlier or QC flags.';
+		return flagInfo && flagInfo.handle === currentHandle ? flagsNote(flagInfo) : null;
 	});
 
 	// The flags (and Only flagged) go to the renderer: flagged cells are marked, the rest dimmed when only flagged ones are shown.
@@ -257,78 +254,149 @@
 			const r = await getCellFlags(sid, cond, base);
 			if (get(editor).handle !== h) return;
 			flagsError = null;
-			flagInfo = { handle: h, flags: flagMap(r), quantified: r.quantified, stale: r.stale, projectQuantified: r.project_quantified };
+			flagInfo = {
+				handle: h,
+				flags: flagMap(r),
+				quantified: r.quantified,
+				stale: r.stale,
+				projectQuantified: r.project_quantified,
+				resultsSource: r.results_source ?? null,
+				resultsOlder: r.results_older_than_mask ?? false
+			};
 		} catch (e) {
 			if (get(editor).handle !== h) return;
 			flagsError = { handle: h, text: apiErrorMessage(e, 'Could not read the outlier and QC flags') };
 		}
 	}
 
-	/** The cell after or before the selected one in the list's order: select it and centre on it. */
+	// Leaving the image (keys, thumbnails, the condition list, the cell list): guarded in nav-guard.ts.
+	const guard = new NavGuard({
+		canvas: () => canvasRef,
+		current: () => ({
+			handle: get(editor).handle,
+			label: $selectedCondition && selectedImage ? `${$selectedCondition}/${selectedImage}` : null
+		}),
+		adopt: (t) =>
+			t.base === null || !$sessionId
+				? Promise.resolve()
+				: preloader.adopt(openKey({ session_id: $sessionId, condition: t.condition, base_name: t.base, kind: 'cell' })),
+		apply: (t) => {
+			if (t.condition !== $selectedCondition) {
+				pendingImage = t.base;
+				selectedCondition.set(t.condition);
+			} else {
+				selectedImage = t.base;
+			}
+		},
+		toast: (m) => showToast(m, 'info'),
+		saveStates: () => get(saveStates)
+	});
+	/** Bumped when the guard records a leave, so the notices are read again. */
+	let leaveTick = $state(0);
+	let leaveNotices = $derived.by(() => {
+		void $saveStates;
+		void leaveTick;
+		return guard.notices(currentHandle);
+	});
+
+	async function navigate(t: LeaveTarget | null, path: LeavePath) {
+		if (t && t.base !== null) navTarget = { condition: t.condition, base: t.base };
+		const r = await guard.navigate(t, path);
+		if (r === 'applied') leaveTick++;
+		return r;
+	}
+
+	/** The condition list: guarded like any other way out of the image. */
+	async function onConditionPicked(e: Event) {
+		const el = e.currentTarget as HTMLSelectElement;
+		const value = el.value || null;
+		if (!desktop || value === null) {
+			selectedCondition.set(value);
+			return;
+		}
+		const r = await navigate({ condition: value, base: null }, 'condition');
+		if (r !== 'applied') el.value = $selectedCondition ?? '';
+	}
+
+	// ── cells ──
+
+	/** Cell stepping: a mode of the image (Tab with a cell selected starts it, Esc ends it). */
+	let cellStepping = $state(false);
+	let steppingAnnouncement = $state('');
+	const centring = new FrameCoalescer<[number, number, number, number]>((bbox) => canvasRef?.centreOn(bbox));
+
+	function setStepping(on: boolean) {
+		if (on === cellStepping) return;
+		cellStepping = on;
+		steppingAnnouncement = on ? STEPPING_ON : STEPPING_OFF;
+	}
+
+	/** Esc from the canvas (after a drawing in progress was cancelled): end cell stepping first. */
+	function leaveStepping(): boolean {
+		if (!cellStepping) return false;
+		setStepping(false);
+		return true;
+	}
+
+	/** The cell after or before the selected one in the list's order: select it at once, centre on the next frame. */
 	function stepCell(dir: 1 | -1) {
-		if (canvasRef?.busy()) return;
+		if (!guard.stepAllowed()) return;
 		const sel = get(editor).selection;
 		const current = sel.size === 1 ? sel.values().next().value! : null;
 		const next = nextCell(order, current, dir);
 		if (!next) return;
 		select(next.id, false);
-		canvasRef?.centreOn(next.bbox);
+		centring.push(next.bbox);
 	}
 
+	/** A cell list row was clicked or reached with the arrows: centre on it (refused mid-stroke). */
 	function activateCell(id: number) {
+		if (!guard.stepAllowed()) return;
 		const c = cells.find((x) => x.id === id);
-		if (c) canvasRef?.centreOn(c.bbox);
+		if (c) centring.push(c.bbox);
 	}
+
+	function selectFromList(id: number, additive: boolean) {
+		if (canvasRef?.busy()) return; // activateCell says why
+		select(id, additive);
+	}
+
+	// ── images and conditions: one open for a press, the last one for a held key ──
+
+	let steppingTo = $state<string | null>(null);
+	const stepper = new StepCoalescer<LeaveTarget>(
+		(t) => void navigate(t, 'key'),
+		(t) => (steppingTo = t && t.condition === $selectedCondition ? t.base : null)
+	);
 
 	function handleNavKey(e: KeyboardEvent) {
-		const action = actionFor(e, { tool: get(editor).tool, typing: false });
-		if (!action || !NAV_ACTIONS.has(action)) return;
-		if (CELL_NAV_ACTIONS.has(action)) {
-			// Tab moves focus as usual outside the image and the cell list, and in text fields.
-			if (!cellNavAllowed(e)) return;
+		const c = cellKey(e, {
+			stepping: cellStepping,
+			hasSelection: get(editor).selection.size > 0,
+			cellCount: order.length,
+			tool: get(editor).tool
+		});
+		if (c.kind === 'step') {
 			e.preventDefault();
-			stepCell(action === 'next-cell' ? 1 : -1);
+			setStepping(true);
+			stepCell(c.dir);
 			return;
 		}
+		if (!c.stepping && cellStepping) setStepping(false);
+		const action = actionFor(e, { tool: get(editor).tool, typing: false });
+		if (!action || !NAV_ACTIONS.has(action) || CELL_NAV_ACTIONS.has(action)) return;
 		e.preventDefault();
-		const from = navTarget ?? ($selectedCondition && selectedImage ? { condition: $selectedCondition, base: selectedImage } : null);
+		const pending = stepper.target;
+		const from =
+			pending ?? navTarget ?? ($selectedCondition && selectedImage ? { condition: $selectedCondition, base: selectedImage } : null);
 		const cond = from?.condition ?? $selectedCondition;
 		const base = from?.base ?? null;
-		switch (action) {
-			case 'next-image':
-			case 'prev-image':
-				void navigate(stepImage($conditions, cond, base, action === 'next-image' ? 1 : -1));
-				break;
-			case 'next-condition':
-			case 'prev-condition':
-				void navigate(stepCondition($conditions, cond, action === 'next-condition' ? 1 : -1));
-				break;
-		}
-	}
-
-	/**
-	 * Open another image: the tool's last strokes reach Rust first, its
-	 * preview (if any) is handed to the canvas, which saves and closes the
-	 * image it leaves (Task 5: never lost; a failing save stays in the journal).
-	 */
-	async function navigate(t: NavTarget | null) {
-		if (!t || !$sessionId) return;
-		if (canvasRef?.busy()) {
-			showToast('Finish the stroke or shape first', 'info');
-			return;
-		}
-		navTarget = t;
-		const sid = $sessionId;
-		await canvasRef?.settle();
-		await preloader.adopt(openKey({ session_id: sid, condition: t.condition, base_name: t.base, kind: 'cell' }));
-		if (sid !== $sessionId) return;
-		noteLeaving();
-		if (t.condition !== $selectedCondition) {
-			pendingImage = t.base;
-			selectedCondition.set(t.condition);
-		} else {
-			selectedImage = t.base;
-		}
+		const dir = action === 'next-image' || action === 'next-condition' ? 1 : -1;
+		const target =
+			action === 'next-image' || action === 'prev-image'
+				? stepImage($conditions, cond, base, dir)
+				: stepCondition($conditions, cond, dir);
+		stepper.press(target, e.repeat); // the guard refuses it mid-drawing
 	}
 
 	/** The open image's two neighbours, once its own view is drawn complete. */
@@ -345,38 +413,9 @@
 			currentHandle: () => get(editor).handle
 		});
 	}
-
-	// Images left behind whose save is failing: allowed (the journal holds the edits), and said so.
-	let leftBehind = $state<Map<number, string>>(new Map());
-
-	function noteLeaving() {
-		const h = get(editor).handle;
-		if (h === null || !$selectedCondition || !selectedImage) return;
-		const next = new Map<number, string>();
-		for (const [k, label] of leftBehind) {
-			const state = $saveStates.get(k)?.state;
-			if (state && state !== 'clean' && state !== 'saved') next.set(k, label);
-		}
-		next.set(h, `${$selectedCondition}/${selectedImage}`);
-		leftBehind = next;
-	}
-
-	let leaveNotices = $derived.by(() => {
-		const out: string[] = [];
-		for (const [h, label] of leftBehind) {
-			if (h === currentHandle) continue;
-			const ev = $saveStates.get(h);
-			if (ev?.state === 'error') {
-				out.push(`${label} is not saved yet${ev.message ? ` (${ev.message})` : ''}. Its edits are kept in its edit journal and are saved as soon as possible.`);
-			} else if (ev?.state === 'conflict') {
-				out.push(`${label}: its mask changed on disk while it had unsaved edits. The edits are kept; open it again to choose.`);
-			}
-		}
-		return out;
-	});
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onkeyup={() => desktop && stepper.release()} />
 
 <div class="page-editor">
 	{#if !desktop}
@@ -428,7 +467,7 @@
 		<div class="image-sidebar">
 			<div class="sidebar-section">
 				<label class="sidebar-label font-ui">Condition</label>
-				<select class="sidebar-select font-ui" bind:value={$selectedCondition}>
+				<select class="sidebar-select font-ui" value={$selectedCondition} onchange={onConditionPicked}>
 					<option value={null}>Select...</option>
 					{#each $conditions as cond}
 						<option value={cond.name}>{cond.name}</option>
@@ -444,7 +483,7 @@
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							images={currentImages}
-							current={selectedImage}
+							current={steppingTo ?? selectedImage}
 							onSelect={handleImageSelect}
 						/>
 					</div>
@@ -468,6 +507,7 @@
 							condition={$selectedCondition}
 							baseName={selectedImage}
 							onready={preloadNeighbours}
+							onescape={leaveStepping}
 						/>
 					{:else}
 						<div class="placeholder font-ui">
@@ -476,6 +516,16 @@
 						</div>
 					{/if}
 				</div>
+				{#if selectedImage}
+					<div class="canvas-hints font-ui" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'}>
+						{#if cellStepping}
+							Cell stepping — Tab / Shift+Tab: next / previous cell · Esc: stop (Tab then moves between controls)
+						{:else}
+							Tab on the image with a cell selected: step through cells · ] / [: next / previous image · Ctrl+] / Ctrl+[: condition
+						{/if}
+					</div>
+				{/if}
+				<div class="sr-only" role="status" aria-live="polite" data-testid="stepping-status">{steppingAnnouncement}</div>
 			</div>
 			<div class="channel-sidebar">
 				<ChannelPanel />
@@ -491,7 +541,7 @@
 							bind:onlyFlagged
 							status={listStatus}
 							note={listNote}
-							onselect={(id, additive) => select(id, additive)}
+							onselect={selectFromList}
 							onactivate={activateCell}
 						/>
 					</div>
@@ -570,6 +620,30 @@
 
 	.nav-notice p {
 		margin: 0;
+	}
+
+	.canvas-hints {
+		padding: 4px 12px;
+		border-top: 1px solid var(--border);
+		background: var(--bg-elevated);
+		color: var(--text-muted);
+		font-size: 11px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.canvas-hints[data-stepping='on'] {
+		color: var(--text);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
 
 	.page-editor {
