@@ -15,6 +15,7 @@ import {
 	type EditOp,
 	type EditResult,
 	type FlushReport,
+	type MenuOp,
 	type JournalEvent,
 	type MemStats,
 	type OpenInfo,
@@ -86,6 +87,16 @@ async function editCall(cmd: string, args: Record<string, unknown>): Promise<Edi
 /** Apply an edit (`EditOp`). A view-only store rejects with `ViewOnly`; edits wait for the cell index. */
 export function edit(handle: number, op: EditOp): Promise<EditResult> {
 	return editCall('editor_edit', { handle, op });
+}
+
+/**
+ * Run a Mask-menu operation on the whole image and apply its result as one
+ * undoable edit. The engine does the work, which takes as long as the image is
+ * large: the promise settles when it is done, and panning goes on meanwhile.
+ * Unsaved edits are saved first, so the operation sees what the person sees.
+ */
+export function runOp(handle: number, req: MenuOp): Promise<EditResult> {
+	return editCall('editor_run_op', { handle, req });
 }
 
 /**

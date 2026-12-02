@@ -274,6 +274,28 @@ export interface EditMeta {
 	coarse_invalid: [number, number, number][];
 	/** Why nothing changed, for the person; null when something did. */
 	message: string | null;
+	/**
+	 * The edit changed too much for patches (a whole-image menu operation):
+	 * there are none, and the labels are refetched. Absent when false.
+	 */
+	resync?: boolean;
+}
+
+/** A Mask-menu operation, run on the whole mask by the engine (`mod.rs` `MenuOp`). */
+export type MenuOpKind = 'dilate' | 'erode' | 'smooth' | 'fill_holes' | 'clean_small';
+
+export interface MenuOp {
+	op: MenuOpKind;
+	/** The cells to act on; empty or absent: every cell. */
+	cell_ids?: number[];
+	/** Dilate and erode: pixels, 1 to 100. */
+	iterations?: number;
+	/** Smooth: strength in whole pixels (at least 1, at most 50). */
+	sigma?: number;
+	/** Fill holes: only holes up to this many pixels; absent: every hole. */
+	max_hole_size?: number | null;
+	/** Remove small cells: the area below which a cell goes. */
+	min_size?: number;
 }
 
 /**

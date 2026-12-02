@@ -16,6 +16,7 @@ const core = vi.hoisted(() => ({
 	edit: vi.fn(),
 	undo: vi.fn(),
 	redo: vi.fn(),
+	runOp: vi.fn(),
 	endStroke: vi.fn(),
 	save: vi.fn(),
 	onSaveEvent: vi.fn(async () => () => {})
@@ -457,4 +458,109 @@ describe('EditorCanvas', () => {
 		expect(get(toasts).some((t) => t.message.includes('texture upload failed'))).toBe(true);
 		unmount(app);
 	});
+	describe('Mask-menu operations', () => {
+		const op = { op: 'dilate', cell_ids: [], iterations: 2 } as const;
+		const run = (app: unknown, req = op) => (app as { runMaskOp: (r: typeof op) => void }).runMaskOp(req);
+		const opResult = (over: Partial<EditResult['meta']> = {}, patches: EditResult['patches'] = []): EditResult => ({
+			meta: {
+				edit_id: 4,
+				label: 'Dilate 2 px (all cells)',
+				changed: [{ id: 8, index: 1, area: 9, bbox: [0, 0, 3, 3] }],
+				removed: [],
+				new_indices: [],
+				max_id: 8,
+				dirty: true,
+				coarse_invalid: [],
+				message: null,
+				...over
+			},
+			patches
+		});
+
+		it('runs in Rust on the whole image, switches the other edits off until it is done, then applies its result', async () => {
+			toasts.set([]);
+			const app = await openWithCell();
+			const pending = deferred<EditResult>();
+			core.runOp.mockReturnValue(pending.promise);
+			run(app);
+			await settle();
+			expect(core.runOp).toHaveBeenCalledWith(6, op);
+			expect(get(editor).opRunning).toBe('dilate');
+			// Editing is refused meanwhile, with a plain message and no IPC.
+			press({ key: 'Delete', code: 'Delete' });
+			await settle();
+			expect(core.edit).not.toHaveBeenCalled();
+			expect(get(toasts).map((t) => t.message)).toContain('A mask operation is still running on this image');
+			// A second operation is refused too.
+			run(app);
+			await settle();
+			expect(core.runOp).toHaveBeenCalledTimes(1);
+			// Panning and zooming are not.
+			const canvas = target.querySelector('canvas')!;
+			canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
+
+			pending.resolve(opResult({}, [{ tx: 0, ty: 0, x: 1, y: 1, w: 1, h: 1, data: new Uint32Array(1) }]));
+			await settle();
+			expect(get(editor).opRunning).toBeNull();
+			expect(patchSpy).toHaveBeenCalledTimes(1);
+			expect(get(editor).cells?.cells.map((c) => c.area)).toEqual([9]);
+			expect(get(toasts).map((t) => t.message)).toContain('Dilate 2 px (all cells)');
+			unmount(app);
+		});
+
+		it('a result too large for patches refetches every label tile and the cell list', async () => {
+			const app = await openWithCell();
+			tileCache.put(tileKey(0, 0, 0, 0), { layer: 0, level: 0, tx: 0, ty: 0, w: 400, h: 300, apron: 1, data: new Uint32Array(402 * 302) });
+			core.runOp.mockResolvedValue(opResult({ resync: true, coarse_invalid: [[1, 0, 0]] }));
+			const cellsCalls = core.getCells.mock.calls.length;
+			const fetched = core.fetchTiles.mock.calls.length;
+			run(app);
+			await settle();
+			expect(patchSpy).not.toHaveBeenCalled();
+			expect(dropLabelsSpy).toHaveBeenCalled();
+			expect(tileCache.has(tileKey(0, 0, 0, 0))).toBe(false);
+			expect(core.getCells.mock.calls.length).toBe(cellsCalls + 1);
+			// No time spent fetching the coarse tiles one by one first: everything is refetched as frames need it.
+			const asked = core.fetchTiles.mock.calls.slice(fetched).flatMap(([, reqs]) => reqs as { layer: number; level: number }[]);
+			expect(asked.every((r) => r.layer !== 0 || r.level === 0)).toBe(true);
+			expect(get(editor).opRunning).toBeNull();
+			unmount(app);
+		});
+
+		it('an operation that changes nothing says so, and an engine error is reported and releases the image', async () => {
+			toasts.set([]);
+			const app = await openWithCell();
+			core.runOp.mockResolvedValueOnce(opResult({ edit_id: 0, label: '', changed: [], message: 'Fill holes changed nothing' }));
+			run(app);
+			await settle();
+			expect(get(toasts).map((t) => t.message)).toEqual(['Fill holes changed nothing']);
+			expect(patchSpy).not.toHaveBeenCalled();
+			expect(get(editor).opRunning).toBeNull();
+
+			core.runOp.mockRejectedValueOnce({ kind: 'EngineUnavailable', message: 'the engine did not answer' });
+			run(app);
+			await settle();
+			expect(get(toasts).map((t) => t.message)).toContain('Could not run the operation: the analysis engine is not running.');
+			expect(get(editor).opRunning).toBeNull();
+			// The image takes edits again.
+			core.edit.mockResolvedValue(deleteResult());
+			press({ key: 'Delete', code: 'Delete' });
+			await settle();
+			expect(core.edit).toHaveBeenCalledTimes(1);
+			unmount(app);
+		});
+
+		it('a view-only mask refuses it without IPC', async () => {
+			toasts.set([]);
+			core.openImage.mockResolvedValue({ ...info(7), editable: false, view_only_reason: 'the output folder cannot be written' });
+			const app = mount(EditorCanvas, { target, props });
+			await settle();
+			run(app);
+			await settle();
+			expect(core.runOp).not.toHaveBeenCalled();
+			expect(get(editor).opRunning).toBeNull();
+			unmount(app);
+		});
+	});
 });
+

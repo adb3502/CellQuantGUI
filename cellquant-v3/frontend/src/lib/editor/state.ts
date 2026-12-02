@@ -43,6 +43,8 @@ export interface EditorState {
 	onlyFlagged: boolean;
 	/** Why this mask cannot be edited, when it cannot (not for previews). */
 	viewOnly: string | null;
+	/** The Mask-menu operation running on this image, if one is; its edit actions are off meanwhile. */
+	opRunning: string | null;
 }
 
 function empty(): EditorState {
@@ -59,7 +61,8 @@ function empty(): EditorState {
 		cellsReady: false,
 		flags: new Set(),
 		onlyFlagged: false,
-		viewOnly: null
+		viewOnly: null,
+		opRunning: null
 	};
 }
 

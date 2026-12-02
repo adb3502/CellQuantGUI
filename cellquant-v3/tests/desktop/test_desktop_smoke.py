@@ -803,6 +803,74 @@ def test_editor_saves_a_deleted_cell_to_the_mask_file(app, project):
     assert page.console_errors() == []
 
 
+def _mask_menu_run(page, label: str, value: str | None = None):
+    """Open the toolbar's Mask menu, optionally type the operation's parameter, and press its button."""
+    if not page.eval("!!document.getElementById('mask-menu-panel')"):
+        state = page.eval("(() => { const b = document.querySelector('.mask-menu button[aria-haspopup]');"
+                          " return b ? {disabled: b.disabled, expanded: b.getAttribute('aria-expanded')} : null; })()")
+        toolbar = page.eval("document.querySelector('.editor-toolbar').innerText")
+        assert state and not state["disabled"], f"the Mask button: {state}; toolbar: {toolbar!r}"
+        page.eval("document.querySelector('.mask-menu button[aria-haspopup]').click()")
+        page.wait_for("!!document.getElementById('mask-menu-panel')", "the Mask menu")
+    if value is not None:
+        page.eval("((label, value) => { const row = [...document.querySelectorAll('#mask-menu-panel .row')]"
+                  ".find((r) => r.querySelector('.run').textContent.trim() === label);"
+                  " const input = row.querySelector('input'); input.value = value;"
+                  " input.dispatchEvent(new Event('input', {bubbles: true})); })(%s, %s)" % (json.dumps(label), json.dumps(value)))
+    page.eval("((label) => [...document.querySelectorAll('#mask-menu-panel .row .run')]"
+              ".find((b) => b.textContent.trim() === label).click())(%s)" % json.dumps(label))
+
+
+def test_editor_mask_menu_dilates_the_whole_image_as_one_undoable_edit_that_saves(app, project):
+    """Mask > Dilate through the real engine: Working... shows and the other edits are off meanwhile, the
+    result lands in Rust and in the webview's tiles as ONE edit, the autosave writes exactly what the
+    engine's dilate gives, and one undo takes it all back (and saves that too)."""
+    import numpy as np
+    from cellquant.editor.ops import apply_op
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "earlier edits to be saved", timeout=30)
+    before = np.load(mask_file)
+    expected = apply_op(before, "dilate", [], iterations=2)
+    assert not np.array_equal(expected, before), "the dilate must change something for this test to mean anything"
+    y, x = (int(v) for v in np.argwhere(expected != before)[0])  # a background pixel the dilate gives to a cell
+    assert _rust_pick(page, x, y) == int(before[y, x]) == 0
+
+    try:
+        _mask_menu_run(page, "Dilate", "2")
+        page.wait_for(f"{SAVE_STATE} === 'dirty' || {SAVE_STATE} === 'saving' || {SAVE_STATE} === 'saved'",
+                      "the operation's edit", timeout=120)
+        page.wait_for("!document.querySelector('.mask-menu [role=status]')", "Working... to end", timeout=120)
+        assert _rust_pick(page, x, y) == int(expected[y, x]) != 0
+        sx, sy = _screen_point(page, x, y)
+        assert page.eval("window.__cqEditor.pick(%f, %f)" % (sx, sy)) == int(expected[y, x])
+
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=60)
+        after = np.load(mask_file)
+        assert after.dtype == before.dtype and np.array_equal(after, expected), "the file is exactly the engine's dilate"
+        assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
+        staged = app.cache / "editor-staged"
+        assert not [p for p in staged.glob("*.npy") if not p.name.startswith("cq-base-")], "the staged result was deleted"
+
+        _key(page, "z", "KeyZ", ctrl=True)  # one undo takes back the whole operation
+        page.wait_for(f"window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle, x: {x}, y: {y}}})"
+                      ".then((v) => v === 0)", "the dilate undone", timeout=30)
+        page.wait_for(f"{SAVE_STATE} === 'dirty' || {SAVE_STATE} === 'saving' || {SAVE_STATE} === 'saved'", "the undo's save")
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave of the undo", timeout=60)
+        assert np.array_equal(np.load(mask_file), before), "one undo took back the whole operation"
+    finally:
+        # A failure part-way must not leave the dilate in the image for the tests after this one.
+        try:
+            if _rust_pick(page, x, y) != 0:
+                page.eval("window.__TAURI_INTERNALS__.invoke('editor_undo', {handle: window.__cqEditor.info().handle}).then(() => 0)")
+        except Exception as cleanup:  # noqa: BLE001
+            print(f"cleanup after the mask menu test: {cleanup}")
+    assert page.console_errors() == []
+
+
 def _drag_image(page, points: list[tuple[int, int]], alt: bool = False):
     """A real left-button drag (CDP mouse input) through image pixels `points`, then the mouse leaves."""
     def client(x, y):

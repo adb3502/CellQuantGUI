@@ -15,13 +15,16 @@
 //! `mask_utils` is `(row, col)`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::File;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::history::{History, HistoryEntry, TileDiff};
 use super::labels::LabelTile;
+use super::npy::{self, NpyHeader};
 use super::protocol::{self, LabelPatch};
 use super::pyramid::{PixelType, Pyramid, TileData, TILE};
 use super::raster::{self, Region};
@@ -130,6 +133,10 @@ pub struct EditMeta {
     /// For the person: why nothing changed (`edit_id` 0), or a note on an
     /// edit that was made ("Region was larger than 4096 px and was cut off").
     pub message: Option<String>,
+    /// The edit changed too much for `patches` to carry it (a whole-image
+    /// menu operation): there are none, and the webview refetches the labels.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resync: bool,
 }
 
 /// What `editor_edit`, `editor_undo` and `editor_redo` return.
@@ -383,6 +390,10 @@ fn nothing(store: &Store, history: &History, message: &str) -> EditResult {
 }
 
 /// The result when nothing changed, with or without a reason for the person.
+pub(crate) fn unchanged_result(store: &Store, history: &History, message: Option<String>) -> EditResult {
+    unchanged(store, history, message)
+}
+
 fn unchanged(store: &Store, history: &History, message: Option<String>) -> EditResult {
     EditResult {
         meta: EditMeta {
@@ -395,6 +406,7 @@ fn unchanged(store: &Store, history: &History, message: Option<String>) -> EditR
             dirty: history.is_dirty(),
             coarse_invalid: Vec::new(),
             message,
+            resync: false,
         },
         patches: Vec::new(),
     }
@@ -528,6 +540,7 @@ impl Applied {
                 dirty: history.is_dirty(),
                 coarse_invalid: std::mem::take(&mut self.coarse_invalid),
                 message: None,
+                resync: false,
             },
             patches: std::mem::take(&mut self.patches),
         }
@@ -1173,4 +1186,206 @@ fn window_plane<T: Copy + Default>(
         }
     }
     Ok(plane)
+}
+
+// ── whole-image menu operations ──────────────────────────
+
+/// Pixels of changes written into the store at a time while a staged result
+/// is applied (32 MB of old and new values): memory stays at this and one
+/// 256-row band of the result however large the image is.
+pub static STAGE_BATCH_PX: AtomicUsize = AtomicUsize::new(4 << 20);
+/// Pixels of patches an edit result carries to the webview at most (16 MB).
+/// Past this a result carries none and says `resync`. (Both are variables
+/// only so that tests can make small images take the large-image paths.)
+pub static STAGE_PATCH_PX: AtomicUsize = AtomicUsize::new(4 << 20);
+
+/// A whole mask the engine computed, opened for reading. Closed when dropped.
+pub(crate) struct StagedMask {
+    file: File,
+    hdr: NpyHeader,
+}
+
+/// Open the staged result at `path` for an image of `width` x `height`: a
+/// 2-D integer `.npy` of exactly that size whose file is exactly as long as
+/// its header says. Anything else is `Invalid`.
+pub(crate) fn open_staged(path: &Path, width: u32, height: u32) -> Result<StagedMask, EditorError> {
+    let file = File::open(path)?;
+    let hdr = npy::read_header(&file)?;
+    if (hdr.width, hdr.height) != (width, height) {
+        return Err(EditorError::Invalid(format!(
+            "the operation's result is {}x{} but the image is {width}x{height}",
+            hdr.width, hdr.height
+        )));
+    }
+    let needed = u64::from(width) * u64::from(height) * hdr.dtype.size() as u64 + hdr.data_offset;
+    if file.metadata()?.len() != needed {
+        return Err(EditorError::Invalid("the operation's result file is not the size its header says".into()));
+    }
+    Ok(StagedMask { file, hdr })
+}
+
+/// What a whole-image result adds up to over its batches.
+#[derive(Default)]
+struct Merged {
+    diffs: Vec<TileDiff>,
+    patches: Vec<LabelPatch>,
+    patch_px: usize,
+    /// Patches were dropped: the webview refetches.
+    resync: bool,
+    ids: BTreeSet<u32>,
+    coarse: BTreeSet<(u8, u32, u32)>,
+}
+
+impl Merged {
+    fn add(&mut self, batch: Applied) {
+        self.ids.extend(batch.set.iter().map(|c| c.id));
+        self.ids.extend(&batch.removed);
+        self.coarse.extend(batch.coarse_invalid);
+        self.diffs.extend(batch.diffs);
+        for p in batch.patches {
+            self.patch_px += p.data.len();
+            if self.patch_px > STAGE_PATCH_PX.load(Ordering::Relaxed) {
+                self.resync = true;
+            }
+            if !self.resync {
+                self.patches.push(p);
+            }
+        }
+        if self.resync {
+            self.patches = Vec::new();
+        }
+    }
+}
+
+/// Make the store's labels the staged mask `staged`, as ONE undoable edit
+/// named `label`: one change per level-0 tile, covering the pixels that
+/// differ. The result must have been computed from the file the store reads
+/// (`base`) with nothing unsaved on it, which is checked here under the
+/// history lock: if the person edited meanwhile, nothing is changed.
+/// `empty` is the message when the result equals the labels.
+///
+/// The changes are written in batches (so memory does not follow the image),
+/// and a failure part-way takes the batches already written back, leaving
+/// the store, its cell index and the history as they were. Nothing is
+/// journalled or pushed to the history until every batch is in.
+pub(crate) fn apply_staged(
+    store: &Store,
+    history: &mut History,
+    staged: &StagedMask,
+    base: super::engine_api::Fingerprint,
+    label: String,
+    empty: &str,
+    edit_ids: &AtomicU64,
+) -> Result<Edited, EditorError> {
+    store.end_stroke();
+    if history.is_dirty() || store.labels.fingerprint() != Some(base) {
+        return Err(EditorError::Invalid(
+            "The image changed while the operation ran, so its result was not applied. Run it again.".into(),
+        ));
+    }
+    let mut merged = Merged::default();
+    match diff_into(store, staged, &mut merged) {
+        Ok(()) if merged.diffs.is_empty() => return Ok(Edited { result: nothing(store, history, empty), segment: None }),
+        Ok(()) => {}
+        Err(e) => {
+            let written = HistoryEntry::new(label, std::mem::take(&mut merged.diffs));
+            if !written.diffs.is_empty() {
+                if let Err(second) = replay(store, &written, true) {
+                    return Err(EditorError::Invalid(format!(
+                        "{}; the part already written could not be taken back ({}): close and reopen this image",
+                        super::save::message_of(&e),
+                        super::save::message_of(&second)
+                    )));
+                }
+            }
+            return Err(e);
+        }
+    }
+    // The cell index after the last batch: an id that lost its pixels in one
+    // batch may have gained others in a later one (a relabel).
+    let (mut set, mut removed) = (Vec::new(), Vec::new());
+    for &id in &merged.ids {
+        match store.stats.get(id) {
+            Some(c) => set.push(c),
+            None => removed.push(id),
+        }
+    }
+    let mut applied = Applied {
+        diffs: std::mem::take(&mut merged.diffs),
+        patches: std::mem::take(&mut merged.patches),
+        set,
+        removed,
+        coarse_invalid: merged.coarse.iter().copied().collect(),
+    };
+    history.push(applied.entry(label.clone()));
+    let mut result = applied.finish(store, history, edit_ids, label);
+    result.meta.resync = merged.resync;
+    Ok(Edited { result, segment: None })
+}
+
+/// Compare the staged mask with the store tile by tile, a 256-row band of the
+/// result at a time, and apply the differences in batches, adding each batch
+/// to `merged`. On an error `merged.diffs` holds what was written.
+fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<(), EditorError> {
+    let (width, height) = (store.labels.width(), store.labels.height());
+    let (cols, rows) = store.labels.tile_grid(0);
+    let mut band: Vec<u32> = Vec::new();
+    let mut pending: Vec<(TileChange, Arc<LabelTile>)> = Vec::new();
+    let mut pending_px = 0usize;
+    for ty in 0..rows {
+        let (y0, bh) = (ty * TILE, (height - ty * TILE).min(TILE));
+        band.resize(width as usize * bh as usize, 0);
+        npy::read_rect(&staged.file, &staged.hdr, 0, y0, width, bh, &mut band)?;
+        for tx in 0..cols {
+            let tile = store.labels.tile(0, tx, ty)?;
+            let Some(change) = tile_change(&tile, tx, ty, &band, width as usize)? else { continue };
+            pending_px += change.old.len();
+            pending.push((change, tile));
+            if pending_px >= STAGE_BATCH_PX.load(Ordering::Relaxed) {
+                flush(store, &mut pending, merged)?;
+                pending_px = 0;
+            }
+        }
+    }
+    flush(store, &mut pending, merged)
+}
+
+fn flush(store: &Store, pending: &mut Vec<(TileChange, Arc<LabelTile>)>, merged: &mut Merged) -> Result<(), EditorError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    merged.add(apply(store, std::mem::take(pending))?);
+    Ok(())
+}
+
+/// The one change that turns `tile` into the staged pixels of `band` (the
+/// 256-row band of the result this tile's row of tiles lies in, `stride`
+/// pixels wide), covering the pixels that differ; `None` when none does.
+fn tile_change(tile: &LabelTile, tx: u32, ty: u32, band: &[u32], stride: usize) -> Result<Option<TileChange>, EditorError> {
+    let (tw, th) = (tile.w as usize, tile.h as usize);
+    let apron = tw + 2;
+    let at = |r: usize, c: usize| (r + 1) * apron + c + 1;
+    let staged = |r: usize, c: usize| band[r * stride + tx as usize * TILE as usize + c];
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for r in 0..th {
+        for c in 0..tw {
+            let new = staged(r, c);
+            if new != tile.ids[at(r, c)] {
+                if new > MAX_NEW_ID {
+                    return Err(EditorError::Invalid("the operation's result has a cell id this editor cannot keep".into()));
+                }
+                (x0, y0, x1, y1) = (x0.min(c), y0.min(r), x1.max(c + 1), y1.max(r + 1));
+            }
+        }
+    }
+    if x0 >= x1 {
+        return Ok(None);
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let (mut old, mut new) = (Vec::with_capacity(w * h), Vec::with_capacity(w * h));
+    for r in y0..y1 {
+        old.extend_from_slice(&tile.ids[at(r, x0)..at(r, x1)]);
+        new.extend((x0..x1).map(|c| staged(r, c)));
+    }
+    Ok(Some(TileChange { tx, ty, x: x0 as u32, y: y0 as u32, w: w as u32, h: h as u32, old, new }))
 }

@@ -19,23 +19,29 @@
 		Wand
 	} from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
+	import type { MenuOp } from '$lib/editor/protocol';
 	import { editBlockedReason, editor } from '$lib/editor/state';
 	import type { Tool } from '$lib/editor/tools';
+	import MaskMenu from './MaskMenu.svelte';
 	import SaveIndicator from './SaveIndicator.svelte';
 	import ViewOnlyBadge from './ViewOnlyBadge.svelte';
 
 	let {
 		onAction,
+		onMaskOp,
 		onDiscarded
-	}: { onAction: (action: EditorAction) => void; onDiscarded?: () => void } = $props();
+	}: { onAction: (action: EditorAction) => void; onMaskOp?: (req: MenuOp) => void; onDiscarded?: () => void } = $props();
 
 	const MODE_LABEL = { fill: 'Fill', outline: 'Outline', both: 'Both' } as const;
 
 	let display = $derived($editor.display);
 	let open = $derived($editor.info !== null);
 	let blocked = $derived(editBlockedReason($editor));
-	/** Why edit buttons are off: no image, a view-only mask, or the cell index not ready. */
-	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null);
+	/**
+	 * Why edit buttons are off: no image, a view-only mask, the cell index not
+	 * ready, or a Mask-menu operation running on the image.
+	 */
+	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null || $editor.opRunning !== null);
 	let selected = $derived($editor.selection.size);
 	let brushing = $derived($editor.tool === 'brush' || $editor.tool === 'erase');
 
@@ -145,6 +151,7 @@
 	>
 		<CircleMinus size={16} /> <span class="tool-label">Shrink</span>
 	</button>
+	<MaskMenu disabled={!open || $editor.viewOnly !== null || blocked !== null} onRun={(req) => onMaskOp?.(req)} />
 	<button class="tool-btn font-ui" disabled={editOff} onclick={() => onAction('undo')} title="Undo (Ctrl+Z)">
 		<Undo2 size={16} /> <span class="tool-label">Undo</span>
 	</button>

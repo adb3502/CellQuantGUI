@@ -25,6 +25,7 @@ fn main() {
         "editor_has_unsaved",
         "editor_close_all",
         "editor_end_stroke",
+        "editor_run_op",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

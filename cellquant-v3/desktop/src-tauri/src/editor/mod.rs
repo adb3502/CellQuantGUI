@@ -61,6 +61,7 @@ pub const COMMANDS: &[&str] = &[
     "editor_has_unsaved",
     "editor_close_all",
     "editor_end_stroke",
+    "editor_run_op",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -135,6 +136,96 @@ pub struct OpenRequest {
     /// Display only: no journal, no temp cleanup, no autosave, no history,
     /// and edits are refused.
     pub preview: bool,
+}
+
+/// A Mask-menu operation, run by the engine on the whole mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuOpKind {
+    Dilate,
+    Erode,
+    Smooth,
+    FillHoles,
+    CleanSmall,
+}
+
+/// What the webview asks for: `{"op": "dilate", "cell_ids": [3], "iterations": 2}`.
+/// Parameters the operation does not use are ignored. No `cell_ids`: every cell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MenuOp {
+    pub op: MenuOpKind,
+    #[serde(default)]
+    pub cell_ids: Vec<u32>,
+    #[serde(default = "default_iterations")]
+    pub iterations: u32,
+    #[serde(default = "default_sigma")]
+    pub sigma: f64,
+    #[serde(default)]
+    pub max_hole_size: Option<u32>,
+    #[serde(default = "default_min_size")]
+    pub min_size: u32,
+}
+
+fn default_iterations() -> u32 {
+    1
+}
+
+fn default_sigma() -> f64 {
+    1.0
+}
+
+fn default_min_size() -> u32 {
+    50
+}
+
+/// Most iterations a dilate or erode may be asked for.
+pub const MAX_MENU_ITERATIONS: u32 = 100;
+/// Largest smoothing strength.
+pub const MAX_MENU_SIGMA: f64 = 50.0;
+
+impl MenuOp {
+    fn validate(&self) -> Result<(), EditorError> {
+        let bad = |m: &str| Err(EditorError::Invalid(m.into()));
+        if !(1..=MAX_MENU_ITERATIONS).contains(&self.iterations) {
+            return bad("iterations must be between 1 and 100");
+        }
+        if !(self.sigma > 0.0 && self.sigma <= MAX_MENU_SIGMA) {
+            return bad("the smoothing strength must be above 0 and at most 50");
+        }
+        if self.cell_ids.contains(&0) || self.cell_ids.iter().any(|&id| id > ops::MAX_NEW_ID) {
+            return bad("cell ids must be between 1 and 2147483647");
+        }
+        Ok(())
+    }
+
+    /// The undo entry's name: "Dilate 2 px (all cells)", "Fill holes (3 cells)".
+    fn label(&self, cells: &[u32]) -> String {
+        let what = match cells {
+            [] => "all cells".to_string(),
+            [id] => format!("cell {id}"),
+            more => format!("{} cells", more.len()),
+        };
+        match self.op {
+            MenuOpKind::Dilate => format!("Dilate {} px ({what})", self.iterations),
+            MenuOpKind::Erode => format!("Erode {} px ({what})", self.iterations),
+            MenuOpKind::Smooth => format!("Smooth by {} px ({what})", (self.sigma as u32).max(1)),
+            MenuOpKind::FillHoles => match self.max_hole_size {
+                Some(n) => format!("Fill holes up to {n} px ({what})"),
+                None => format!("Fill holes ({what})"),
+            },
+            MenuOpKind::CleanSmall => format!("Remove cells under {} px ({what})", self.min_size),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self.op {
+            MenuOpKind::Dilate => "Dilate",
+            MenuOpKind::Erode => "Erode",
+            MenuOpKind::Smooth => "Smooth",
+            MenuOpKind::FillHoles => "Fill holes",
+            MenuOpKind::CleanSmall => "Remove small cells",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -249,6 +340,44 @@ pub struct Store {
     /// The brush stroke whose segments go into the history's last entry
     /// ([`ops`]). Taken only under the history lock.
     stroke: Mutex<Option<OpenStroke>>,
+    /// A menu operation is running on this image ([`EditorHost::run_op`]): one at a time.
+    menu_op: AtomicBool,
+}
+
+/// Holds a store's `menu_op` flag for the length of one operation.
+struct MenuOpGuard<'a>(&'a AtomicBool);
+
+impl<'a> MenuOpGuard<'a> {
+    fn start(flag: &'a AtomicBool) -> Result<MenuOpGuard<'a>, EditorError> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| MenuOpGuard(flag))
+            .map_err(|_| EditorError::Invalid("Another operation is already running on this image".into()))
+    }
+}
+
+impl Drop for MenuOpGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A staged result in the staged folder, deleted when dropped.
+struct StagedFile(PathBuf);
+
+impl StagedFile {
+    /// Takes charge of `path` only if it lies inside `staged_dir`: a path the
+    /// engine names elsewhere is never ours to delete.
+    fn claim(path: &Path, staged_dir: &Path) -> Option<StagedFile> {
+        let dir = std::fs::canonicalize(staged_dir).ok()?;
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        (path.is_absolute() && parent == dir).then(|| StagedFile(path.to_path_buf()))
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Store {
@@ -659,6 +788,7 @@ impl EditorHost {
             base_copy: Mutex::default(),
             journal: Mutex::default(),
             stroke: Mutex::default(),
+            menu_op: AtomicBool::new(false),
         });
         let (mut recovered, mut notice) = (0, None);
         if !req.preview && store.prepared.editable {
@@ -741,6 +871,73 @@ impl EditorHost {
     pub fn edit(&self, handle: u32, op: &EditOp) -> Result<EditResult, EditorError> {
         self.edit_with(handle, EditKind::Apply, |store, history| {
             ops::edit(store, history, op, &self.0.next_edit).map(|e| (e.result, e.segment))
+        })
+    }
+
+    /// Run a Mask-menu operation on the whole mask and apply its result as
+    /// ONE undoable, journalled edit (one change per tile).
+    ///
+    /// In order: a store that may not be edited is refused (`ViewOnly`), then
+    /// a second operation on the image (`Invalid`); the cell scan is waited
+    /// for; the store is saved so the engine computes from exactly what the
+    /// person sees (a failed save, or a store in conflict, refuses the
+    /// operation); the engine runs the op on the committed mask and stages the
+    /// result; the staged file is checked ([`check_staged`], then its header
+    /// and size against the store) and diffed into the labels under the
+    /// history lock, where the store must still be exactly what was committed
+    /// (an edit made meanwhile refuses the result). The staged file is
+    /// deleted on every path. A result equal to the labels changes nothing
+    /// and adds no undo entry (`edit_id` 0 with a message).
+    pub fn run_op(&self, handle: u32, op: &MenuOp) -> Result<EditResult, EditorError> {
+        let store = self.editable_store(handle)?;
+        op.validate()?;
+        let _running = MenuOpGuard::start(&store.menu_op)?;
+        store.stats.wait_ready()?;
+        let nothing = |message: String| -> Result<EditResult, EditorError> {
+            let history = store.history();
+            Ok(ops::unchanged_result(&store, &history, Some(message)))
+        };
+
+        // The cells to act on: the selected ones that exist. A selection with
+        // none of them left must not become "every cell".
+        let mut ids = op.cell_ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        if !ids.is_empty() {
+            ids.retain(|&id| store.stats.get(id).is_some());
+            if ids.is_empty() {
+                return nothing(format!("{}: none of the selected cells is in this image", op.name()));
+            }
+        } else if store.stats.max_id() == 0 {
+            return nothing(format!("{}: there are no cells in this image", op.name()));
+        }
+
+        self.save_store(&store, false)?;
+        let Some(base) = store.labels.fingerprint() else {
+            return nothing(format!("{}: this image has no saved mask yet", op.name()));
+        };
+        let (session_id, condition, base_name, kind) = store.key.clone();
+        let staged = self.0.engine.op(&engine_api::OpRequest {
+            session_id,
+            condition,
+            base_name,
+            kind,
+            op: op.op,
+            cell_ids: ids.clone(),
+            iterations: op.iterations,
+            sigma: op.sigma,
+            max_hole_size: op.max_hole_size,
+            min_size: op.min_size,
+            fingerprint: base,
+        })?;
+        let staged_dir = &store.prepared.staged_dir;
+        // Declared before `mask`, so the file is closed before it is deleted.
+        let _cleanup = StagedFile::claim(&staged.staged_path, staged_dir);
+        let path = check_staged(&staged.staged_path, staged_dir)?;
+        let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
+        let (label, empty) = (op.label(&ids), format!("{} changed nothing", op.name()));
+        self.edit_with(handle, EditKind::Apply, |store, history| {
+            ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
 
@@ -992,6 +1189,12 @@ pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorErr
     if !path.is_absolute() {
         return Err(refuse("is not an absolute path"));
     }
+    // The file itself, not what a link at that name points to: a link or a
+    // junction in the staged folder is never read.
+    let own = std::fs::symlink_metadata(path).map_err(|_| refuse("does not exist"))?;
+    if own.file_type().is_symlink() || !own.is_file() || is_reparse_point(&own) {
+        return Err(refuse("is a link, not a file"));
+    }
     let file = std::fs::canonicalize(path).map_err(|_| refuse("does not exist"))?;
     let dir = std::fs::canonicalize(staged_dir).map_err(|_| refuse("has no staged directory"))?;
     if !file.starts_with(&dir) {
@@ -1001,6 +1204,13 @@ pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorErr
         return Err(refuse("is not a .npy file"));
     }
     Ok(file)
+}
+
+/// A symbolic link, junction or other reparse point (Windows).
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 // ── Tauri commands ───────────────────────────────────────
@@ -1075,6 +1285,18 @@ pub async fn editor_undo(host: State<'_, EditorHost>, handle: u32) -> Result<tau
 pub async fn editor_redo(host: State<'_, EditorHost>, handle: u32) -> Result<tauri::ipc::Response, EditorError> {
     let host = host.inner().clone();
     blocking(move || host.redo(handle).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
+}
+
+/// Run a Mask-menu operation on the whole image ([`EditorHost::run_op`]).
+/// Takes as long as the engine does; the webview keeps panning meanwhile.
+#[tauri::command]
+pub async fn editor_run_op(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    req: MenuOp,
+) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.run_op(handle, &req).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
 }
 
 /// The pointer was released: close brush stroke `stroke_id`. Resolves once

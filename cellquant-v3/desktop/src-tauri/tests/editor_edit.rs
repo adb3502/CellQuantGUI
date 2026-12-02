@@ -988,6 +988,7 @@ fn edit_result_matches_golden() {
             dirty: true,
             coarse_invalid: vec![(1, 0, 0)],
             message: None,
+            resync: false,
         },
         patches: vec![
             LabelPatch { tx: 1, ty: 2, x: 3, y: 4, w: 2, h: 1, data: vec![1, 2] },

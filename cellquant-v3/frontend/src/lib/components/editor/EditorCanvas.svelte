@@ -7,7 +7,21 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { showToast } from '$stores/toast';
-	import { closeImage, edit, endStroke, fetchTiles, getCells, idsInRect, onCellsReady, onJournalEvent, openImage, redo, save, undo } from '$lib/editor/core';
+	import {
+		closeImage,
+		edit,
+		endStroke,
+		fetchTiles,
+		getCells,
+		idsInRect,
+		onCellsReady,
+		onJournalEvent,
+		openImage,
+		redo,
+		runOp,
+		save,
+		undo
+	} from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
@@ -17,6 +31,7 @@
 		type EditOp,
 		type EditResult,
 		type MaskKind,
+		type MenuOp,
 		type TileBatch,
 		type OpenInfo,
 		type TileReq
@@ -201,6 +216,8 @@
 
 	async function open(req: { session_id: string; condition: string; base_name: string; kind: MaskKind }) {
 		const gen = ++generation;
+		// The previous image's edits (a mask operation can run for minutes) must not hold this one's up.
+		editQueue = Promise.resolve();
 		const key = JSON.stringify(req);
 		const previous = handle;
 		const previousKey = openKey;
@@ -283,7 +300,7 @@
 	function runEdit(action: EditorAction, fromKey: boolean) {
 		const s = get(editor);
 		if (!info || handle === null) return;
-		if (refuseViewOnly(fromKey)) return;
+		if (refuseViewOnly(fromKey) || refuseWhileOperating(fromKey)) return;
 		const ids = [...s.selection];
 		if (action === 'delete' && ids.length === 0) return;
 		const t0 = performance.now();
@@ -318,9 +335,17 @@
 		return true;
 	}
 
+	/** A Mask-menu operation is running: no other edit of this image is accepted until it ends. */
+	function refuseWhileOperating(tell: boolean): boolean {
+		const running = get(editor).opRunning;
+		if (running === null) return false;
+		if (tell) showToast('A mask operation is still running on this image', 'info');
+		return true;
+	}
+
 	/** A drawing tool's op: run it in turn, and mark the latency from its earliest input (`t0`). */
 	function runToolOp(op: EditOp, t0: number): Promise<void> {
-		if (!info || handle === null || refuseViewOnly(true)) return Promise.resolve();
+		if (!info || handle === null || refuseViewOnly(true) || refuseWhileOperating(true)) return Promise.resolve();
 		const h = handle;
 		return queueEdit(() => edit(h, op).then((r) => ({ r })), op.op, t0, op.op === 'brush');
 	}
@@ -334,7 +359,8 @@
 		run: () => Promise<{ r: EditResult; selection?: number[] }>,
 		mark: string,
 		t0: number,
-		quiet = false
+		quiet = false,
+		failure = 'Could not edit'
 	): Promise<void> {
 		const gen = generation;
 		const h = handle!;
@@ -348,7 +374,9 @@
 				// fetched first (Rust already has the edit), so they are swapped in
 				// with the level-0 patches and no frame shows the old labels.
 				const stale = r.meta.coarse_invalid.map(([level, tx, ty]) => ({ layer: 0, level, tx, ty }));
-				const held = stale.filter((q) => {
+				// A whole-image result carries no patches: every label tile is fetched again.
+				const resync = r.meta.resync === true;
+				const held = resync ? [] : stale.filter((q) => {
 					const key = tileKey(0, q.level, q.tx, q.ty);
 					return tileCache.has(key) || renderer?.has(key);
 				});
@@ -357,7 +385,9 @@
 				labelEpoch++;
 				try {
 					applyEditResult(r, renderer, selection);
-					if (fresh) {
+					if (resync) {
+						resyncLabels(h, gen);
+					} else if (fresh) {
 						addIndexPairs(fresh.newIndices);
 						for (const t of fresh.tiles) {
 							tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
@@ -377,9 +407,32 @@
 			.catch((e) => {
 				if (gen !== generation) return;
 				const err = toEditorError(e);
-				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, 'Could not edit'), 'error');
+				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, failure), 'error');
 			});
 		return editQueue;
+	}
+
+	/**
+	 * A Mask-menu operation on the whole image (the toolbar's Mask menu). The
+	 * engine does the work, so this can take minutes on a large image: the
+	 * image's other edits are off until it ends (`opRunning`), and panning,
+	 * zooming and selecting go on. One undo entry; an operation that changes
+	 * nothing says so and adds none.
+	 */
+	export function runMaskOp(req: MenuOp) {
+		if (!info || handle === null) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true)) return;
+		const h = handle;
+		editor.update((s) => ({ ...s, opRunning: req.op }));
+		const run = () =>
+			runOp(h, req).then((r) => {
+				if (r.meta.edit_id !== 0) showToast(r.meta.label, 'info');
+				return { r };
+			});
+		void queueEdit(run, 'mask-op', performance.now(), false, 'Could not run the operation').finally(() => {
+			// Not a newer image's flag.
+			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
+		});
 	}
 
 	/**

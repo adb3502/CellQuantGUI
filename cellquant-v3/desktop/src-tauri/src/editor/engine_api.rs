@@ -24,6 +24,42 @@ pub trait EngineApi: Send + Sync {
     /// more (unless `force`), `Invalid` (400) for a tracked mask or a temp
     /// file that is not the editor's.
     fn commit(&self, req: &CommitRequest) -> Result<Committed, EditorError>;
+
+    /// `POST /api/v1/editor/{session_id}/op`: run a Mask-menu operation on the
+    /// committed mask. The answer names a file in the per-user staged folder
+    /// holding the whole mask after the operation; the caller validates it
+    /// ([`super::check_staged`]) and deletes it. `Conflict` (409) when the mask
+    /// is not `fingerprint` any more, `ReadOnly` (423), `NotFound` (404) when
+    /// there is no mask. Slow on a large image; the request may take minutes.
+    fn op(&self, _req: &OpRequest) -> Result<Staged, EditorError> {
+        Err(EditorError::Invalid("this engine runs no menu operations".into()))
+    }
+}
+
+/// What a menu operation asks the engine (the body, plus the session in the path).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OpRequest {
+    #[serde(skip)]
+    pub session_id: String,
+    pub condition: String,
+    pub base_name: String,
+    pub kind: MaskKind,
+    pub op: super::MenuOpKind,
+    /// The cells to act on; empty: every cell.
+    pub cell_ids: Vec<u32>,
+    pub iterations: u32,
+    pub sigma: f64,
+    pub max_hole_size: Option<u32>,
+    pub min_size: u32,
+    /// The mask file the store is reading (the engine runs the op on exactly that file).
+    pub fingerprint: Fingerprint,
+}
+
+/// The engine's answer to a menu operation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Staged {
+    /// The whole mask after the operation, a `<uuid>.npy` in the staged folder.
+    pub staged_path: PathBuf,
 }
 
 /// What a commit asks the engine (the body, plus the session in the path).
@@ -97,6 +133,9 @@ pub struct Prepared {
 
 /// How long one engine request may take (a first `prepare` builds pyramids).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a menu operation may take: a whole-image operation on a very
+/// large mask runs for minutes.
+const OP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The engine over HTTP, at whatever address and token the supervisor
 /// currently reports (both change when the engine restarts).
@@ -125,9 +164,14 @@ impl HttpEngine {
 
     /// `POST <base>/api/v1/<segments...>` with a JSON body and the launch token.
     fn post(&self, segments: &[&str], body: &impl Serialize) -> Result<Vec<u8>, EditorError> {
+        self.post_within(segments, body, REQUEST_TIMEOUT)
+    }
+
+    /// [`Self::post`] with its own time limit.
+    fn post_within(&self, segments: &[&str], body: &impl Serialize, timeout: Duration) -> Result<Vec<u8>, EditorError> {
         let json = serde_json::to_vec(body).map_err(|e| EditorError::Invalid(format!("cannot encode the request: {e}")))?;
         self.send(segments, |http, url| {
-            http.post(url).header("content-type", "application/json").body(json)
+            http.post(url).timeout(timeout).header("content-type", "application/json").body(json)
         })
     }
 
@@ -190,6 +234,11 @@ impl EngineApi for HttpEngine {
     fn commit(&self, req: &CommitRequest) -> Result<Committed, EditorError> {
         let body = self.post(&["editor", &req.session_id, "commit"], req)?;
         serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected commit answer: {e}")))
+    }
+
+    fn op(&self, req: &OpRequest) -> Result<Staged, EditorError> {
+        let body = self.post_within(&["editor", &req.session_id, "op"], req, OP_TIMEOUT)?;
+        serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected op answer: {e}")))
     }
 }
 
@@ -302,6 +351,37 @@ mod tests {
         );
         assert_eq!(committed.fingerprint, Fingerprint { size: 120, mtime_ns: 1_700_000_000_000_000_001 });
         assert_eq!((committed.n_cells, committed.saved_at.as_str()), (2, "2026-12-02T10:00:00+00:00"));
+    }
+
+    #[test]
+    fn op_posts_the_request_with_the_token_and_parses_the_staged_path() {
+        let (base, server) = serve_once(200, r#"{"staged_path":"C:\\cache\\editor-staged\\0123456789abcdef0123456789abcdef.npy"}"#);
+        let staged = engine_at(base)
+            .op(&OpRequest {
+                session_id: "s/1".into(),
+                condition: "cond A".into(),
+                base_name: "img&1".into(),
+                kind: MaskKind::Nuclear,
+                op: super::super::MenuOpKind::FillHoles,
+                cell_ids: vec![2, 5],
+                iterations: 1,
+                sigma: 1.5,
+                max_hole_size: Some(9),
+                min_size: 50,
+                fingerprint: Fingerprint { size: 10, mtime_ns: -5 },
+            })
+            .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "POST /api/v1/editor/s%2F1/op HTTP/1.1");
+        assert!(request.to_ascii_lowercase().contains("x-cellquant-launch: tok 1"), "{request}");
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "nuclear", "op": "fill_holes",
+                "cell_ids": [2, 5], "iterations": 1, "sigma": 1.5, "max_hole_size": 9, "min_size": 50,
+                "fingerprint": {"size": 10, "mtime_ns": -5}})
+        );
+        assert_eq!(staged.staged_path, PathBuf::from(r"C:\cache\editor-staged\0123456789abcdef0123456789abcdef.npy"));
     }
 
     #[test]
