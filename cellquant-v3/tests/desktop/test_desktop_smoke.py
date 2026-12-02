@@ -803,6 +803,85 @@ def test_editor_saves_a_deleted_cell_to_the_mask_file(app, project):
     assert page.console_errors() == []
 
 
+def _drag_image(page, points: list[tuple[int, int]], alt: bool = False):
+    """A real left-button drag (CDP mouse input) through image pixels `points`, then the mouse leaves."""
+    def client(x, y):
+        sx, sy = _screen_point(page, x, y)
+        return page.eval("(() => { const c = document.querySelector('.editor-canvas canvas'); const r = c.getBoundingClientRect();"
+                         f" return [r.left + {sx} * r.width / c.width, r.top + {sy} * r.height / c.height]; }})()")
+    modifiers = 1 if alt else 0
+    cx, cy = client(*points[0])
+    page.call("Input.dispatchMouseEvent", type="mousePressed", x=cx, y=cy, button="left", buttons=1, clickCount=1,
+              modifiers=modifiers)
+    for x, y in points[1:]:
+        cx, cy = client(x, y)
+        page.call("Input.dispatchMouseEvent", type="mouseMoved", x=cx, y=cy, button="left", buttons=1, modifiers=modifiers)
+    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=cx, y=cy, button="left", buttons=0, clickCount=1,
+              modifiers=modifiers)
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
+
+
+def test_editor_brushes_a_new_cell_across_a_tile_seam_and_saves_it(app, project):
+    """B, then a real drag over the background across the x = 511 / 512 tile seam: one new cell (max id + 1)
+    on both sides in Rust and in the webview's tiles, one undo entry, and the saved mask file holds it."""
+    import numpy as np
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "earlier edits to be saved", timeout=30)
+    before = np.load(mask_file)
+    h, w = before.shape
+    assert w > 540, f"the image is {w} px wide: no tile seam to draw across"
+    rows = [y for y in range(12, h - 12) if not before[y - 10:y + 11, 488:536].any()]
+    assert rows, "no background across the seam to draw on"
+    y = rows[len(rows) // 2]
+    new_id = int(before.max()) + 1
+    pick = lambda x, yy: page.eval("window.__cqEditor.pick(%f, %f)" % _screen_point(page, x, yy))
+
+    _key(page, "b", "KeyB")
+    page.wait_for("document.querySelector('[data-tool=\"brush\"]')?.classList.contains('active')", "the brush")
+    page.eval("window.__cqPerf.marks.length = 0")
+    try:
+        _drag_image(page, [(498 + 2 * i, y) for i in range(15)])
+        page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                      f" x: 511, y: {y}}})) === {new_id})()", "the stroke in Rust", timeout=20)
+        assert (_rust_pick(page, 511, y), _rust_pick(page, 512, y), _rust_pick(page, 526, y)) == (new_id,) * 3
+        # The webview's own tiles on both sides of the seam were patched.
+        page.wait_for(f"(async () => {{ const v = window.__cqEditor.viewport(); const p = (x, y) => window.__cqEditor.pick("
+                      f"(x + 0.5 - v.cx) * v.zoom + v.width / 2, (y + 0.5 - v.cy) * v.zoom + v.height / 2);"
+                      f" return (await p(511, {y})) === {new_id} && (await p(512, {y})) === {new_id}; }})()",
+                      "the stroke in the webview", timeout=20)
+        brush_ms = page.eval("window.__cqPerf.marks.filter(m => m.name === 'brush').map(m => m.ms)")
+        if brush_ms:
+            ms = sorted(brush_ms)
+            print(f"brush pointer-to-pixels: n={len(ms)} p50={ms[len(ms) // 2]:.1f} ms p95={ms[int(len(ms) * 0.95)]:.1f} ms")
+
+        _key(page, "s", "KeyS", ctrl=True)
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the save", timeout=30)
+        after = np.load(mask_file)
+        assert after.dtype == before.dtype and after.shape == before.shape
+        changed = after != before
+        assert after[y, 511] == after[y, 512] == new_id
+        assert set(np.unique(after[changed]).tolist()) == {new_id}, "only the new cell"
+        ys, xs = np.nonzero(changed)
+        assert ys.min() >= y - 9 and ys.max() <= y + 9 and xs.min() >= 489 and xs.max() <= 535
+
+        # The whole stroke is one undo.
+        _key(page, "z", "KeyZ", ctrl=True)
+        page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                      f" x: 512, y: {y}}})) === 0)()", "the stroke undone", timeout=20)
+        assert (_rust_pick(page, 498, y), _rust_pick(page, 526, y)) == (0, 0)
+        _key(page, "s", "KeyS", ctrl=True)
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the undo saved", timeout=30)
+        assert np.array_equal(np.load(mask_file), before), "one undo took the whole stroke back"
+        assert pick(512, y) == 0
+    finally:
+        _key(page, "b", "KeyB")  # the brush put down again
+    assert page.console_errors() == []
+
+
 def test_editor_conflict_when_the_mask_changes_on_disk_and_discard_reloads_it(app, project):
     """The mask is replaced underneath the open editor (as a re-segmentation would): the next save does
     not overwrite it, the person is asked, and Discard loads the file on disk."""

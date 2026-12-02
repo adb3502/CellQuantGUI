@@ -230,7 +230,30 @@ export type EditOp =
 	/** Set every pixel of these cells to 0. */
 	| { op: 'delete'; ids: number[] }
 	/** Relabel these cells to the smallest of the ids; fewer than 2 ids is a no-op. */
-	| { op: 'merge'; ids: number[] };
+	| { op: 'merge'; ids: number[] }
+	/** A new cell (`max_id + 1`) on the background pixels of a polygon. Points `[x, y]`, pixel centres at whole numbers. */
+	| { op: 'add_polygon'; points: [number, number][] }
+	/**
+	 * One segment of a brush or eraser stroke; segments with one `stroke_id`
+	 * are one undo entry until `editor_end_stroke`. `label`: the cell painted
+	 * (erase: the only cell erased); null lets Rust choose.
+	 */
+	| {
+			op: 'brush';
+			stroke_id: number;
+			points: [number, number][];
+			radius: number;
+			label: number | null;
+			erase: boolean;
+			overwrite: boolean;
+	  }
+	/** Cut the cells the polyline separates. */
+	| { op: 'split'; points: [number, number][] }
+	/** Grow or shrink these cells by one pixel. */
+	| { op: 'grow'; ids: number[] }
+	| { op: 'shrink'; ids: number[] }
+	/** The wand: a new cell from the region around pixel (x, y) on a channel. */
+	| { op: 'flood_add'; x: number; y: number; threshold: number; channel: number };
 
 /** The JSON part of an edit result (`ops.rs` `EditMeta`). */
 export interface EditMeta {

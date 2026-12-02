@@ -17,7 +17,7 @@
  * than a letter or digit Shift is ignored, because the layout decides whether
  * typing it needs Shift (`+` does on a US keyboard). Meta never matches.
  */
-import type { Tool } from './state';
+import type { Tool } from './tools';
 
 export type EditorAction =
 	| 'pan-hold'
@@ -31,16 +31,36 @@ export type EditorAction =
 	| 'undo'
 	| 'redo'
 	| 'save'
+	| 'tool-brush'
+	| 'tool-erase'
+	| 'tool-draw'
+	| 'tool-split'
+	| 'tool-wand'
+	| 'grow'
+	| 'shrink'
+	| 'brush-smaller'
+	| 'brush-larger'
+	| 'next-image'
+	| 'prev-image'
 	| `toggle-channel-${number}`;
 
 /** Actions that change the mask (refused on a view-only mask). */
-export const EDIT_ACTIONS: ReadonlySet<EditorAction> = new Set(['delete', 'merge', 'undo', 'redo']);
+export const EDIT_ACTIONS: ReadonlySet<EditorAction> = new Set(['delete', 'merge', 'undo', 'redo', 'grow', 'shrink']);
+
+/** The tool each tool action picks. */
+export const TOOL_ACTIONS: Readonly<Partial<Record<EditorAction, Tool>>> = {
+	'tool-brush': 'brush',
+	'tool-erase': 'erase',
+	'tool-draw': 'draw',
+	'tool-split': 'split',
+	'tool-wand': 'wand'
+};
 
 export interface KeyBinding {
 	/** A chord in the grammar above, such as `"F"`, `"Esc"`, `"Alt+3"`, `"Ctrl+Shift+Z"`, `"+"`. */
 	keys: string;
 	action: EditorAction;
-	/** Only while the brush is (or is not) the active tool. */
+	/** Only while the brush or the eraser is (or is not) the active tool. */
 	when?: 'brush' | 'not-brush';
 	label: string;
 }
@@ -65,6 +85,18 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'Ctrl+Y', action: 'redo', label: 'Redo' },
 	{ keys: 'Ctrl+Shift+Z', action: 'redo', label: 'Redo' },
 	{ keys: 'Ctrl+S', action: 'save', label: 'Save now' },
+	{ keys: 'B', action: 'tool-brush', label: 'Brush (Alt: paint over other cells)' },
+	{ keys: 'E', action: 'tool-erase', label: 'Eraser' },
+	{ keys: 'D', action: 'tool-draw', label: 'Draw a cell (click points or drag; Enter or double-click closes)' },
+	{ keys: 'S', action: 'tool-split', label: 'Split cells along a line' },
+	{ keys: 'W', action: 'tool-wand', label: 'Wand: add the region under a click' },
+	{ keys: '+', action: 'grow', label: 'Grow the selected cells by one pixel' },
+	{ keys: '=', action: 'grow', label: 'Grow the selected cells by one pixel' },
+	{ keys: '-', action: 'shrink', label: 'Shrink the selected cells by one pixel' },
+	{ keys: '[', action: 'brush-smaller', when: 'brush', label: 'Smaller brush' },
+	{ keys: ']', action: 'brush-larger', when: 'brush', label: 'Larger brush' },
+	{ keys: 'PgDn', action: 'next-image', when: 'brush', label: 'Next image (while brushing)' },
+	{ keys: 'PgUp', action: 'prev-image', when: 'brush', label: 'Previous image (while brushing)' },
 	...channelKeys
 ];
 
@@ -137,9 +169,10 @@ function chord(keys: string): Chord {
 
 export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean }): EditorAction | null {
 	if (ctx.typing || isTypingTarget(e.target)) return null;
+	const brushing = ctx.tool === 'brush' || ctx.tool === 'erase';
 	for (const b of KEYMAP) {
-		if (b.when === 'brush' && ctx.tool !== 'brush') continue;
-		if (b.when === 'not-brush' && ctx.tool === 'brush') continue;
+		if (b.when === 'brush' && !brushing) continue;
+		if (b.when === 'not-brush' && brushing) continue;
 		if (chordMatches(e, chord(b.keys))) return b.action;
 	}
 	return null;

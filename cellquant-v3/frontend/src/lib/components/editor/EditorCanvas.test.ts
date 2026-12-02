@@ -16,6 +16,7 @@ const core = vi.hoisted(() => ({
 	edit: vi.fn(),
 	undo: vi.fn(),
 	redo: vi.fn(),
+	endStroke: vi.fn(),
 	save: vi.fn(),
 	onSaveEvent: vi.fn(async () => () => {})
 }));
@@ -232,6 +233,99 @@ describe('EditorCanvas', () => {
 		await settle();
 		expect(dropLabelsSpy).toHaveBeenCalled();
 		expect(core.getCells.mock.calls.length).toBe(cellsCalls + 1);
+		unmount(app);
+	});
+
+	const pointer = (canvas: HTMLCanvasElement, type: string, x: number, y: number, init: MouseEventInit = {}) =>
+		canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true, ...init }));
+	const noResult = (): EditResult => ({
+		meta: { edit_id: 0, label: '', changed: [], removed: [], new_indices: [], max_id: 0, dirty: false, coarse_invalid: [], message: null },
+		patches: []
+	});
+
+	it('B picks the brush: a drag is one stroke, previewed before Rust answers and ended on release', async () => {
+		core.openImage.mockResolvedValue(info(11));
+		const first = deferred<EditResult>();
+		core.edit.mockReturnValueOnce(first.promise).mockResolvedValue(noResult());
+		core.endStroke.mockResolvedValue(undefined);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		press({ key: 'b', code: 'KeyB' });
+		expect(get(editor).tool).toBe('brush');
+		pointer(canvas, 'pointerdown', 100, 50, { altKey: true });
+		pointer(canvas, 'pointermove', 110, 52);
+		pointer(canvas, 'pointermove', 120, 54);
+		await settle();
+		// Drawn locally while the first segment is still in Rust; only one request in flight.
+		const overlay = target.querySelector('[data-testid="tool-overlay"]');
+		expect(overlay?.getAttribute('data-kind')).toBe('brush');
+		expect(overlay?.querySelector('.trail')).not.toBeNull();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		const op = core.edit.mock.calls[0][1];
+		// Image pixel centres are at whole numbers: screen x 100 at zoom 1 is pixel 99.5's centre.
+		expect(op).toMatchObject({ op: 'brush', points: [[99.5, 49.5]], radius: 8, label: null, erase: false, overwrite: true });
+		pointer(canvas, 'pointerup', 120, 54);
+		first.resolve(noResult());
+		await settle();
+		const ops = core.edit.mock.calls.map((c) => c[1]);
+		expect(ops).toHaveLength(2);
+		expect(ops[1].points).toEqual([[99.5, 49.5], [109.5, 51.5], [119.5, 53.5]]);
+		expect(new Set(ops.map((o) => o.stroke_id)).size).toBe(1);
+		expect(core.endStroke).toHaveBeenCalledWith(11, op.stroke_id);
+		// ] grows the brush while it is in hand; B again puts it down.
+		press({ key: ']', code: 'BracketRight' });
+		expect(get(editor).brushRadius).toBe(9);
+		press({ key: 'b', code: 'KeyB' });
+		expect(get(editor).tool).toBe('select');
+		unmount(app);
+	});
+
+	it('D draws a cell from clicked points and Enter closes it; Esc cancels', async () => {
+		core.openImage.mockResolvedValue(info(12));
+		core.edit.mockResolvedValue(noResult());
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		press({ key: 'd', code: 'KeyD' });
+		for (const [x, y] of [[10, 10], [60, 10], [60, 60]]) {
+			pointer(canvas, 'pointerdown', x, y);
+			pointer(canvas, 'pointerup', x, y);
+			await new Promise((r) => setTimeout(r, 600)); // not a double-click
+		}
+		await settle();
+		expect(target.querySelector('[data-testid="tool-overlay"]')?.getAttribute('data-kind')).toBe('polygon');
+		press({ key: 'Enter', code: 'Enter' });
+		await settle();
+		expect(core.edit).toHaveBeenCalledWith(12, { op: 'add_polygon', points: [[9.5, 9.5], [59.5, 9.5], [59.5, 59.5]] });
+		expect(target.querySelector('[data-testid="tool-overlay"]')).toBeNull();
+		pointer(canvas, 'pointerdown', 100, 100);
+		pointer(canvas, 'pointerup', 100, 100);
+		press({ key: 'Escape', code: 'Escape' });
+		press({ key: 'Enter', code: 'Enter' });
+		await settle();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		unmount(app);
+	}, 10_000);
+
+	it('a view-only mask refuses the drawing tools with one toast and no IPC', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue({ ...info(13), editable: false, view_only_reason: 'the output folder cannot be written' });
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		for (const k of ['b', 'w', 'd']) {
+			press({ key: k, code: `Key${k.toUpperCase()}` });
+			pointer(canvas, 'pointerdown', 100, 50);
+			pointer(canvas, 'pointerup', 100, 50);
+		}
+		await settle();
+		expect(get(toasts).map((t) => t.message)).toEqual(['This mask is view-only — the output folder cannot be written']);
+		expect(core.edit).not.toHaveBeenCalled();
+		expect(core.endStroke).not.toHaveBeenCalled();
 		unmount(app);
 	});
 

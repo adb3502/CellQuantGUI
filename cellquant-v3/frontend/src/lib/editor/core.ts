@@ -83,9 +83,17 @@ async function editCall(cmd: string, args: Record<string, unknown>): Promise<Edi
 	return decodeEditResult(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
 }
 
-/** Delete or merge cells. A view-only store rejects with `ViewOnly`; edits wait for the cell index. */
+/** Apply an edit (`EditOp`). A view-only store rejects with `ViewOnly`; edits wait for the cell index. */
 export function edit(handle: number, op: EditOp): Promise<EditResult> {
 	return editCall('editor_edit', { handle, op });
+}
+
+/**
+ * Close brush stroke `strokeId` (the pointer was released): its segments are
+ * one undo entry. Resolves once the stroke is on disk in the edit journal.
+ */
+export function endStroke(handle: number, strokeId: number): Promise<void> {
+	return call('editor_end_stroke', { handle, strokeId });
 }
 
 /** Undo the image's last edit (`edit_id` 0 when there is none). */

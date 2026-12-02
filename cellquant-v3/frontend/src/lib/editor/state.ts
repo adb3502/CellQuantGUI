@@ -18,15 +18,17 @@ import {
 } from './protocol';
 import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
 import { CPU_CACHE_BYTES, TileCache, tileKey } from './tilecache';
+import { BRUSH_DEFAULT, type Tool } from './tools';
 import { levelFor, type Viewport } from './viewport';
 
-/** The active tool. Later tasks add the editing tools. */
-export type Tool = 'select' | 'brush';
+export type { Tool } from './tools';
 
 export interface EditorState {
 	handle: number | null;
 	info: OpenInfo | null;
 	tool: Tool;
+	/** The brush and eraser radius, in image pixels. */
+	brushRadius: number;
 	/** Selected label ids. */
 	selection: Set<number>;
 	/** The label id under the pointer, 0 for none. */
@@ -48,6 +50,7 @@ function empty(): EditorState {
 		handle: null,
 		info: null,
 		tool: 'select',
+		brushRadius: BRUSH_DEFAULT,
 		selection: new Set(),
 		hovered: 0,
 		display: null,
@@ -91,8 +94,12 @@ function resetMaps(): void {
 /** A new image is open: everything about the previous one is dropped. */
 export function setOpened(info: OpenInfo): void {
 	resetMaps();
+	const { tool, brushRadius } = get(editor);
 	editor.set({
 		...empty(),
+		// The tool in hand stays in hand from image to image.
+		tool,
+		brushRadius,
 		handle: info.handle,
 		info,
 		display: defaultDisplay(info),

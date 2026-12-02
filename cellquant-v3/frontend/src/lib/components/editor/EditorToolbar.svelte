@@ -1,8 +1,26 @@
 <script lang="ts">
 	/** View and edit controls, the cell-index status and the view-only badge above the canvas. */
-	import { Eye, EyeOff, Maximize, Merge, MousePointer2, Layers, Redo2, Trash2, Undo2 } from 'lucide-svelte';
+	import {
+		CircleMinus,
+		CirclePlus,
+		Eraser,
+		Eye,
+		EyeOff,
+		Maximize,
+		Merge,
+		MousePointer2,
+		Layers,
+		Paintbrush,
+		PenTool,
+		Redo2,
+		Scissors,
+		Trash2,
+		Undo2,
+		Wand
+	} from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
 	import { editBlockedReason, editor } from '$lib/editor/state';
+	import type { Tool } from '$lib/editor/tools';
 	import SaveIndicator from './SaveIndicator.svelte';
 	import ViewOnlyBadge from './ViewOnlyBadge.svelte';
 
@@ -19,6 +37,19 @@
 	/** Why edit buttons are off: no image, a view-only mask, or the cell index not ready. */
 	let editOff = $derived(!open || $editor.viewOnly !== null || blocked !== null);
 	let selected = $derived($editor.selection.size);
+	let brushing = $derived($editor.tool === 'brush' || $editor.tool === 'erase');
+
+	const TOOLS = [
+		{ tool: 'brush', label: 'Brush', title: 'Brush (B): paint the selected cell, or a new one; Alt paints over other cells; [ ] size', icon: Paintbrush },
+		{ tool: 'erase', label: 'Eraser', title: 'Eraser (E): erase the selected cell, or any; [ ] size', icon: Eraser },
+		{ tool: 'draw', label: 'Draw', title: 'Draw a cell (D): click points or drag; Enter or double-click closes, Esc cancels', icon: PenTool },
+		{ tool: 'split', label: 'Split', title: 'Split (S): drag a line across cells', icon: Scissors },
+		{ tool: 'wand', label: 'Wand', title: 'Wand (W): click the background to add the similar region around it', icon: Wand }
+	] as const;
+
+	function pick(tool: Tool) {
+		editor.update((s) => ({ ...s, tool }));
+	}
 </script>
 
 <div class="editor-toolbar">
@@ -26,11 +57,28 @@
 		class="tool-btn font-ui"
 		class:active={$editor.tool === 'select'}
 		disabled={!open}
+		onclick={() => pick('select')}
 		title="Select cells (click, Shift+click, drag a box on the background)"
 	>
 		<MousePointer2 size={16} />
 		<span class="tool-label">Select</span>
 	</button>
+	{#each TOOLS as t (t.tool)}
+		<button
+			class="tool-btn font-ui"
+			class:active={$editor.tool === t.tool}
+			data-tool={t.tool}
+			disabled={editOff}
+			onclick={() => pick($editor.tool === t.tool ? 'select' : t.tool)}
+			title={t.title}
+		>
+			<t.icon size={16} />
+			<span class="tool-label">{t.label}</span>
+		</button>
+	{/each}
+	{#if brushing}
+		<span class="brush-size font-mono" title="Brush radius in image pixels ([ smaller, ] larger)">r {$editor.brushRadius}</span>
+	{/if}
 
 	<div class="tool-separator"></div>
 
@@ -80,6 +128,22 @@
 		title="Merge the selected cells (M)"
 	>
 		<Merge size={16} /> <span class="tool-label">Merge</span>
+	</button>
+	<button
+		class="tool-btn font-ui"
+		disabled={editOff || selected === 0}
+		onclick={() => onAction('grow')}
+		title="Grow the selected cells by one pixel (+)"
+	>
+		<CirclePlus size={16} /> <span class="tool-label">Grow</span>
+	</button>
+	<button
+		class="tool-btn font-ui"
+		disabled={editOff || selected === 0}
+		onclick={() => onAction('shrink')}
+		title="Shrink the selected cells by one pixel (-)"
+	>
+		<CircleMinus size={16} /> <span class="tool-label">Shrink</span>
 	</button>
 	<button class="tool-btn font-ui" disabled={editOff} onclick={() => onAction('undo')} title="Undo (Ctrl+Z)">
 		<Undo2 size={16} /> <span class="tool-label">Undo</span>
@@ -143,6 +207,12 @@
 	}
 	.tool-label {
 		font-weight: 500;
+	}
+
+	.brush-size {
+		font-size: 11px;
+		color: var(--text-muted);
+		padding: 0 4px;
 	}
 
 	.tool-separator {

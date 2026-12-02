@@ -7,13 +7,14 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { showToast } from '$stores/toast';
-	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, onJournalEvent, openImage, redo, save, undo } from '$lib/editor/core';
+	import { closeImage, edit, endStroke, fetchTiles, getCells, idsInRect, onCellsReady, onJournalEvent, openImage, redo, save, undo } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
-	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
+	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
+		type EditOp,
 		type EditResult,
 		type MaskKind,
 		type TileBatch,
@@ -39,9 +40,11 @@
 		tileCache
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
+	import { createToolController, resizeBrush, type Tool, type ToolController, type ToolPointer, type ToolPreview } from '$lib/editor/tools';
 	import {
 		clientToDevice,
 		fit,
+		imageToScreen,
 		oneToOne,
 		panBy,
 		screenToImage,
@@ -72,6 +75,8 @@
 	let journalNotice = $state<string | null>(null);
 	let opening = $state(false);
 	let band = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+	/** The active tool's preview in CSS pixels of the canvas, redrawn with every frame. */
+	let overlay = $state<Overlay | null>(null);
 
 	let view: Viewport = { cx: 0, cy: 0, zoom: 1, width: 0, height: 0 };
 	let info: OpenInfo | null = null;
@@ -121,6 +126,7 @@
 		// While the context is lost nothing can be drawn; the restore redraws.
 		if (!renderer || renderer.contextLost) return;
 		renderer.draw(view);
+		drawOverlay();
 		markFrame();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
@@ -277,38 +283,67 @@
 	function runEdit(action: EditorAction, fromKey: boolean) {
 		const s = get(editor);
 		if (!info || handle === null) return;
-		if (s.viewOnly) {
-			if (fromKey && !viewOnlyToastShown) {
-				viewOnlyToastShown = true;
-				showToast(`This mask is view-only — ${s.viewOnly}`, 'info');
-			}
-			return;
-		}
+		if (refuseViewOnly(fromKey)) return;
 		const ids = [...s.selection];
 		if (action === 'delete' && ids.length === 0) return;
 		const t0 = performance.now();
 		const h = handle;
-		const gen = generation;
 		const run = (): Promise<{ r: EditResult; selection?: number[] }> => {
 			switch (action) {
 				case 'delete':
 					return edit(h, { op: 'delete', ids }).then((r) => ({ r, selection: [] }));
 				case 'merge':
 					return edit(h, { op: 'merge', ids }).then((r) => ({ r, selection: ids.length ? [Math.min(...ids)] : [] }));
+				case 'grow':
+					return edit(h, { op: 'grow', ids }).then((r) => ({ r }));
+				case 'shrink':
+					return edit(h, { op: 'shrink', ids }).then((r) => ({ r }));
 				case 'undo':
 					return undo(h).then((r) => ({ r }));
 				default:
 					return redo(h).then((r) => ({ r }));
 			}
 		};
+		void queueEdit(run, action, t0);
+	}
+
+	/** A view-only mask: refuse an edit, with a toast the first time (per image) the person asks by key or pointer. */
+	function refuseViewOnly(tell: boolean): boolean {
+		const why = get(editor).viewOnly;
+		if (why === null) return false;
+		if (tell && !viewOnlyToastShown) {
+			viewOnlyToastShown = true;
+			showToast(`This mask is view-only — ${why}`, 'info');
+		}
+		return true;
+	}
+
+	/** A drawing tool's op: run it in turn, and mark the latency from its earliest input (`t0`). */
+	function runToolOp(op: EditOp, t0: number): Promise<void> {
+		if (!info || handle === null || refuseViewOnly(true)) return Promise.resolve();
+		const h = handle;
+		return queueEdit(() => edit(h, op).then((r) => ({ r })), op.op, t0, op.op === 'brush');
+	}
+
+	/**
+	 * Run an edit after the ones before it and apply its result. Resolves when
+	 * it is applied (or failed, which is reported). `quiet`: a result that
+	 * changed nothing says nothing (a brush segment over pixels already painted).
+	 */
+	function queueEdit(
+		run: () => Promise<{ r: EditResult; selection?: number[] }>,
+		mark: string,
+		t0: number,
+		quiet = false
+	): Promise<void> {
+		const gen = generation;
+		const h = handle!;
 		editQueue = editQueue
 			.then(run)
 			.then(async ({ r, selection }) => {
 				if (gen !== generation) return;
-				if (r.meta.edit_id === 0) {
-					if (r.meta.message) showToast(r.meta.message, 'info');
-					return;
-				}
+				if (r.meta.message && !(quiet && r.meta.edit_id === 0)) showToast(r.meta.message, 'info');
+				if (r.meta.edit_id === 0) return;
 				// The coarser tiles the edit made stale that the view holds are
 				// fetched first (Rust already has the edit), so they are swapped in
 				// with the level-0 patches and no frame shows the old labels.
@@ -336,7 +371,7 @@
 					resyncLabels(h, gen);
 					showToast(describe(toEditorError(e), 'Could not show the edit'), 'error');
 				}
-				markInput(action, t0);
+				markInput(mark, t0);
 				requestDraw();
 			})
 			.catch((e) => {
@@ -344,6 +379,7 @@
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, 'Could not edit'), 'error');
 			});
+		return editQueue;
 	}
 
 	/**
@@ -384,9 +420,27 @@
 			return;
 		}
 		if (EDIT_ACTIONS.has(action)) {
+			if ((action === 'grow' || action === 'shrink') && get(editor).selection.size === 0) {
+				showToast('Select cells first', 'info');
+				return;
+			}
 			runEdit(action, fromKey);
 			return;
 		}
+		const picked = TOOL_ACTIONS[action];
+		if (picked) {
+			// The key of the tool in hand puts it down.
+			setTool(get(editor).tool === picked ? 'select' : picked);
+			return;
+		}
+		if (action === 'brush-smaller' || action === 'brush-larger') {
+			const r = resizeBrush(get(editor).brushRadius, action === 'brush-larger' ? 1 : -1);
+			editor.update((s) => ({ ...s, brushRadius: r }));
+			if (toolPreview?.kind === 'brush') toolPreview = { ...toolPreview, radius: r };
+			requestDraw();
+			return;
+		}
+		if (action === 'next-image' || action === 'prev-image') return; // image navigation is Task 9's
 		const ch = channelOf(action);
 		if (ch !== null) {
 			const d = get(editor).display;
@@ -423,6 +477,10 @@
 	let spaceDown = false;
 
 	function onKeydown(e: KeyboardEvent) {
+		if (tool && !isTypingTarget(e.target) && tool.key(e)) {
+			e.preventDefault();
+			return;
+		}
 		const action = actionFor(e, { tool: get(editor).tool, typing: isTypingTarget(e.target) });
 		if (!action) return;
 		if (action === 'pan-hold') {
@@ -444,6 +502,7 @@
 
 	type Gesture =
 		| { kind: 'pan'; id: number; x: number; y: number }
+		| { kind: 'tool'; id: number }
 		| { kind: 'press'; id: number; x: number; y: number; additive: boolean; coarse: number; exact: Promise<number>; dragged: boolean };
 	let gesture: Gesture | null = null;
 
@@ -471,6 +530,14 @@
 			return;
 		}
 		if (e.button !== 0) return;
+		if (tool && activeTool !== 'select') {
+			if (refuseViewOnly(true)) return;
+			e.preventDefault();
+			canvas.setPointerCapture?.(e.pointerId);
+			gesture = { kind: 'tool', id: e.pointerId };
+			tool.down(toolPointer(e));
+			return;
+		}
 		canvas.setPointerCapture?.(e.pointerId);
 		const [x, y] = screenToImage(view, sx, sy);
 		gesture = {
@@ -500,6 +567,11 @@
 			g.y = sy;
 			return;
 		}
+		if (g?.kind === 'tool' || (!g && activeTool !== 'select')) {
+			for (const c of e.getCoalescedEvents?.() ?? [e]) tool?.move(toolPointer(c));
+			if (!g) hoverAt(...screenToImage(view, sx, sy));
+			return;
+		}
 		if (g?.kind === 'press') {
 			const k = canvasScale();
 			if (!g.dragged && Math.hypot(sx - g.x, sy - g.y) > CLICK_SLOP * k) g.dragged = true;
@@ -520,6 +592,7 @@
 	/** The pointer was taken away: the gesture ends without acting (a cancelled press is not a click). */
 	function onPointerCancel(e: PointerEvent) {
 		if (gesture?.id !== e.pointerId) return;
+		if (gesture.kind === 'tool') tool?.cancel();
 		gesture = null;
 		band = null;
 	}
@@ -530,6 +603,10 @@
 		gesture = null;
 		band = null;
 		if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+		if (g.kind === 'tool') {
+			tool?.up(toolPointer(e));
+			return;
+		}
 		if (g.kind !== 'press' || handle === null) return;
 		const gen = generation;
 		const start = await g.exact;
@@ -598,6 +675,87 @@
 	function onPointerLeave() {
 		hoverPoint = null;
 		if (!gesture) setHovered(0);
+		if (!gesture && toolPreview?.kind === 'brush') {
+			toolPreview = { ...toolPreview, centre: null };
+			requestDraw();
+		}
+	}
+
+	// ── drawing tools ──────────────────────────────────────
+
+	/** The tool in hand (`select` has none) and its controller. */
+	let activeTool: Tool = 'select';
+	let tool: ToolController | null = null;
+	/** What the tool shows over the image (image coordinates, pixel centres at whole numbers). */
+	let toolPreview: ToolPreview = null;
+
+	type Overlay =
+		| { kind: 'brush'; x: number; y: number; r: number; erase: boolean; trail: string; width: number }
+		| { kind: 'polygon'; points: string; closing: string | null }
+		| { kind: 'line'; points: string };
+
+	function setTool(next: Tool) {
+		editor.update((s) => (s.tool === next ? s : { ...s, tool: next }));
+	}
+
+	/** The store's tool changed: put the old controller down, pick the new one up. */
+	function useTool(next: Tool) {
+		if (next === activeTool && (tool || next === 'select')) return;
+		tool?.cancel();
+		activeTool = next;
+		tool =
+			next === 'select'
+				? null
+				: createToolController(next, {
+						run: runToolOp,
+						endStroke: (id) => (handle === null ? Promise.resolve() : endStroke(handle, id)),
+						selection: () => [...get(editor).selection],
+						radius: () => get(editor).brushRadius,
+						setRadius: (r) => editor.update((s) => ({ ...s, brushRadius: r })),
+						wandChannel: () => {
+							const i = get(editor).display?.channels.findIndex((c) => c.visible) ?? -1;
+							return Math.max(0, i);
+						},
+						preview: (p) => {
+							toolPreview = p;
+							requestDraw();
+						}
+					});
+		toolPreview = null;
+		requestDraw();
+	}
+
+	/** A pointer event as the tools take it: image coordinates with pixel centres at whole numbers. */
+	function toolPointer(e: PointerEvent): ToolPointer {
+		const [sx, sy] = devicePoint(e);
+		const [x, y] = screenToImage(view, sx, sy);
+		return { point: [x - 0.5, y - 0.5], screen: [sx, sy], altKey: e.altKey, time: e.timeStamp || performance.now() };
+	}
+
+	/** Lay the tool's preview out in CSS pixels for the view being drawn. */
+	function drawOverlay() {
+		const p = toolPreview;
+		if (!p) {
+			if (overlay) overlay = null;
+			return;
+		}
+		const k = canvasScale();
+		const to = ([x, y]: [number, number]) => {
+			const [sx, sy] = imageToScreen(view, x + 0.5, y + 0.5);
+			return [sx / k, sy / k] as const;
+		};
+		const path = (pts: [number, number][]) => pts.map((q) => to(q).join(',')).join(' ');
+		if (p.kind === 'brush') {
+			const [x, y] = p.centre ? to(p.centre) : [-1e4, -1e4];
+			const r = (p.radius * view.zoom) / k;
+			overlay = { kind: 'brush', x, y, r, erase: p.erase, trail: path(p.trail), width: 2 * r };
+		} else if (p.kind === 'polygon') {
+			const pts = p.cursor ? [...p.points, p.cursor] : p.points;
+			const closing = pts.length > 2 ? path([pts[pts.length - 1], pts[0]]) : null;
+			overlay = { kind: 'polygon', points: path(pts), closing };
+		} else {
+			overlay = { kind: 'line', points: path(p.points) };
+		}
 	}
 
 	// ── lifecycle ──────────────────────────────────────────
@@ -683,6 +841,7 @@
 			.catch(() => {});
 
 		const unsubscribe = editor.subscribe((s) => {
+			useTool(s.tool);
 			if (s.display && s.display !== lastDisplay) {
 				lastDisplay = s.display;
 				renderer?.setDisplay(s.display);
@@ -722,6 +881,8 @@
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);
 		setIndexSink(null);
+		tool?.cancel();
+		tool = null;
 		renderer?.destroy();
 		renderer = null;
 		closeEditor();
@@ -743,6 +904,26 @@
 		onmousedown={(e) => e.button === 1 && e.preventDefault()}
 		oncontextmenu={(e) => e.preventDefault()}
 	></canvas>
+	{#if overlay}
+		<svg class="tool-overlay" aria-hidden="true" data-testid="tool-overlay" data-kind={overlay.kind}>
+			{#if overlay.kind === 'brush'}
+				{#if overlay.trail}
+					<polyline
+						class="trail"
+						class:erase={overlay.erase}
+						points={overlay.trail}
+						stroke-width={Math.max(1, overlay.width)}
+					/>
+				{/if}
+				<circle class="cursor" class:erase={overlay.erase} cx={overlay.x} cy={overlay.y} r={Math.max(1, overlay.r)} />
+			{:else if overlay.kind === 'polygon'}
+				<polyline class="shape" points={overlay.points} />
+				{#if overlay.closing}<polyline class="closing" points={overlay.closing} />{/if}
+			{:else}
+				<polyline class="split" points={overlay.points} />
+			{/if}
+		</svg>
+	{/if}
 	{#if band}
 		<div
 			class="select-band"
@@ -779,6 +960,48 @@
 		display: block;
 		outline: none;
 		touch-action: none;
+	}
+
+	.tool-overlay {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+		overflow: visible;
+	}
+	.tool-overlay polyline,
+	.tool-overlay circle {
+		fill: none;
+	}
+	.tool-overlay .trail {
+		stroke: rgba(255, 210, 80, 0.45);
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.tool-overlay .trail.erase {
+		stroke: rgba(0, 0, 0, 0.45);
+	}
+	.tool-overlay .cursor {
+		stroke: #fff;
+		stroke-width: 1;
+	}
+	.tool-overlay .cursor.erase {
+		stroke-dasharray: 3 2;
+	}
+	.tool-overlay .shape {
+		stroke: #ffd250;
+		stroke-width: 1.5;
+	}
+	.tool-overlay .closing {
+		stroke: #ffd250;
+		stroke-width: 1;
+		stroke-dasharray: 4 3;
+	}
+	.tool-overlay .split {
+		stroke: #ff6b6b;
+		stroke-width: 1.5;
+		stroke-dasharray: 5 3;
 	}
 
 	.select-band {
