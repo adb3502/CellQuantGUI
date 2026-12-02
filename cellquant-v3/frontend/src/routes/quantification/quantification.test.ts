@@ -30,6 +30,7 @@ import { sessionId } from '$stores/session';
 import { toasts } from '$stores/toast';
 import { quantTaskId } from '$stores/quantification';
 import { channelRoles } from '$stores/experiment';
+import { segParams } from '$stores/segmentation';
 import Page from './+page.svelte';
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -136,6 +137,17 @@ describe('quantification page', () => {
 		channelRoles.set([]);
 		expect(body.marker_names).toEqual(['TOM20', 'GFP']);
 		expect(body.mitochondrial_markers).toEqual(['TOM20']);
+	});
+
+	it('sends the GPU choice of the Segmentation page (GPU off stays off)', async () => {
+		segParams.update((p) => ({ ...p, use_gpu: false }));
+		const off = await runAndCaptureBody(() => {});
+		unmount(app);
+		segParams.update((p) => ({ ...p, use_gpu: true }));
+		runMock.mockReset();
+		const on = await runAndCaptureBody(() => {});
+		expect(off.use_gpu).toBe(false);
+		expect(on.use_gpu).toBe(true);
 	});
 
 	it('ticking the Area Filter sends it as ticked with its IQR factor', async () => {

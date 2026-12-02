@@ -194,7 +194,8 @@ class FakeEngine:
     def __init__(self, model_type="cpsam", use_gpu=True, batch_size=4, custom_model_path=None):
         self.model_type = model_type
         self.custom_model_path = custom_model_path
-        FakeEngine.created.append({"model_type": model_type, "custom_model_path": custom_model_path})
+        FakeEngine.created.append({"model_type": model_type, "custom_model_path": custom_model_path,
+                                   "use_gpu": use_gpu})
 
     def segment_single(self, image, diameter=30.0, flow_threshold=0.4, cellprob_threshold=0.0,
                        min_size=15, channels=None):

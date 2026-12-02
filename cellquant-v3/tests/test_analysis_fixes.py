@@ -597,3 +597,32 @@ def test_qc_switched_off_is_recorded_as_off(dataset):
     syn.run_quant(conditions, out, _request(enabled=False))
     (run,) = _runs(out)
     assert run["qc_filters"] is None and run["qc_removed"] == {}
+
+
+# ── Review M7: GPU off is honoured by the nuclei pass and the GPU lock ──
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_the_nuclei_pass_uses_the_gpu_choice_sent(dataset, monkeypatch, use_gpu):
+    import asyncio
+    from types import SimpleNamespace
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+    from cellquant.api.routers import quantification as router
+    from cellquant.api.schemas.quantification import QuantificationRequest
+
+    monkeypatch.setattr(ce, "CellposeEngine", syn.FakeEngine)
+    syn.FakeEngine.created = []
+    conditions, out = dataset
+    session = syn.quant_session(conditions, out)
+    submitted = {}
+    monkeypatch.setattr(router, "get_session", lambda sid: session)
+    monkeypatch.setattr(router, "get_task_queue",
+                        lambda: SimpleNamespace(submit=lambda **kw: submitted.update(kw) or "t"))
+    req = QuantificationRequest(session_id="s", marker_suffixes=syn.MARKER_SUFFIXES,
+                                marker_names=syn.MARKER_NAMES, mitochondrial_markers=["Green"],
+                                use_gpu=use_gpu)
+    asyncio.run(router.start_quantification(req))
+    assert submitted["gpu"] is use_gpu  # waits for the GPU lock only when it will use the GPU
+    submitted["fn"](syn.new_task("quantification"), syn.fake_queue(), session, submitted["quant_params"])
+    assert [e["use_gpu"] for e in syn.FakeEngine.created] == [use_gpu]

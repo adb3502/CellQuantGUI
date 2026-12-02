@@ -6,7 +6,7 @@
 	import { modelOptions as buildModelOptions, modelLabel as describeModel, customModelPath, type CustomModel } from './models';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
-	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantChannels as quantRequestChannels } from '../quantification/request';
+	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantRunChoices } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
@@ -50,7 +50,7 @@
 
 	// Use the user's channel config (quantify checkbox) — fall back to auto-detection
 	// Same source and same rules as the Quantification page's Run.
-	let channelsToQuantify = $derived(quantRequestChannels($channelRoles, $detection?.suggested_markers ?? []));
+	let channelsToQuantify = $derived(quantRunChoices($channelRoles, $detection?.suggested_markers ?? [], $segParams.use_gpu));
 	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	// Mask status (existing masks on disk)
@@ -409,7 +409,6 @@
 				...channelsToQuantify,
 				qc_filters: defaultQC,
 				outlier_threshold: 3.5,
-				use_gpu: $segParams.use_gpu,
 			});
 			$quantTaskId = task_id;
 			_quantTaskId = task_id;

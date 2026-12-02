@@ -27,6 +27,20 @@ export function quantChannels(
 	};
 }
 
+/**
+ * Everything both Run buttons take from shared settings: the channels (see
+ * quantChannels) and the GPU choice, which is the Segmentation page's
+ * "Use GPU" box (it decides whether the nuclei pass for the mitochondrial
+ * correction runs on the GPU).
+ */
+export function quantRunChoices(
+	roles: ChannelRole[],
+	suggestedMarkers: string[],
+	useGpu: boolean
+): ReturnType<typeof quantChannels> & { use_gpu: boolean } {
+	return { ...quantChannels(roles, suggestedMarkers), use_gpu: useGpu };
+}
+
 /** What the QC Filters panel shows: a checkbox and a value per filter. */
 export interface QCSettings {
 	enabled: boolean;

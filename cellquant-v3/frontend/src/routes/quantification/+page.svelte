@@ -5,7 +5,8 @@
 	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
-	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest, quantChannels } from './request';
+	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest, quantRunChoices } from './request';
+	import { segParams } from '$stores/segmentation';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
@@ -48,7 +49,9 @@
 	let negControlPath = $state('');
 	let manualBgValue = $state<string>('');
 
-	let channelsToQuantify = $derived(quantChannels($channelRoles, $detection?.suggested_markers ?? []));
+	let channelsToQuantify = $derived(
+		quantRunChoices($channelRoles, $detection?.suggested_markers ?? [], $segParams.use_gpu)
+	);
 	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	function connectWebSocket() {
@@ -219,6 +222,12 @@
 								<span class="marker-tag">{suffix}</span>
 							{/each}
 						</div>
+						{#if channelsToQuantify.mitochondrial_markers.length > 0}
+							<span class="field-hint font-ui">
+								Mito correction: nuclei are found on the {channelsToQuantify.use_gpu ? 'GPU' : 'CPU'}
+								(the Segmentation page's "Use GPU" setting)
+							</span>
+						{/if}
 					</div>
 				{/if}
 

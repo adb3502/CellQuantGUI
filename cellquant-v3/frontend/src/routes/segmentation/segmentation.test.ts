@@ -198,6 +198,19 @@ describe('segmentation page', () => {
 		expect(body).toMatchObject(quantChannels(roles));
 		expect(body.mitochondrial_markers).toEqual(['TOM20', 'w4']);
 		expect(body.qc_filters).toEqual(qcFilterRequest(DEFAULT_QC_SETTINGS));
+		expect(body.use_gpu).toBe(true);
+	});
+
+	it('the combined run sends GPU off when the GPU box is off', async () => {
+		segParams.update((p) => ({ ...p, use_gpu: false }));
+		runQuantMock.mockReset();
+		runQuantMock.mockResolvedValue({ task_id: 'q-1' });
+		const segBody = await runAndConfirm();
+		sockets[sockets.length - 1].handler!({ type: 'task_complete', task_id: 'seg-1', status: 'complete' });
+		await tick();
+		segParams.update((p) => ({ ...p, use_gpu: true }));
+		expect(segBody.use_gpu).toBe(false);
+		expect(runQuantMock.mock.calls[0][1].use_gpu).toBe(false);
 	});
 
 	it('the model picker offers only models that load and shows an old saved model as Cellpose-SAM', async () => {

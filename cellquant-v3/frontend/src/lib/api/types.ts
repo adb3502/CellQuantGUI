@@ -157,6 +157,8 @@ export interface QuantificationParams {
 	negative_control_path?: string | null;
 	manual_background_value?: number | null;
 	outlier_threshold?: number;
+	/** The Segmentation page's "Use GPU" box: used by the nuclei pass of the mito correction. */
+	use_gpu?: boolean;
 }
 
 export interface ResultsPage {
