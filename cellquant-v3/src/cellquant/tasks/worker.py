@@ -37,7 +37,7 @@ def run_segmentation_task(
     run_entry = {"kind": "segmentation", "started_at": run_record.now(), "model": model_info,
                  "images": {}, "nucleus_preview": None}
     print(f"[CellQuant] Segmentation {describe(model_info)}")
-    print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}")
+    print(f"[CellQuant] Initializing Cellpose engine: requested model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
         model_type=params.model_type,
         use_gpu=params.use_gpu,
@@ -97,7 +97,7 @@ def run_segmentation_task(
         # Per-condition model type (lazy-loads new engine if different from global)
         cond_model = cond_overrides.get("model_type") or params.model_type
         if cond_model not in engine_cache:
-            print(f"[CellQuant] Loading per-condition model '{cond_model}' for {cond_name}")
+            print(f"[CellQuant] Loading per-condition model for {cond_name} (requested '{cond_model}')")
             engine_cache[cond_model] = CellposeEngine(
                 model_type=cond_model,
                 use_gpu=params.use_gpu,
@@ -695,10 +695,13 @@ def run_quantification_task(
 
         # ── Stage 6: JC-1 ratio ───────────────────────────────────
         jc1_raw = quant_params.get("jc1")
+        jc1_removed = None
         if jc1_raw:
             from cellquant.core.quantification.jc1 import JC1Config, add_jc1_ratio_column
             jc1_cfg = JC1Config(**jc1_raw)
+            n_before_jc1 = len(combined)
             combined = add_jc1_ratio_column(combined, jc1_cfg)
+            jc1_removed = n_before_jc1 - len(combined)
 
         session.results_df = combined
         session.save_results()
@@ -706,12 +709,15 @@ def run_quantification_task(
         outlier_cols = [c for c in combined.columns if c.startswith("is_outlier_")]
         if outlier_cols:
             n_outliers = int(combined[outlier_cols].any(axis=1).sum())
-        return {
+        result = {
             "total_cells": len(combined),
             "conditions": len(session.masks),
             "qc_rejected": total_rejected,
             "outliers_flagged": n_outliers,
         }
+        if jc1_removed is not None:
+            result["jc1_removed"] = jc1_removed  # cells left out of the table for the ratio
+        return result
 
     return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
 

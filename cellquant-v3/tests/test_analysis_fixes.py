@@ -191,16 +191,25 @@ def test_segmentation_request_accepts_batch_size_but_does_not_pass_it_on(monkeyp
     assert "batch_size" not in submitted["seg_params"]
 
 
-def test_batch_size_never_changed_the_masks(dataset, monkeypatch, tmp_path):
-    import numpy as np
+def test_segmentation_never_hands_batch_size_to_cellpose(dataset, monkeypatch):
+    """The worker calls segment_single, which has no batch size: the setting cannot reach a run."""
+    import inspect
 
-    conditions, _ = dataset
-    masks = []
-    for batch in (1, 32):
-        session, _ = syn.run_seg(monkeypatch, conditions, tmp_path / f"out {batch}",
-                                 {**syn.LEGACY_SEG_REQUEST, "batch_size": batch})
-        masks.append(np.load(session.get_mask_path("ctrl", "img 01")))
-    np.testing.assert_array_equal(masks[0], masks[1])
+    from cellquant.core.segmentation.cellpose_engine import CellposeEngine
+
+    assert "batch_size" not in inspect.signature(CellposeEngine.segment_single).parameters
+    calls = []
+
+    class Spy(syn.FakeEngine):
+        def segment_single(self, image, **kw):
+            calls.append(kw)
+            return super().segment_single(image, **kw)
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+    conditions, out = dataset
+    monkeypatch.setattr(syn, "FakeEngine", Spy)
+    syn.run_seg(monkeypatch, conditions, out, {**syn.LEGACY_SEG_REQUEST, "batch_size": 32})
+    assert ce.CellposeEngine is Spy and calls and all("batch_size" not in kw for kw in calls)
 
 
 # ── Defect 7: JC-1 in a quantification request runs, and the ratio is right ──
@@ -212,6 +221,8 @@ def _jc1_experiment(root):
     cell 1: red 300, green 200 -> CTCF red 64*200 = 12800, green 64*100 = 6400, ratio 2.0
     cell 2: red 150, green 250 -> CTCF red 64*50  =  3200, green 64*150 = 9600, ratio 1/3
     cell 3: red 100, green 180 -> CTCF red 0 (at background): must be removed before the ratio
+    cell 4: red 220, green 100 -> CTCF green 0 (at background): must be removed too
+    cell 5: 6x6 = 36 px (< 50), red 300, green 200: removed as debris
     """
     import numpy as np
     import tifffile
@@ -219,10 +230,12 @@ def _jc1_experiment(root):
     masks = np.zeros((30, 30), dtype=np.int32)
     red = np.full((30, 30), 100, dtype=np.uint16)
     green = np.full((30, 30), 100, dtype=np.uint16)
-    for label, (r, c), (rv, gv) in [(1, (3, 3), (300, 200)), (2, (3, 18), (150, 250)), (3, (18, 10), (100, 180))]:
-        masks[r:r + 8, c:c + 8] = label
-        red[r:r + 8, c:c + 8] = rv
-        green[r:r + 8, c:c + 8] = gv
+    for label, (r, c), size, (rv, gv) in [(1, (3, 3), 8, (300, 200)), (2, (3, 18), 8, (150, 250)),
+                                          (3, (18, 3), 8, (100, 180)), (4, (18, 18), 8, (220, 100)),
+                                          (5, (20, 12), 6, (300, 200))]:
+        masks[r:r + size, c:c + size] = label
+        red[r:r + size, c:c + size] = rv
+        green[r:r + size, c:c + size] = gv
     folder = root / "jc1 cond"
     folder.mkdir(parents=True)
     tifffile.imwrite(folder / "well A1_red.tif", red)
@@ -252,14 +265,17 @@ def test_jc1_request_runs_end_to_end_and_gives_the_hand_computed_ratio(tmp_path,
         jc1=JC1Params(enabled=True, red_marker="Red", green_marker="Green"),
     )
     asyncio.run(router.start_quantification(req))
-    submitted["fn"](syn.new_task("quantification"), syn.fake_queue(), session, submitted["quant_params"])
+    result = submitted["fn"](syn.new_task("quantification"), syn.fake_queue(), session,
+                             submitted["quant_params"])
 
     df = session.results_df.set_index("CellID")
-    assert sorted(df.index) == [1, 2]  # cell 3 (red CTCF 0) removed before the ratio
+    # cells 3 (red CTCF 0), 4 (green CTCF 0) and 5 (36 px) removed before the ratio
+    assert sorted(df.index) == [1, 2]
+    assert result["jc1_removed"] == 3
     assert df.loc[1, "Red_CTCF"] == 12800 and df.loc[1, "Green_CTCF"] == 6400
     assert df.loc[1, "JC1_Ratio"] == pytest.approx(2.0, rel=1e-12)
     assert df.loc[2, "JC1_Ratio"] == pytest.approx(3200 / 9600, rel=1e-12)
-    assert df["jc1_valid"].all()
+    assert df["JC1_Ratio"].notna().all() and (df["JC1_Ratio"] > 0).all()
 
 
 def test_jc1_off_leaves_the_table_alone(tmp_path):
@@ -267,7 +283,7 @@ def test_jc1_off_leaves_the_table_alone(tmp_path):
     body = {**syn.LEGACY_QUANT_PAGE_REQUEST, "marker_suffixes": ["red", "green"],
             "marker_names": ["Red", "Green"], "manual_background_value": 100.0, "jc1": None}
     df = syn.run_quant(conditions, tmp_path / "out", body, masks)
-    assert sorted(df.CellID) == [1, 2, 3] and "JC1_Ratio" not in df.columns
+    assert sorted(df.CellID) == [1, 2, 3, 4, 5] and "JC1_Ratio" not in df.columns
 
 
 # ── Defect 8: preprocessing takes image files, and says so when given a folder ──
