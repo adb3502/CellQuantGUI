@@ -92,6 +92,21 @@ def test_float_image_stored_f32_exact(tmp_path):
     assert np.array_equal(read_slot(info.dir, 0, 1, 1, "<f4")[:88, :188], img[512:, 512:])
 
 
+def test_non_finite_pixels_give_valid_json_and_finite_limits(tmp_path):
+    rng = np.random.default_rng(2)
+    img = rng.random((600, 700)).astype(np.float32)
+    img[0, 0], img[1, 1], img[2, 2] = np.nan, np.inf, -np.inf
+    info = ensure_pyramid(write_src(tmp_path, img), "plane", lambda: img)
+    text = (info.dir / "meta.json").read_text()
+    meta = json.loads(text, parse_constant=lambda c: pytest.fail(f"non-finite {c} in meta.json"))
+    assert np.isfinite([meta["display_min"], meta["display_max"]]).all()
+    assert 0.0 <= meta["display_min"] < meta["display_max"] <= 1.0
+
+    allbad = np.full((40, 40), np.nan, np.float32)
+    info = ensure_pyramid(write_src(tmp_path, allbad, "bad.tif"), "plane", lambda: allbad)
+    assert (info.display_min, info.display_max) == (0.0, 1.0)
+
+
 def test_other_dtypes_become_f32(tmp_path):
     img = np.arange(100 * 120, dtype=np.uint8).reshape(100, 120)
     info = ensure_pyramid(write_src(tmp_path, img), "plane", lambda: img)

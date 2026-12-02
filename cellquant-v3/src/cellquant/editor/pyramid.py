@@ -93,6 +93,16 @@ def _tile_bytes(a: np.ndarray, np_dtype: str) -> tuple[bytes, int, int]:
     return np.ascontiguousarray(tiles).tobytes(), cols, rows
 
 
+def _display_limits(img: np.ndarray) -> tuple[float, float]:
+    """ImageJ auto limits over the finite pixels (NaN/inf would poison meta.json)."""
+    if img.dtype.kind == "f":
+        finite = img[np.isfinite(img)]
+        if finite.size == 0:
+            return 0.0, 1.0
+        img = finite
+    return imagej_auto_limits(img)
+
+
 def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
     """Write the pyramid of a 2D plane into the existing folder ``dest``.
 
@@ -102,7 +112,7 @@ def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
         raise ValueError(f"expected a 2D plane, got shape {img.shape}")
     dtype = "u16" if img.dtype == np.uint16 else "f32"
     np_dtype = "<u2" if dtype == "u16" else "<f4"
-    lo, hi = imagej_auto_limits(img)
+    lo, hi = _display_limits(img)
     level = img.astype(np_dtype, copy=False)
     height, width = level.shape
 

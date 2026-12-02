@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -38,7 +39,8 @@ def available_kinds(session, condition: str, base_name: str) -> list[str]:
         kinds.append("nuclear")
     # The path getter creates its folder in a writable project; asking only
     # whether a projection exists must not leave empty folders behind.
-    if (session.directory / "projections" / condition).is_dir() and             session.get_video_projection_path(condition, base_name).exists():
+    if ((session.directory / "projections" / condition).is_dir()
+            and session.get_video_projection_path(condition, base_name).exists()):
         kinds.append("video")
     if session.tracked_masks.get(condition, {}).get(base_name) is not None:
         kinds.append("tracked")
@@ -54,10 +56,21 @@ def _stage_tracked(mask: np.ndarray) -> Path:
     h.update(str(mask.dtype).encode())
     target = paths.tracked_cache_dir() / f"{h.hexdigest()}.npy"
     if not target.exists():
-        tmp = target.with_name(f"{target.name}.tmp-{os.getpid()}")
-        with open(tmp, "wb") as f:
-            np.save(f, mask)
-        os.replace(tmp, target)
+        # A name no concurrent request shares; an existing final file wins.
+        tmp = target.with_name(f"{target.name}.tmp-{os.getpid()}-{uuid.uuid4().hex}")
+        try:
+            with open(tmp, "wb") as f:
+                np.save(f, mask)
+            try:
+                os.replace(tmp, target)
+            except OSError:
+                if not target.exists():
+                    raise
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
     return target
 
 

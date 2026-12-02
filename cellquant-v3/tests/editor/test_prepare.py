@@ -8,7 +8,7 @@ from cellquant import paths
 from cellquant.api.dependencies import get_session_manager
 from cellquant.editor import pyramid
 from tests.editor.conftest import (
-    SHAPE, get_prepare, make_mask, open_project, output_of, prepare_raw, snapshot,
+    SHAPE, get_prepare, make_mask, prepare_raw, snapshot,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,14 +50,11 @@ def test_prepare_nuclear_names(tiny_project):
     assert len(r["channels"]) == 2
 
 
-def test_prepare_read_only_is_view_only_and_writes_nothing_in_output(
-        engine_client, tiny_files, holder):
-    out = output_of(tiny_files)
-    holder(out, "alice")
-    sid = open_project(engine_client, tiny_files)
-    assert session_of(sid).read_only
+def test_prepare_read_only_is_view_only_and_writes_nothing_in_output(tiny_project_read_only):
+    client, sid, out = tiny_project_read_only
+    assert session_of(sid).read_only and session_of(sid).locked_by == "alice"
     before = snapshot(out)
-    r = get_prepare(engine_client, sid, "c1", "A1")
+    r = get_prepare(client, sid, "c1", "A1")
     assert not r["editable"]
     assert r["view_only_reason"] == "this project is open in another CellQuant window (alice)"
     assert r["journal_path"] is None and r["roiset_path"] is None
@@ -121,6 +118,10 @@ def test_prepare_video_kind(tiny_project):
     assert [c["name"] for c in r["channels"]] == ["projection"]
     assert r["channels"][0]["dtype"] == "f32"
     assert r["channels"][0]["source_path"].endswith("A1_projection.npy")
+    # The video flow reads the image set's first file as its time-lapse source
+    # (api/routers/video.py:_video_path), so the two are the same file by construction.
+    from cellquant.api.routers.video import _video_path
+    assert r["fiji_image_path"] == _video_path(session_of(sid), "c1", "A1")
     assert r["fiji_image_path"].endswith("A1_DAPI.tif")
     assert r["mask_path"].endswith("A1_video_masks.npy") and not r["mask_exists"]
     assert r["roiset_path"].endswith("A1_video_RoiSet.zip") and r["editable"]
@@ -174,6 +175,26 @@ def test_other_image_sets_are_warmed(tiny_project):
     for f in session.conditions["c1"]["image_sets"]["A2"].values():
         key = pyramid.pyramid_key(Path(f), "plane")
         assert (paths.pyramid_cache_dir() / key / "meta.json").exists()
+
+
+def test_concurrent_tracked_staging_shares_no_temp_file(tiny_project):
+    import threading
+    from cellquant.editor.sources import _stage_tracked
+    mask = make_mask()
+    results, errors = [], []
+
+    def go():
+        try:
+            results.append(_stage_tracked(mask))
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=go) for _ in range(12)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors and len(set(results)) == 1
+    assert np.array_equal(np.load(results[0]), mask)
+    assert [p.name for p in paths.tracked_cache_dir().iterdir()] == [results[0].name]
 
 
 def test_fixture_files_are_current():

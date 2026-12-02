@@ -1,4 +1,14 @@
-"""Shared fixtures for the ROI editor engine tests."""
+"""Shared fixtures for the ROI editor engine tests.
+
+* ``tiny_project`` yields ``(client, session_id, output_dir)``: a scanned,
+  writable project (2 conditions c1/c2 x 2 image sets A1/A2 x 2 channels
+  DAPI/GFP, 300x200 u16; A1 has a saved cell mask; c1 has a nuclear suffix).
+* ``tiny_project_read_only`` yields the same triple for the same files, but
+  another process holds the project lock as login ``alice`` before the scan,
+  so the session is read-only with ``locked_by == "alice"``.
+* ``holder`` is a factory, ``holder(output_dir, login)``. It must be called
+  BEFORE a scan: a scan in this process takes the lock first.
+"""
 import os
 import subprocess
 import sys
@@ -114,6 +124,15 @@ def tiny_project(engine_client, tiny_files):
     """(client, session_id, output_dir) of a scanned, writable tiny project."""
     sid = open_project(engine_client, tiny_files)
     yield engine_client, sid, output_of(tiny_files)
+
+
+@pytest.fixture
+def tiny_project_read_only(engine_client, tiny_files, holder):
+    """Like ``tiny_project``, but the lock is held by another process (alice)."""
+    out = output_of(tiny_files)
+    holder(out, "alice")
+    sid = open_project(engine_client, tiny_files)
+    yield engine_client, sid, out
 
 
 @pytest.fixture
