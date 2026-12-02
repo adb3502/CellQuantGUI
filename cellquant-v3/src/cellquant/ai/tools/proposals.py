@@ -61,6 +61,85 @@ async def propose_navigation(ctx: ToolContext, args: NavigationInput) -> ToolOut
     ))
 
 
+class RoleRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    suffix: str = Field(min_length=1, max_length=120)
+    role: Literal["nuclear", "whole_cell", "marker"]
+    name: str = Field(min_length=1, max_length=40)
+    use_for_segmentation: bool
+    quantify: bool
+    is_mitochondrial: bool = False
+
+
+class ChannelRolesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rows: list[RoleRow] = Field(min_length=1, max_length=40)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+# Proposal row field -> (channel-table key in the page, knowledge-base parameter)
+ROLE_FIELDS = {
+    "role": ("role", "experiment.channel.role"),
+    "name": ("name", "experiment.channel.name"),
+    "use_for_segmentation": ("useForSegmentation", "experiment.channel.useForSegmentation"),
+    "quantify": ("quantify", "experiment.channel.quantify"),
+    "is_mitochondrial": ("isMitochondrial", "experiment.channel.isMitochondrial"),
+}
+
+
+def build_role_rows(ctx: ToolContext, rows: list[dict]) -> list[dict]:
+    """Validated channel-role rows with the page's current values (shared with the apply check)."""
+    from cellquant.ai.tools.context import suffixes_of
+
+    if ctx.session is None:
+        raise ToolError("no experiment is open")
+    detected = suffixes_of(ctx.session)
+    seen: set[str] = set()
+    current = {str(r.get("suffix")): r for r in (ctx.ui.channel_roles or []) if isinstance(r, dict)}
+    out = []
+    for row in rows:
+        suffix = row["suffix"]
+        if suffix not in detected:
+            raise ToolError("suffix is not a channel of the open experiment")
+        if suffix in seen:
+            raise ToolError("a channel appears twice")
+        seen.add(suffix)
+        if row.get("is_mitochondrial") and row["role"] != "marker":
+            raise ToolError("only Marker channels can be marked as mitochondrial")
+        to, before = {}, {}
+        for field, (key, pid) in ROLE_FIELDS.items():
+            value = clean(row[field], 40) if field == "name" else row[field]
+            try:
+                to[key] = validate_value(ctx.kb, pid, value)
+            except KbValueError as exc:
+                raise ToolError(str(exc)) from None
+            cur = current.get(suffix, {}).get(key)
+            before[key] = cur if isinstance(cur, (str, bool)) else None
+        if not to["name"].strip():
+            raise ToolError("name must not be empty")
+        out.append({"suffix": suffix, "from": before, "to": to})
+    missing = sorted(set(detected) - seen)
+    if missing:
+        raise ToolError(f"give a row for every channel; missing {len(missing)}")
+    if sum(1 for r in out if r["to"]["role"] == "nuclear") > 1:
+        raise ToolError("at most one channel can have the Nuclear role")
+    return out
+
+
+@register("propose_channel_roles", "Suggest the channel table: for every detected channel suffix, its role "
+          "(nuclear, whole_cell or marker), a short name, and whether it is used to find cells, measured, and "
+          "a mitochondrial stain. The person sees the exact change and applies or dismisses it.",
+          ChannelRolesInput, "proposal")
+async def propose_channel_roles(ctx: ToolContext, args: ChannelRolesInput) -> ToolOutput:
+    rows = build_role_rows(ctx, [r.model_dump() for r in args.rows])
+    screen = ctx.kb.screens["experiment"]
+    return ToolOutput({}, categories={"settings", "names"}, proposal=Proposal(
+        id=uuid.uuid4().hex, kind="channel_roles", title=f"{screen.title}: channel table ({len(rows)} channels)",
+        reason=args.reason, session_id=ctx.session.id, channel_roles=rows,
+        navigate={"screen": "experiment", "control": "experiment.channel_table", "route": screen.route},
+    ))
+
+
 class ChangeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     param_id: Literal[_PARAM_IDS]  # type: ignore[valid-type]

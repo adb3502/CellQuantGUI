@@ -165,6 +165,8 @@ class ProposalApplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: Optional[str] = Field(default=None, max_length=64)
     current: list[CurrentValue] = Field(default_factory=list, max_length=12)
+    # For a channel-role proposal: the channel table as the page holds it now.
+    current_roles: Optional[list[dict]] = Field(default=None, max_length=40)
     force: bool = False  # the person confirmed "Apply anyway?"
 
 

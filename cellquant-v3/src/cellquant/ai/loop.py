@@ -60,6 +60,7 @@ STATUS_TEXT = {
     "get_results_summary": "Reading the results…",
     "get_settings": "Reading your current settings…",
     "lookup_parameter": "Looking up the parameter notes…",
+    "propose_channel_roles": "Preparing a channel set-up suggestion…",
     "propose_navigation": "Preparing a shortcut…",
     "propose_settings": "Preparing a suggestion…",
 }

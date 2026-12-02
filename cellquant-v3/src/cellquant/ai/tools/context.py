@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cellquant.ai.kb import NUMERIC_TYPES, Param, load_kb
 from cellquant.ai.tools import ToolContext, ToolError, ToolOutput, register
+from cellquant.ai.tools.naming import name_tokens
 
 MAX_CONDITIONS = 50
 MAX_EXAMPLE_FILES = 12
@@ -165,7 +166,11 @@ async def get_experiment_summary(ctx: ToolContext, _: _NoInput) -> ToolOutput:
                     examples.append(Path(str(path)).name)
     suffixes = suffixes_of(s)
     exp = getattr(s, "experiment_path", None)
+    all_names = [Path(str(p)).name for c in conds.values() for chs in (c.get("image_sets") or {}).values()
+                 for p in chs.values()]
     return ToolOutput({
+        "name_tokens": name_tokens(all_names),
+        "channel_wavelengths_nm": _wavelengths(s),
         "has_experiment": True,
         "folder": Path(str(exp)).name if exp else "",
         "read_only": bool(getattr(s, "read_only", False)),
@@ -179,6 +184,35 @@ async def get_experiment_summary(ctx: ToolContext, _: _NoInput) -> ToolOutput:
     }, categories={"names"})
 
 
+def _first_image_set(session) -> dict:
+    """The first image set in scan order (sorted conditions, then image sets)."""
+    for name in sorted(conditions_of(session)):
+        image_sets = conditions_of(session)[name].get("image_sets") or {}
+        for base in sorted(image_sets):
+            return {"condition": name, "base_name": base, "channels": image_sets[base]}
+    return {}
+
+
+def _wavelengths(session) -> dict:
+    """Emission wavelengths from the TIFF metadata of the first image set (MetaMorph/ImageJ XML)."""
+    first = _first_image_set(session)
+    if not first:
+        return {}
+    from cellquant.api.routers.experiments import _extract_wavelengths
+
+    return {k: v for k, v in _extract_wavelengths({first["base_name"]: first["channels"]}).items()}
+
+
+def preview_targets(session) -> dict[str, dict]:
+    """For each channel, the image to look at first: the first image set that has it."""
+    out: dict[str, dict] = {}
+    for name in sorted(conditions_of(session)):
+        for base, channels in sorted((conditions_of(session)[name].get("image_sets") or {}).items()):
+            for suffix in channels:
+                out.setdefault(suffix, {"condition": name, "base_name": base})
+    return out
+
+
 # ── get_channel_table ──────────────────────────────────────────────
 
 _ROLE_FIELDS = ("suffix", "role", "name", "color", "useForSegmentation", "quantify", "isMitochondrial",
@@ -190,7 +224,10 @@ _ROLE_FIELDS = ("suffix", "role", "name", "color", "useForSegmentation", "quanti
 async def get_channel_table(ctx: ToolContext, _: _NoInput) -> ToolOutput:
     roles = [r for r in (ctx.ui.channel_roles or []) if isinstance(r, dict)]
     by_suffix = {str(r.get("suffix")): r for r in roles if r.get("suffix") is not None}
-    suffixes = suffixes_of(ctx.session) if ctx.session is not None else sorted(by_suffix)
+    s = ctx.session
+    suffixes = suffixes_of(s) if s is not None else sorted(by_suffix)
+    targets = preview_targets(s) if s is not None else {}
+    wavelengths = _wavelengths(s) if s is not None else {}
     rows = []
     for suffix in suffixes[:MAX_SUFFIXES]:
         r = by_suffix.get(suffix, {})
@@ -199,9 +236,31 @@ async def get_channel_table(ctx: ToolContext, _: _NoInput) -> ToolOutput:
             v = r.get(key)
             if isinstance(v, (str, bool)) or v is None:
                 row[key] = v
+        if suffix in wavelengths:
+            row["wavelength_nm"] = wavelengths[suffix]
+        target = targets.get(suffix)
+        if target is not None:
+            row["preview"] = target  # what get_image_preview should be asked for
+            row["intensity"] = await _stats_for(s, target, suffix)
         rows.append(row)
-    return ToolOutput({"has_experiment": ctx.session is not None, "channels": rows,
+    return ToolOutput({"has_experiment": s is not None, "channels": rows,
                        "truncated": len(suffixes) > MAX_SUFFIXES}, categories={"names", "settings"})
+
+
+async def _stats_for(session, target: dict, suffix: str) -> dict | None:
+    import anyio
+
+    from cellquant.ai.tools.imageread import ImageTooLarge, OutsideDataset
+    from cellquant.ai.tools.stats import channel_intensity_stats
+
+    path = (conditions_of(session)[target["condition"]].get("image_sets") or {})[target["base_name"]][suffix]
+    root = getattr(session, "experiment_path", None)
+    if root is None:
+        return None
+    try:
+        return await anyio.to_thread.run_sync(channel_intensity_stats, Path(str(path)), Path(str(root)))
+    except (ImageTooLarge, OutsideDataset, OSError, ValueError):
+        return None
 
 
 # ── get_settings ───────────────────────────────────────────────────

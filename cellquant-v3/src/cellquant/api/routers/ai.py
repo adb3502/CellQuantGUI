@@ -330,6 +330,35 @@ def _proposal_detail(proposal, outcome: str) -> dict:
     return {"kind": proposal.kind, "param_ids": [c.param_id for c in proposal.changes or []], "outcome": outcome}
 
 
+async def _apply_roles(proposal, body: ProposalApplyRequest, session, kb, user, request):
+    """The channel-role check: every row valid again for the experiment as it is now,
+    and the page's channel table unchanged since the suggestion."""
+    if session is None:
+        raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
+    from cellquant.ai.config import AiSettings
+    from cellquant.ai.providers.fake import ALL_CAPS
+    from cellquant.ai.tools import ToolError
+    from cellquant.ai.tools.proposals import ROLE_FIELDS, build_role_rows
+    from cellquant.api.schemas.ai import AppState, UiSnapshot
+
+    ctx = ToolContext(session=session, ui=UiSnapshot(channel_roles=body.current_roles or []), app_state=AppState(),
+                      settings=AiSettings(), caps=ALL_CAPS, kb=kb, queue=None)
+    stored = proposal.channel_roles or []
+    rows = [{"suffix": r["suffix"], **{f: r["to"][key] for f, (key, _) in ROLE_FIELDS.items()}} for r in stored]
+    try:
+        now = build_role_rows(ctx, rows)
+    except ToolError as exc:
+        status = 409 if "experiment" in str(exc) or "missing" in str(exc) else 422
+        detail = MESSAGES["other_experiment"] if status == 409 else str(exc)
+        raise HTTPException(status_code=status, detail=detail) from None
+    stale = [n["suffix"] for n, s in zip(now, stored) if n["from"] != s["from"]]
+    if stale and not body.force:
+        await act.log(user, "ai_proposal", "ai:channel_roles", _proposal_detail(proposal, "stale"), request)
+        return JSONResponse(status_code=409, content={"detail": MESSAGES["stale"], "stale": stale})
+    await act.log(user, "ai_proposal", "ai:channel_roles", _proposal_detail(proposal, "checked"), request)
+    return {"status": "ok", "channel_roles": stored}
+
+
 @router.post("/proposals/{proposal_id}/outcome", status_code=204)
 async def proposal_outcome(proposal_id: str, body: ProposalOutcomeRequest, request: Request,
                            user: CurrentUser = Depends(get_current_user)):
@@ -356,11 +385,13 @@ async def apply_proposal(proposal_id: str, body: ProposalApplyRequest, request: 
             raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
         enforce_writable(session)  # 423 on a read-only project, like doing it by hand
     _, proposal = _find_proposal(user, proposal_id)
-    if proposal.kind != "settings":
-        raise HTTPException(status_code=422, detail="Only settings suggestions are applied through the engine.")
+    if proposal.kind not in ("settings", "channel_roles"):
+        raise HTTPException(status_code=422, detail="Only settings and channel suggestions are applied this way.")
     if proposal.session_id != body.session_id:
         raise HTTPException(status_code=409, detail=MESSAGES["other_experiment"])
     kb = load_kb()
+    if proposal.kind == "channel_roles":
+        return await _apply_roles(proposal, body, session, kb, user, request)
     current = {(c.param_id, c.condition): c.value for c in body.current}
     stale = []
     for change in proposal.changes or []:

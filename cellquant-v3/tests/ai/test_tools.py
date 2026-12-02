@@ -29,8 +29,8 @@ from .conftest import INJECTED_CONDITION, INJECTED_FILE_BASE, make_dataset, scan
 
 EXPECTED_TOOLS = {
     "find_control", "get_channel_table", "get_current_screen", "get_experiment_summary", "get_image_preview",
-    "get_recent_errors", "get_results_summary", "get_settings", "lookup_parameter", "propose_navigation",
-    "propose_settings",
+    "get_recent_errors", "get_results_summary", "get_settings", "lookup_parameter", "propose_channel_roles",
+    "propose_navigation", "propose_settings",
 }
 READ_TOOLS = {  # name -> a valid input
     "get_current_screen": {}, "get_experiment_summary": {}, "get_channel_table": {},
