@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenInfo } from '$lib/editor/protocol';
 
+const { patchSpy, dropLabelsSpy } = vi.hoisted(() => ({ patchSpy: vi.fn(), dropLabelsSpy: vi.fn() }));
 const core = vi.hoisted(() => ({
 	openImage: vi.fn(),
 	fetchTiles: vi.fn(),
@@ -31,7 +32,16 @@ vi.mock('$lib/editor/renderer', async (original) => {
 		setHover() {}
 		setIndexState() {}
 		upload() {}
-		patch() {}
+		patch(p: unknown) {
+			patchSpy(p);
+		}
+		has() {
+			return false;
+		}
+		dropLabels() {
+			dropLabelsSpy();
+		}
+		forget() {}
 		draw() {}
 		capture() {
 			return { width: 0, height: 0, rgba: new Uint8Array(0) };
@@ -84,6 +94,8 @@ const props = { sessionId: 's1', condition: 'cond A', baseName: 'img1' };
 
 beforeEach(() => {
 	for (const f of Object.values(core)) f.mockReset();
+	patchSpy.mockReset();
+	dropLabelsSpy.mockReset();
 	core.fetchTiles.mockResolvedValue({ tiles: [], newIndices: [] });
 	core.getCells.mockResolvedValue({ ready: false, max_id: 0, cells: [], error: null });
 	core.closeImage.mockResolvedValue(undefined);
@@ -213,6 +225,72 @@ describe('EditorCanvas', () => {
 		expect(tileCache.has(tileKey(1, 0, 0, 0))).toBe(true);
 		const again = core.fetchTiles.mock.calls.slice(calls).flatMap(([, reqs]) => reqs as { layer: number }[]);
 		expect(again.some((r) => r.layer === 0)).toBe(true);
+		unmount(app);
+	});
+
+	function deleteResult(over: Partial<EditResult['meta']> = {}): EditResult {
+		return {
+			meta: {
+				edit_id: 1,
+				label: 'Delete cell 8',
+				changed: [],
+				removed: [8],
+				new_indices: [],
+				max_id: 0,
+				dirty: true,
+				coarse_invalid: [],
+				message: null,
+				...over
+			},
+			patches: [{ tx: 0, ty: 0, x: 1, y: 1, w: 1, h: 1, data: new Uint32Array(1) }]
+		};
+	}
+
+	async function openWithCell(levels = 1) {
+		core.openImage.mockResolvedValue({ ...info(6), levels });
+		core.getCells.mockResolvedValue({ ready: true, max_id: 8, cells: [{ id: 8, index: 1, area: 1, bbox: [0, 0, 1, 1] }], error: null });
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		select(8, false);
+		return app;
+	}
+
+	it('the coarse tiles an edit made stale are fetched and swapped in with its patches', async () => {
+		const coarseOld: Tile = { layer: 0, level: 1, tx: 0, ty: 0, w: 200, h: 150, apron: 1, data: new Uint32Array(202 * 152).fill(1) };
+		const coarseNew: Tile = { ...coarseOld, data: new Uint32Array(202 * 152) };
+		const app = await openWithCell(2);
+		tileCache.put(tileKey(0, 1, 0, 0), coarseOld);
+		const order: string[] = [];
+		patchSpy.mockImplementation(() => order.push('patch'));
+		core.fetchTiles.mockImplementation(async (_h: number, reqs: { level: number }[]) => {
+			if (reqs.length === 1 && reqs[0].level === 1) order.push('fetch coarse');
+			return reqs.length === 1 && reqs[0].level === 1 ? { tiles: [coarseNew], newIndices: [] } : { tiles: [], newIndices: [] };
+		});
+		core.edit.mockResolvedValue(deleteResult({ coarse_invalid: [[1, 0, 0]] }));
+		press({ key: 'Delete', code: 'Delete' });
+		await settle();
+		expect(order.slice(0, 2)).toEqual(['fetch coarse', 'patch']); // fetched before anything changed
+		expect(tileCache.peek(tileKey(0, 1, 0, 0))).toBe(coarseNew);
+		unmount(app);
+	});
+
+	it('when applying a result fails, the labels are fetched again from Rust', async () => {
+		toasts.set([]);
+		const app = await openWithCell();
+		tileCache.put(tileKey(0, 0, 0, 0), { layer: 0, level: 0, tx: 0, ty: 0, w: 400, h: 300, apron: 1, data: new Uint32Array(402 * 302) });
+		patchSpy.mockImplementation(() => {
+			throw new Error('texture upload failed');
+		});
+		core.edit.mockResolvedValue(deleteResult());
+		const cellsCalls = core.getCells.mock.calls.length;
+		const fetchCalls = core.fetchTiles.mock.calls.length;
+		press({ key: 'Delete', code: 'Delete' });
+		await settle();
+		expect(dropLabelsSpy).toHaveBeenCalled();
+		expect(core.getCells.mock.calls.length).toBe(cellsCalls + 1);
+		const again = core.fetchTiles.mock.calls.slice(fetchCalls).flatMap(([, reqs]) => reqs as { layer: number }[]);
+		expect(again.some((r) => r.layer === 0)).toBe(true);
+		expect(get(toasts).some((t) => t.message.includes('texture upload failed'))).toBe(true);
 		unmount(app);
 	});
 });

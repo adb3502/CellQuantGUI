@@ -1066,3 +1066,193 @@ fn perf_delete_merge_undo_2048() {
     let budget = Duration::from_millis(3);
     assert!(d <= budget && m <= budget && u <= budget, "p95 delete {d:?}, merge {m:?}, undo {u:?} (budget 3 ms)");
 }
+
+// ── closing during an edit; saving during edits; failures change nothing ──
+
+#[test]
+fn close_during_edit_fails_the_edit_and_leaves_no_history() {
+    let dir = spaced_dir("cq edit close race ");
+    let mask = dir.path().join("A1_masks.npy");
+    let original = three_cells();
+    write_mask(&mask, "<u2", 600, 300, &original.px);
+    let (host, h, engine) = open_ready(&mask, 600, 300, 1 << 30);
+
+    // The close lands after the edit has its store, before it takes the
+    // store's history lock: exactly the window of the race.
+    let closer = host.clone();
+    host.set_edit_hook(Some(Arc::new(move |handle| closer.close(handle).unwrap())));
+    let refused = host.edit(h, &delete(&[2]));
+    host.set_edit_hook(None);
+    assert!(matches!(refused, Err(EditorError::NotFound(_))), "{refused:?}");
+    assert!(host.store(h).is_err(), "the clean store was closed");
+
+    // Nothing was applied to the history the next open of the image reuses.
+    let h2 = host.open(request("A1", false)).unwrap().handle;
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    host.store(h2).unwrap().stats.wait_ready().unwrap();
+    assert!(store_labels(&host, h2) == original.px);
+    assert_eq!(host.undo(h2).unwrap().meta.edit_id, 0);
+    assert_eq!(host.redo(h2).unwrap().meta.edit_id, 0);
+}
+
+#[test]
+fn close_waiting_for_an_edit_does_not_block_other_images() {
+    let dir = spaced_dir("cq edit close wait ");
+    let model = three_cells();
+    let masks: Vec<PathBuf> = ["A1", "A2"].iter().map(|b| dir.path().join(format!("{b}_masks.npy"))).collect();
+    for m in &masks {
+        write_mask(m, "<u2", 600, 300, &model.px);
+    }
+    let paths = masks.clone();
+    let host = host_with(
+        fake(move |req| Ok(prepared(&paths[if req.base_name == "A1" { 0 } else { 1 }], 600, 300))),
+        1 << 30,
+    );
+    let h1 = host.open(request("A1", false)).unwrap().handle;
+    let h2 = host.open(request("A2", false)).unwrap().handle;
+
+    // An edit of A1 is running (it holds A1's history lock).
+    let store1 = host.store(h1).unwrap();
+    let running = store1.history();
+    let closer = host.clone();
+    let close = std::thread::spawn(move || closer.close(h1));
+    std::thread::sleep(Duration::from_millis(100));
+    // Meanwhile every other command still finds its store.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = host.clone();
+    std::thread::spawn(move || tx.send((other.pick(h2, 20, 20), other.pick(h1, 20, 20))).unwrap());
+    let picks = rx.recv_timeout(Duration::from_secs(5)).expect("picks were blocked by the waiting close");
+    assert_eq!((picks.0.unwrap(), picks.1.unwrap()), (1, 1));
+    assert!(!close.is_finished(), "the close waits for the edit");
+    drop(running);
+    close.join().unwrap().unwrap();
+    assert!(host.store(h1).is_err() && host.store(h2).is_ok());
+}
+
+#[test]
+fn a_save_marks_saved_only_what_it_wrote() {
+    let dir = spaced_dir("cq edit save ");
+    let mask = dir.path().join("A1_masks.npy");
+    let mut model = Model { w: 1100, h: 300, px: vec![0; 1100 * 300] };
+    rect(&mut model, (10, 10, 50, 50), 1); // tile (0, 0)
+    rect(&mut model, (600, 10, 650, 50), 2); // tile (1, 0)
+    rect(&mut model, (100, 100, 150, 150), 3); // tile (0, 0)
+    rect(&mut model, (1050, 10, 1090, 50), 4); // tile (2, 0)
+    write_mask(&mask, "<u2", 1100, 300, &model.px);
+    let (host, h, _) = open_ready(&mask, 1100, 300, 1 << 30);
+    let tile_bytes = |w: u64| (w + 2) * 302 * 4;
+
+    host.edit(h, &delete(&[1])).unwrap();
+    host.edit(h, &delete(&[4])).unwrap();
+    model.delete(&[1, 4]);
+    let snapshot = host.snapshot(h).unwrap();
+    let saved = model.clone();
+    assert_eq!((snapshot.cols, snapshot.rows, snapshot.max_id), (3, 1, 3));
+    assert_eq!(snapshot.dtype, Some(cellquant_desktop_lib::editor::npy::LabelDtype::U16));
+    assert_eq!(snapshot.base, fingerprint_of(&mask).unwrap());
+    assert!(snapshot.tiles[0].is_some() && snapshot.tiles[2].is_some(), "the dirty tiles");
+
+    // Edits while the save runs: one in a tile the save wrote, one in another.
+    host.edit(h, &delete(&[2])).unwrap();
+    host.edit(h, &delete(&[3])).unwrap();
+    model.delete(&[2, 3]);
+
+    // The engine commits the snapshot's labels (as Task 5 will).
+    std::thread::sleep(Duration::from_millis(20));
+    write_mask(&mask, "<u2", 1100, 300, &saved.px);
+    let committed = fingerprint_of(&mask).unwrap().unwrap();
+    host.finish_save(h, &snapshot, committed).unwrap();
+
+    let store = host.store(h).unwrap();
+    assert!(store.is_dirty(), "2 and 3 were deleted after the snapshot");
+    assert_eq!(store.labels.dirty_tiles(), vec![(0, 0), (1, 0)], "(2, 0) was saved; (0, 0) changed again since");
+    assert_eq!(host.mem_stats().dirty_bytes, tile_bytes(512) * 2);
+    assert_eq!(store.labels.fingerprint(), Some(committed));
+    assert!(store_labels(&host, h) == model.px, "nothing was lost");
+    let mut web = Webview::default();
+    check(&host, h, &model, &mut web, "after the save");
+
+    // Undoing the two later edits is the saved file again.
+    host.undo(h).unwrap();
+    assert!(host.store(h).unwrap().is_dirty());
+    let back = host.undo(h).unwrap();
+    assert!(!back.meta.dirty, "the saved state");
+    assert!(store_labels(&host, h) == saved.px);
+    let before_save = host.undo(h).unwrap(); // 4 back: differs from the new file
+    assert!(before_save.meta.dirty);
+
+    // A save with no edit during it leaves nothing pinned.
+    host.redo(h).unwrap();
+    let snapshot = host.snapshot(h).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    write_mask(&mask, "<u2", 1100, 300, &saved.px);
+    host.finish_save(h, &snapshot, fingerprint_of(&mask).unwrap().unwrap()).unwrap();
+    assert!(!host.store(h).unwrap().is_dirty());
+    assert_eq!(host.mem_stats().dirty_bytes, 0);
+    assert!(host.store(h).unwrap().labels.dirty_tiles().is_empty());
+}
+
+/// Cell 5 spans tiles (0, 0) and (1, 0); cell 6 is in (0, 0) only.
+fn seam_cells() -> Model {
+    let mut m = Model { w: 1100, h: 300, px: vec![0; 1100 * 300] };
+    rect(&mut m, (500, 100, 530, 140), 5);
+    rect(&mut m, (100, 100, 140, 140), 6);
+    m
+}
+
+/// Replace the mask with the same labels: a new fingerprint (a re-segmentation).
+fn rewrite(mask: &Path, model: &Model) {
+    std::thread::sleep(Duration::from_millis(20));
+    write_mask(mask, "<u2", model.w, model.h, &model.px);
+}
+
+#[test]
+fn an_edit_that_fails_midway_changes_nothing() {
+    let dir = spaced_dir("cq edit conflict ");
+    let mask = dir.path().join("A1_masks.npy");
+    let model = seam_cells();
+    write_mask(&mask, "<u2", 1100, 300, &model.px);
+    let (host, h, _) = open_ready(&mask, 1100, 300, 1 << 30);
+    host.tiles(h, &[TileReq { layer: 0, level: 0, tx: 0, ty: 0 }]).unwrap(); // (1, 0) is not resident
+    let cells = host.cells(h).unwrap();
+    rewrite(&mask, &model);
+
+    let failed = host.edit(h, &delete(&[5]));
+    assert_eq!(failed.err(), Some(EditorError::Conflict("the mask file changed on disk".into())));
+    let store = host.store(h).unwrap();
+    assert!(store.labels.dirty_tiles().is_empty());
+    assert_eq!(host.mem_stats().dirty_bytes, 0);
+    assert_eq!(store.history().undo_len(), 0);
+    assert!(!store.is_dirty());
+    assert_eq!(host.cells(h).unwrap(), cells);
+    let t = store.labels.resident(0, 0).unwrap();
+    assert_eq!(t.ids[(110 + 1) * 514 + 510 + 1], 5, "the resident tile still holds the cell");
+}
+
+#[test]
+fn a_failed_bbox_recompute_leaves_the_undo_undone() {
+    let dir = spaced_dir("cq edit bbox ");
+    let mask = dir.path().join("A1_masks.npy");
+    let mut model = seam_cells();
+    write_mask(&mask, "<u2", 1100, 300, &model.px);
+    let (host, h, _) = open_ready(&mask, 1100, 300, 1 << 30);
+    // Merging reads only 6's tile; 5 just gains pixels.
+    host.edit(h, &merge(&[6, 5])).unwrap();
+    model.merge(&[6, 5]);
+    let cells = host.cells(h).unwrap();
+    assert!(host.store(h).unwrap().labels.resident(1, 0).is_none());
+    rewrite(&mask, &seam_cells());
+
+    // Undoing shrinks 5 back: its bbox is recomputed over (1, 0), which can
+    // no longer be read. The undo fails before writing anything.
+    let failed = host.undo(h);
+    assert_eq!(failed.err(), Some(EditorError::Conflict("the mask file changed on disk".into())));
+    let store = host.store(h).unwrap();
+    let history = store.history();
+    assert_eq!((history.undo_len(), history.redo_len()), (1, 0), "the entry is back");
+    drop(history);
+    assert_eq!(host.cells(h).unwrap(), cells, "the cell index is unchanged");
+    let t = store.labels.resident(0, 0).unwrap();
+    assert_eq!(t.ids[(110 + 1) * 514 + 110 + 1], 5, "6 is still merged into 5");
+    assert_eq!(store.labels.dirty_tiles(), vec![(0, 0)]);
+}

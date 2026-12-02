@@ -24,9 +24,10 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use engine_api::{EngineApi, Fingerprint, Prepared};
-use history::History;
+use history::{History, SavePoint};
 use index::DisplayIndex;
-use labels::{LabelStore, MemBudget};
+use labels::{LabelStore, LabelTile, MemBudget};
+use npy::LabelDtype;
 use ops::{EditOp, EditResult};
 use pyramid::{Pyramid, TileData, TILE};
 use stats::CellStats;
@@ -205,6 +206,11 @@ pub struct Store {
     channels: Vec<Pyramid>,
     preview: AtomicBool,
     closing: AtomicBool,
+    /// Closed for good: set by `close`, under the history lock, when it
+    /// removes the store. An edit that got the store before that checks it
+    /// under the same lock and fails, so nothing is applied to a store (or a
+    /// history) that is gone.
+    closed: AtomicBool,
     /// Serialises tile batches, so every index a batch carries was announced
     /// by that batch's closing record or by an earlier batch. Edits hold it
     /// too, so a batch never carries a half-applied edit.
@@ -231,6 +237,27 @@ impl Store {
     /// This image's undo and redo. Holding the guard serialises edits.
     pub fn history(&self) -> MutexGuard<'_, History> {
         self.history.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What a save writes, taken at one instant between edits: every level-0
+    /// tile as it is now (the `Arc`s, no pixel copy), and the history's state.
+    pub fn snapshot(&self) -> StoreSnapshot {
+        let history = self.history();
+        let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
+        let (cols, rows) = self.labels.tile_grid(0);
+        let tiles = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).map(|(tx, ty)| self.labels.resident(tx, ty)).collect();
+        let source = self.labels.source();
+        StoreSnapshot {
+            width: self.labels.width(),
+            height: self.labels.height(),
+            dtype: source.header.map(|h| h.dtype),
+            max_id: self.stats.max_id(),
+            cols,
+            rows,
+            tiles,
+            base: source.fingerprint,
+            point: history.save_point(),
+        }
     }
 
     pub fn index(&self) -> MutexGuard<'_, DisplayIndex> {
@@ -354,6 +381,27 @@ impl Drop for Store {
     }
 }
 
+/// A store's labels at one instant, for saving ([`Store::snapshot`]).
+#[derive(Debug, Clone)]
+pub struct StoreSnapshot {
+    pub width: u32,
+    pub height: u32,
+    /// The mask file's dtype; `None` while there is no file (a store opened empty).
+    pub dtype: Option<LabelDtype>,
+    pub max_id: u32,
+    /// The level-0 tile grid.
+    pub cols: u32,
+    pub rows: u32,
+    /// Every level-0 tile, row-major (`ty * cols + tx`): the tile as it was
+    /// (every dirty tile is resident), or `None` for a clean tile not in
+    /// memory, whose pixels are the file `base`'s.
+    pub tiles: Vec<Option<Arc<LabelTile>>>,
+    /// The mask file the store was reading (the commit's expected fingerprint).
+    pub base: Option<Fingerprint>,
+    /// The history state the tiles show.
+    pub point: SavePoint,
+}
+
 /// The [`CELLS_EVENT`] payload: `{handle, ready, max_id, error}`, with
 /// `error` `{kind, message}` when the scan failed (then `ready` is false and
 /// `max_id` 0).
@@ -383,7 +431,13 @@ struct HostInner {
     histories: Mutex<HashMap<StoreKey, Arc<Mutex<History>>>>,
     /// The next edit id (0 means "nothing changed").
     next_edit: AtomicU64,
+    /// Test hook: runs in each edit after it has its store and before it
+    /// takes the store's history lock.
+    edit_hook: Mutex<Option<EditHook>>,
 }
+
+/// See [`EditorHost::set_edit_hook`].
+pub type EditHook = Arc<dyn Fn(u32) + Send + Sync>;
 
 /// All open stores of the window. Cheap to clone; clones share the stores.
 #[derive(Clone)]
@@ -400,6 +454,7 @@ impl EditorHost {
             next_handle: AtomicU32::new(1),
             histories: Mutex::default(),
             next_edit: AtomicU64::new(1),
+            edit_hook: Mutex::default(),
         }))
     }
 
@@ -448,13 +503,18 @@ impl EditorHost {
 
     fn open_gated(&self, key: StoreKey, req: &OpenRequest) -> Result<OpenInfo, EditorError> {
         let existing = self.stores().by_key.get(&key).copied();
-        if let Some(handle) = existing {
-            let store = self.store(handle)?;
-            store.closing.store(false, Ordering::SeqCst);
-            if !req.preview {
-                store.preview.store(false, Ordering::SeqCst);
+        if let Some(store) = existing.and_then(|handle| self.store(handle).ok()) {
+            // Under the history lock, against a concurrent `close`: either
+            // the close sees this reopen and keeps the store, or it has
+            // closed it and a new store is opened below.
+            let _history = store.history();
+            if !store.closed.load(Ordering::SeqCst) {
+                store.closing.store(false, Ordering::SeqCst);
+                if !req.preview {
+                    store.preview.store(false, Ordering::SeqCst);
+                }
+                return Ok(store.info());
             }
-            return Ok(store.info());
         }
 
         let prepared = self.0.engine.prepare(req)?;
@@ -492,6 +552,7 @@ impl EditorHost {
             channels,
             preview: AtomicBool::new(req.preview),
             closing: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             batch: Mutex::default(),
             history,
         });
@@ -552,9 +613,44 @@ impl EditorHost {
     ) -> Result<EditResult, EditorError> {
         let store = self.editable_store(handle)?;
         store.stats.wait_ready()?;
+        let hook = self.0.edit_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(handle);
+        }
         let mut history = store.history();
+        if store.closed.load(Ordering::SeqCst) {
+            return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
+        }
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
         run(&store, &mut history)
+    }
+
+    #[doc(hidden)]
+    /// Tests only: run `hook(handle)` in every edit, undo and redo after it
+    /// has its store and before it takes the store's history lock.
+    pub fn set_edit_hook(&self, hook: Option<EditHook>) {
+        *self.0.edit_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// What a save of `handle` writes ([`Store::snapshot`]). Refused for a
+    /// store that may not be edited (it is never saved).
+    pub fn snapshot(&self, handle: u32) -> Result<StoreSnapshot, EditorError> {
+        Ok(self.editable_store(handle)?.snapshot())
+    }
+
+    /// The save of `snapshot` is committed: the mask file is now `committed`
+    /// and holds exactly the snapshot's labels. The store reads that file
+    /// from now on, the tiles the save wrote are no longer pinned, and the
+    /// history's saved state is the snapshot's. Tiles and edits changed
+    /// after the snapshot stay dirty (pinned) and unsaved.
+    pub fn finish_save(&self, handle: u32, snapshot: &StoreSnapshot, committed: Fingerprint) -> Result<(), EditorError> {
+        let store = self.store(handle)?;
+        let mut history = store.history();
+        let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
+        store.labels.rebase(committed)?;
+        store.labels.unpin_saved(&snapshot.tiles);
+        history.mark_saved_at(snapshot.point, Some(committed));
+        Ok(())
     }
 
     /// Encode a batch of tiles (see [`protocol`]).
@@ -594,12 +690,23 @@ impl EditorHost {
     /// with them (saving it in the background is Task 5), and reopening the
     /// image returns it. Unknown handles are ignored.
     pub fn close(&self, handle: u32) -> Result<(), EditorError> {
-        let mut stores = self.stores();
-        let Some(store) = stores.by_handle.get(&handle).cloned() else { return Ok(()) };
+        let Some(store) = self.stores().by_handle.get(&handle).cloned() else { return Ok(()) };
         store.closing.store(true, Ordering::SeqCst);
-        if !store.is_dirty() {
+        {
+            // Waits for a running edit, without holding the host's stores.
+            let history = store.history();
+            // Unsaved edits keep the store; so does a reopen since `closing` was set.
+            if history.is_dirty() || !store.closing.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            store.closed.store(true, Ordering::SeqCst);
             store.stats.cancel();
+        }
+        let mut stores = self.stores();
+        if stores.by_handle.get(&handle).is_some_and(|s| Arc::ptr_eq(s, &store)) {
             stores.by_handle.remove(&handle);
+        }
+        if stores.by_key.get(&store.key) == Some(&handle) {
             stores.by_key.remove(&store.key);
         }
         Ok(())

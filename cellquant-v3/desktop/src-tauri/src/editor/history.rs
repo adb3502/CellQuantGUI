@@ -29,6 +29,24 @@ pub struct HistoryEntry {
     /// What the edit did, for the person ("Delete cell 12").
     pub label: String,
     pub diffs: Vec<TileDiff>,
+    /// Unique within its history; set by [`History::push`].
+    pub serial: u64,
+}
+
+impl HistoryEntry {
+    pub fn new(label: String, diffs: Vec<TileDiff>) -> HistoryEntry {
+        HistoryEntry { label, diffs, serial: 0 }
+    }
+}
+
+/// A state of the image in its history: the undo depth, and the entry that
+/// made it (`serial` 0 for depth 0, the file it was opened on). Taken with
+/// [`History::save_point`] when a save snapshots the store; the state is
+/// still the same one later only if that entry is still at that depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavePoint {
+    pub depth: usize,
+    pub serial: u64,
 }
 
 /// The undo and redo stacks of one image. Unbounded.
@@ -37,25 +55,29 @@ pub struct History {
     /// The mask file the diffs apply to (`None`: there was no file).
     pub base: Option<Fingerprint>,
     undo: Vec<HistoryEntry>,
+    /// Next to redo last.
     redo: Vec<HistoryEntry>,
-    /// The undo depth at which the store equals the file on disk; `None`
-    /// once that state can no longer be reached by undo or redo.
-    saved: Option<usize>,
+    /// The state equal to the file on disk; `None` once that state can no
+    /// longer be reached by undo or redo.
+    saved: Option<SavePoint>,
+    next_serial: u64,
 }
 
 impl History {
     /// An empty history whose state is the file `base`.
     pub fn new(base: Option<Fingerprint>) -> History {
-        History { base, undo: Vec::new(), redo: Vec::new(), saved: Some(0) }
+        History { base, undo: Vec::new(), redo: Vec::new(), saved: Some(SavePoint { depth: 0, serial: 0 }), next_serial: 1 }
     }
 
-    /// Record a new edit. It clears redo.
-    pub fn push(&mut self, entry: HistoryEntry) {
-        if self.saved.is_some_and(|s| s > self.undo.len()) {
-            self.saved = None; // the saved state was in the redo stack
-        }
+    /// Record a new edit. It clears redo (and with it any saved state there).
+    pub fn push(&mut self, mut entry: HistoryEntry) {
+        entry.serial = self.next_serial;
+        self.next_serial += 1;
         self.redo.clear();
         self.undo.push(entry);
+        if self.saved.is_some_and(|s| !self.reachable(s)) {
+            self.saved = None;
+        }
     }
 
     /// Take the last edit off the undo stack. The caller applies its old
@@ -98,16 +120,38 @@ impl History {
         self.redo.len()
     }
 
-    /// The store differs from the file on disk.
-    pub fn is_dirty(&self) -> bool {
-        self.saved != Some(self.undo.len())
+    /// The entry at position `i` of the whole timeline (undo, then redo in redo order).
+    fn entry_at(&self, i: usize) -> Option<&HistoryEntry> {
+        if i < self.undo.len() {
+            return self.undo.get(i);
+        }
+        let k = i - self.undo.len();
+        self.redo.len().checked_sub(k + 1).map(|j| &self.redo[j])
     }
 
-    /// The store's current state is now the file on disk, `base` (Task 5
-    /// calls this after a commit).
-    pub fn mark_saved(&mut self, base: Option<Fingerprint>) {
+    fn reachable(&self, p: SavePoint) -> bool {
+        match p.depth {
+            0 => p.serial == 0,
+            d => self.entry_at(d - 1).is_some_and(|e| e.serial == p.serial),
+        }
+    }
+
+    /// The current state, for a save that snapshots the store now.
+    pub fn save_point(&self) -> SavePoint {
+        SavePoint { depth: self.undo.len(), serial: self.undo.last().map_or(0, |e| e.serial) }
+    }
+
+    /// The store differs from the file on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.saved != Some(self.save_point())
+    }
+
+    /// The state `point` (taken when the save's snapshot was) is now the file
+    /// on disk, `base`. Edits made since stay unsaved; if `point` can no
+    /// longer be reached (undone past and replaced), no state is saved.
+    pub fn mark_saved_at(&mut self, point: SavePoint, base: Option<Fingerprint>) {
         self.base = base;
-        self.saved = Some(self.undo.len());
+        self.saved = self.reachable(point).then_some(point);
     }
 }
 
@@ -116,11 +160,11 @@ mod tests {
     use super::*;
 
     fn entry(label: &str) -> HistoryEntry {
-        HistoryEntry { label: label.into(), diffs: Vec::new() }
+        HistoryEntry::new(label.into(), Vec::new())
     }
 
     #[test]
-    fn dirty_follows_the_saved_depth() {
+    fn dirty_follows_the_saved_state() {
         let mut h = History::new(None);
         assert!(!h.is_dirty());
         h.push(entry("a"));
@@ -130,7 +174,8 @@ mod tests {
         assert!(!h.is_dirty(), "undone back to the file");
         let a = h.pop_redo().unwrap();
         h.redone(a);
-        h.mark_saved(None);
+        let saved = h.save_point();
+        h.mark_saved_at(saved, None);
         assert!(!h.is_dirty());
         let a = h.pop_undo().unwrap();
         h.undone(a);
@@ -141,5 +186,34 @@ mod tests {
         let b = h.pop_undo().unwrap();
         h.undone(b);
         assert!(h.is_dirty(), "the saved state is gone for good");
+        let b = h.pop_redo().unwrap();
+        h.redone(b);
+        assert!(h.is_dirty(), "depth 1 again, but not the saved state");
+    }
+
+    #[test]
+    fn a_save_point_marks_only_the_snapshotted_state_saved() {
+        let mut h = History::new(None);
+        h.push(entry("a"));
+        let at_save = h.save_point();
+        h.push(entry("b")); // during the save
+        h.mark_saved_at(at_save, None);
+        assert!(h.is_dirty(), "b is not in the file");
+        let b = h.pop_undo().unwrap();
+        h.undone(b);
+        assert!(!h.is_dirty(), "undoing b is the file");
+
+        // Undone past the save point and replaced while saving: nothing saved.
+        let mut h = History::new(None);
+        h.push(entry("a"));
+        let at_save = h.save_point();
+        let a = h.pop_undo().unwrap();
+        h.undone(a);
+        h.push(entry("c")); // same depth, another state
+        h.mark_saved_at(at_save, None);
+        assert!(h.is_dirty());
+        let c = h.pop_undo().unwrap();
+        h.undone(c);
+        assert!(h.is_dirty(), "the file holds a, which is gone");
     }
 }

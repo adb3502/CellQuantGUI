@@ -193,8 +193,25 @@ impl MemBudget {
         }
     }
 
+    /// Unpin a dirty tile if it is still exactly `saved` (the same `Arc`: an
+    /// edit since copies the tile, copy on write). Returns whether it did.
+    pub(crate) fn unpin_if(&self, key: &TileKey, saved: &Arc<LabelTile>) -> bool {
+        let mut r = self.lock();
+        let r = &mut *r;
+        let Some(e) = r.entries.get_mut(key) else { return false };
+        if !e.dirty || !Arc::ptr_eq(&e.tile, saved) {
+            return false;
+        }
+        e.dirty = false;
+        r.tick += 1;
+        e.tick = r.tick;
+        r.lru.insert(e.tick, *key);
+        r.dirty_bytes -= e.tile.bytes();
+        true
+    }
+
     /// Pin or unpin a resident tile. A dirty tile is never evicted.
-    #[allow(dead_code)] // saving (Task 5) marks saved tiles clean again
+    #[cfg(test)]
     pub(crate) fn set_dirty(&self, key: &TileKey, dirty: bool) {
         let mut r = self.lock();
         let r = &mut *r;
@@ -505,6 +522,24 @@ impl LabelStore {
     /// The level-0 tiles holding edits that are not in the file.
     pub fn dirty_tiles(&self) -> Vec<(u32, u32)> {
         self.dirty_set().iter().copied().collect()
+    }
+
+    /// Level-0 tile (tx, ty) if it is in memory (every dirty tile is); no read.
+    pub fn resident(&self, tx: u32, ty: u32) -> Option<Arc<LabelTile>> {
+        self.budget.get(&self.key(0, tx, ty))
+    }
+
+    /// A save of `saved` (level-0 tiles row-major, as [`super::StoreSnapshot`]
+    /// holds them) is now the file: unpin each dirty tile that is still the
+    /// very tile the save wrote. A tile edited since is another `Arc` (copy on
+    /// write) and stays dirty and pinned. Call after [`LabelStore::rebase`].
+    pub fn unpin_saved(&self, saved: &[Option<Arc<LabelTile>>]) {
+        let (cols, _) = self.tile_grid(0);
+        let mut dirty = self.dirty_set();
+        dirty.retain(|&(tx, ty)| match saved.get((ty * cols + tx) as usize) {
+            Some(Some(tile)) => !self.budget.unpin_if(&self.key(0, tx, ty), tile),
+            _ => true,
+        });
     }
 
     /// Edit level-0 tile (tx, ty) in memory and pin it until saved. `tile`

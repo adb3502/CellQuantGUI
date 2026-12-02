@@ -241,7 +241,10 @@ fn relabel(store: &Store, map: &BTreeMap<u32, u32>) -> Result<Vec<(TileChange, A
 }
 
 /// The changes that write a history entry's old (`undo`) or new values back.
-/// Every tile is read before anything is written, so a failed read changes nothing.
+/// Every tile is read before anything is written, so a failed read changes
+/// nothing; and each rectangle must hold exactly the values the entry left
+/// there, or the history does not belong to these labels (`Invalid`, and
+/// nothing is written).
 fn replay(store: &Store, entry: &HistoryEntry, undo: bool) -> Result<Applied, EditorError> {
     let mut changes = Vec::with_capacity(entry.diffs.len());
     for d in &entry.diffs {
@@ -257,6 +260,15 @@ fn replay(store: &Store, entry: &HistoryEntry, undo: bool) -> Result<Applied, Ed
             old: rle::decode(old),
             new: rle::decode(new),
         };
+        let stride = tile.w as usize + 2;
+        let (cx, cw) = (change.x as usize, change.w as usize);
+        let matches = change.old.chunks_exact(cw).enumerate().all(|(j, row)| {
+            let at = (change.y as usize + j + 1) * stride + cx + 1;
+            tile.ids[at..at + cw] == *row
+        });
+        if !matches {
+            return Err(EditorError::Invalid("the undo history does not match the labels".into()));
+        }
         changes.push((change, tile));
     }
     apply(store, changes)
@@ -274,7 +286,7 @@ struct Applied {
 impl Applied {
     /// The history entry that undoes and redoes these changes.
     fn entry(&mut self, label: String) -> HistoryEntry {
-        HistoryEntry { label, diffs: std::mem::take(&mut self.diffs) }
+        HistoryEntry::new(label, std::mem::take(&mut self.diffs))
     }
 
     /// The edit result: dense indices for the changed cells, every index
@@ -321,9 +333,10 @@ fn union(a: Option<[u32; 4]>, b: [u32; 4]) -> [u32; 4] {
 
 /// Write `changes` into the store and keep everything derived exact. The
 /// tiles were read by the caller (each `Arc` is that tile as read; it is
-/// passed on so the write is in place). Nothing here reads the file, except
-/// to recompute the bbox of a cell that shrank (a failure there keeps its
-/// old bbox, which still contains the cell).
+/// passed on so the write is in place). Everything that can fail (reading
+/// the tiles a shrinking cell's bbox is recomputed from) happens before the
+/// first write, so a failure leaves the store, its cell index and the history
+/// as they were.
 fn apply(store: &Store, changes: Vec<(TileChange, Arc<LabelTile>)>) -> Result<Applied, EditorError> {
     let labels = &store.labels;
     let (width, height) = (labels.width(), labels.height());
@@ -348,6 +361,37 @@ fn apply(store: &Store, changes: Vec<(TileChange, Arc<LabelTile>)>) -> Result<Ap
         }
     }
 
+    // New areas and bboxes; a cell that lost pixels but not all of them gets
+    // its bbox recomputed inside its old one, as the labels will be.
+    let pending: BTreeMap<(u32, u32), &TileChange> = changes.iter().map(|(c, _)| ((c.tx, c.ty), c)).collect();
+    let mut set = Vec::new();
+    let mut removed = Vec::new();
+    for (id, d) in deltas {
+        let before = store.stats.get(id);
+        let area = (before.map_or(0, |c| c.area) + d.gained)
+            .checked_sub(d.lost)
+            .ok_or_else(|| EditorError::Invalid(format!("the cell index does not match the labels at cell {id}")))?;
+        if area == 0 {
+            if before.is_some() {
+                removed.push(id);
+            }
+            continue;
+        }
+        let mut bbox = match (before, d.gained_box) {
+            (Some(c), gained) => gained.map_or(c.bbox, |g| union(Some(c.bbox), g)),
+            (None, Some(g)) => g,
+            (None, None) => unreachable!("a new cell gained its pixels"),
+        };
+        if d.lost > 0 {
+            bbox = bbox_within(store, id, bbox, &pending)?.ok_or_else(|| {
+                EditorError::Invalid(format!("the cell index does not match the labels at cell {id}"))
+            })?;
+        }
+        set.push(CellStat { id, area, bbox });
+    }
+    drop(pending);
+
+    // Nothing below fails.
     let mut patches = Vec::new();
     let mut coarse = BTreeSet::new();
     let mut diffs = Vec::with_capacity(changes.len());
@@ -436,34 +480,6 @@ fn apply(store: &Store, changes: Vec<(TileChange, Arc<LabelTile>)>) -> Result<Ap
     for &(level, tx, ty) in &coarse {
         labels.invalidate(level, tx, ty);
     }
-
-    // The cell index: new areas and bboxes; a cell that lost pixels but not
-    // all of them gets its bbox recomputed inside its old one.
-    let mut set = Vec::new();
-    let mut removed = Vec::new();
-    for (id, d) in deltas {
-        let before = store.stats.get(id);
-        let area = before.map_or(0, |c| c.area) + d.gained - d.lost;
-        if area == 0 {
-            if before.is_some() {
-                removed.push(id);
-            }
-            continue;
-        }
-        let mut bbox = match (before, d.gained_box) {
-            (Some(c), gained) => gained.map_or(c.bbox, |g| union(Some(c.bbox), g)),
-            (None, Some(g)) => g,
-            (None, None) => unreachable!("a new cell gained its pixels"),
-        };
-        if d.lost > 0 {
-            match bbox_within(store, id, bbox) {
-                Ok(Some(b)) => bbox = b,
-                Ok(None) => eprintln!("editor: cell {id} has area {area} but no pixel in its bbox"),
-                Err(e) => eprintln!("editor: could not recompute the bbox of cell {id}: {e}"),
-            }
-        }
-        set.push(CellStat { id, area, bbox });
-    }
     store.stats.update(&set, &removed);
 
     // Patch order is the change order; the webview applies them in order.
@@ -478,15 +494,32 @@ fn apply(store: &Store, changes: Vec<(TileChange, Arc<LabelTile>)>) -> Result<Ap
     Ok(Applied { diffs, patches, set, removed, coarse_invalid: coarse.into_iter().collect() })
 }
 
-/// The bbox of `id`'s pixels inside `within`, or `None` if it has none there.
-fn bbox_within(store: &Store, id: u32, within: [u32; 4]) -> Result<Option<[u32; 4]>, EditorError> {
+/// The bbox of `id`'s pixels inside `within` once `pending` (the changes
+/// about to be written, by tile) are applied, or `None` if it has none there.
+fn bbox_within(
+    store: &Store,
+    id: u32,
+    within: [u32; 4],
+    pending: &BTreeMap<(u32, u32), &TileChange>,
+) -> Result<Option<[u32; 4]>, EditorError> {
     let mut found: Option<[u32; 4]> = None;
+    let mut buf = Vec::new();
     for ((tx, ty), [x0, y0, x1, y1]) in tiles_of(within) {
         let tile = store.labels.tile(0, tx, ty)?;
         let stride = tile.w as usize + 2;
+        let change = pending.get(&(tx, ty));
         for y in y0..y1 {
             let at = (y as usize + 1) * stride + 1;
-            let row = &tile.ids[at + x0 as usize..at + x1 as usize];
+            buf.clear();
+            buf.extend_from_slice(&tile.ids[at + x0 as usize..at + x1 as usize]);
+            // The pending change's new values where its rectangle crosses this row.
+            if let Some(c) = change.filter(|c| (c.y..c.y + c.h).contains(&y)) {
+                let (cx0, cx1) = (c.x.max(x0), (c.x + c.w).min(x1));
+                for x in cx0..cx1 {
+                    buf[(x - x0) as usize] = c.new[((y - c.y) * c.w + x - c.x) as usize];
+                }
+            }
+            let row = &buf[..];
             let (Some(first), Some(last)) = (row.iter().position(|&v| v == id), row.iter().rposition(|&v| v == id)) else {
                 continue;
             };

@@ -210,6 +210,16 @@ export class EditorRenderer {
 		gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, p.w, p.h, gl.RED_INTEGER, gl.UNSIGNED_INT, p.data);
 	}
 
+	/** Drop every label texture (they are fetched again as frames need them). */
+	dropLabels(): void {
+		for (const key of [...this.tiles.keys()]) if (key.startsWith('0:')) this.drop(key);
+	}
+
+	/** Drop one tile's texture, if uploaded. */
+	forget(key: string): void {
+		this.drop(key);
+	}
+
 	has(key: string): boolean {
 		return this.tiles.has(key);
 	}

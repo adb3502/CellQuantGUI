@@ -16,6 +16,7 @@
 		toEditorError,
 		type EditResult,
 		type MaskKind,
+		type TileBatch,
 		type OpenInfo,
 		type TileReq
 	} from '$lib/editor/protocol';
@@ -293,14 +294,39 @@
 		};
 		editQueue = editQueue
 			.then(run)
-			.then(({ r, selection }) => {
+			.then(async ({ r, selection }) => {
 				if (gen !== generation) return;
 				if (r.meta.edit_id === 0) {
 					if (r.meta.message) showToast(r.meta.message, 'info');
 					return;
 				}
+				// The coarser tiles the edit made stale that the view holds are
+				// fetched first (Rust already has the edit), so they are swapped in
+				// with the level-0 patches and no frame shows the old labels.
+				const stale = r.meta.coarse_invalid.map(([level, tx, ty]) => ({ layer: 0, level, tx, ty }));
+				const held = stale.filter((q) => {
+					const key = tileKey(0, q.level, q.tx, q.ty);
+					return tileCache.has(key) || renderer?.has(key);
+				});
+				const fresh: TileBatch | null = held.length ? await fetchTiles(h, held).catch(() => null) : null;
+				if (gen !== generation) return;
 				labelEpoch++;
-				applyEditResult(r, renderer, selection);
+				try {
+					applyEditResult(r, renderer, selection);
+					if (fresh) {
+						addIndexPairs(fresh.newIndices);
+						for (const t of fresh.tiles) {
+							tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
+							renderer?.upload(t);
+						}
+					} else {
+						for (const q of stale) renderer?.forget(tileKey(0, q.level, q.tx, q.ty));
+					}
+				} catch (e) {
+					// Rust has the edit; the webview's copy cannot be trusted now.
+					resyncLabels(h, gen);
+					showToast(describe(toEditorError(e), 'Could not show the edit'), 'error');
+				}
 				markInput(action, t0);
 				requestDraw();
 			})
@@ -309,6 +335,24 @@
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, 'Could not edit'), 'error');
 			});
+	}
+
+	/**
+	 * Fetch this image's labels from Rust again: every label tile (CPU and GPU)
+	 * is dropped and refetched as frames need it, and the cell list is reread.
+	 */
+	function resyncLabels(h: number, gen: number) {
+		labelEpoch++;
+		for (const key of tileCache.keys()) if (key.startsWith('0:')) tileCache.delete(key);
+		renderer?.dropLabels();
+		getCells(h)
+			.then((cells) => {
+				if (gen === generation) setCells(cells);
+			})
+			.catch((e) => {
+				if (gen === generation) report(e, 'Could not index the cells');
+			});
+		requestDraw();
 	}
 
 	export function runAction(action: EditorAction, fromKey = false) {

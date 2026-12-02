@@ -47,10 +47,12 @@ else:
 
 
 def _stale() -> str | None:
-    newest = max(
-        [p.stat().st_mtime for p in (PROJECT / "desktop" / "src-tauri" / "src").glob("*.rs")]
-        + [(PROJECT / "desktop" / "src-tauri" / "tauri.conf.json").stat().st_mtime]
-    )
+    """Why the debug exe is older than what it is built from (every shell source, its manifest and
+    config, and the frontend build it embeds), or None."""
+    tauri = PROJECT / "desktop" / "src-tauri"
+    inputs = [*(tauri / "src").rglob("*.rs"), tauri / "Cargo.toml", tauri / "tauri.conf.json", tauri / "build.rs",
+              *(PROJECT / "frontend" / "build").rglob("*")]
+    newest = max(p.stat().st_mtime for p in inputs if p.is_file())
     return f"{EXE.name} is older than the shell sources: rebuild: {BUILD}" if EXE.stat().st_mtime < newest else None
 
 
@@ -516,6 +518,8 @@ def _open_first_image(page) -> tuple[str, str]:
     indexed (opened once; later calls reuse it). Returns (condition, base name)."""
     if not page.eval("!!(window.__cqEditor && window.__cqEditor.info())"):
         page.eval("localStorage.setItem('cq.perf', '1')")
+        # A reopen (after another page) must wait for its own tiles, not an earlier open's mark.
+        page.eval("window.__cqPerf && (window.__cqPerf.marks.length = 0)")
         page.eval("document.querySelector('a[href=\"/editor\"]').click()")
         page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
         page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
@@ -643,6 +647,18 @@ def _rust_pick(page, x: int, y: int) -> int:
                      f" {{handle: window.__cqEditor.info().handle, x: {x}, y: {y}}})")
 
 
+def _undo_everything(page) -> int:
+    """Undo every edit of the open image in Rust (straight through IPC); returns how many there were."""
+    return page.eval(
+        "(async () => { const h = window.__cqEditor.info().handle;"
+        " for (let n = 0; n < 1000; n++) {"
+        "  const r = await window.__TAURI_INTERNALS__.invoke('editor_undo', {handle: h});"
+        "  const b = r instanceof ArrayBuffer ? new Uint8Array(r) : Uint8Array.from(r);"
+        "  const len = new DataView(b.buffer, b.byteOffset).getUint32(0, true);"
+        "  if (JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + len))).edit_id === 0) return n; }"
+        " return -1; })()")
+
+
 def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
     """Select, Del, M, Ctrl+Z and Ctrl+Y on the live canvas: Rust's labels, the webview's exact pick and the
     drawn pixels all follow each edit, and undo / redo restore them exactly."""
@@ -674,6 +690,26 @@ def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
                       f" && (await p({bx}, {by})) === {want_b}; }})()", what, timeout=30)
         assert (_rust_pick(page, ax, ay), _rust_pick(page, bx, by)) == (want_a, want_b), what
 
+    try:
+        _edit_and_undo(page, a, b, (ax, ay), (bx, by), pick, pixel, wait_ids)
+    except BaseException:
+        # Leave the shared app usable for the tests after this one: no edits in Rust, and the editor
+        # left, so the next test opens the image afresh from Rust's labels. The original failure is
+        # what is reported, whatever happens here.
+        try:
+            _undo_everything(page)
+            page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
+            page.wait_for("!window.__cqEditor", "the editor to close", timeout=20)
+        except Exception as cleanup:  # noqa: BLE001
+            print(f"cleanup after the failed edit test: {cleanup}")
+        raise
+    assert _undo_everything(page) == 0, "the test leaves the image unedited"
+    assert page.console_errors() == []
+
+
+def _edit_and_undo(page, a, b, a_at, b_at, pick, pixel, wait_ids):
+    """The edits of `test_editor_deletes_and_merges_cells_and_undo_restores_them`."""
+    (ax, ay), (bx, by) = a_at, b_at
     assert (pick(ax, ay), pick(bx, by)) == (a, b)
     filled = lambda rgb: max(rgb) > 20
     color_a, color_b = pixel(ax, ay), pixel(bx, by)
@@ -715,7 +751,6 @@ def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
     wait_ids(merged, merged, "the merge redone")
     _key(page, "z", "KeyZ", ctrl=True)
     wait_ids(a, b, "the merge undone again")
-    assert page.console_errors() == []
 
 
 def test_results_export_downloads_a_file(app, project, tmp_path):
