@@ -440,7 +440,16 @@ def run_quantification_task(
             print(f"[CellQuant] Loaded {loaded_count} masks from disk")
 
     from cellquant.tasks import run_record
+    import dataclasses
     run_entry = {"kind": "quantification", "at": run_record.now(),
+                 "settings": {k: quant_params.get(k) for k in (
+                     "background_method", "marker_suffixes", "marker_names", "outlier_threshold",
+                     "negative_control_path", "manual_background_value", "jc1")},
+                 # the filters actually applied (None = QC switched off), what the request
+                 # said, and what each filter removed per image
+                 "qc_filters": dataclasses.asdict(qc_config) if qc_enabled else None,
+                 "qc_request": dict(qc_raw) if isinstance(qc_raw, dict) else None,
+                 "qc_removed": {},
                  "mitochondrial_markers": list(mitochondrial_markers),
                  "nuclei_for_mito_correction": None}
 
@@ -515,6 +524,7 @@ def run_quantification_task(
                     masks, qc_config, morphology
                 )
                 total_rejected += rej_counts.get("total_rejected", 0)
+                run_entry["qc_removed"][f"{cond_name}/{base_name}"] = dict(rej_counts)
                 # Detailed per-filter breakdown
                 breakdown = []
                 for key in ("border", "area_small", "area_large", "solidity",

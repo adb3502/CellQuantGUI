@@ -554,3 +554,30 @@ def test_a_quantification_run_without_mito_markers_records_no_nuclei_pass(datase
     assert with_mito["mitochondrial_markers"] == ["Green"]
     assert without["nuclei_for_mito_correction"] is None
     assert without["kind"] == "quantification" and "at" in without
+
+
+# ── Review: a quantification run records the QC settings it applied ──
+
+
+def test_the_run_record_says_which_qc_filters_were_applied_and_what_they_removed(dataset):
+    conditions, out = dataset
+    syn.run_quant(conditions, out, _request(use_eccentricity=True, use_area_iqr=True, area_iqr_factor=1.5))
+    (run,) = _runs(out)
+    assert run["qc_filters"] == {
+        "remove_border_objects": True, "min_area": None, "max_area": None,
+        "area_iqr_factor": 1.5, "min_solidity": None, "max_eccentricity": 0.9,
+        "min_circularity": None, "max_aspect_ratio": None,
+    }
+    assert run["qc_request"]["use_eccentricity"] is True and run["qc_request"]["use_solidity"] is False
+    removed = run["qc_removed"]["ctrl/img 01"]
+    assert (removed["border"], removed["eccentricity"], removed["area_large"], removed["total_kept"]) == (1, 1, 1, 7)
+    assert run["settings"]["background_method"] == "auto"
+    assert run["settings"]["marker_names"] == ["Green", "Red"]
+    assert run["settings"]["outlier_threshold"] == 3.5
+
+
+def test_qc_switched_off_is_recorded_as_off(dataset):
+    conditions, out = dataset
+    syn.run_quant(conditions, out, _request(enabled=False))
+    (run,) = _runs(out)
+    assert run["qc_filters"] is None and run["qc_removed"] == {}
