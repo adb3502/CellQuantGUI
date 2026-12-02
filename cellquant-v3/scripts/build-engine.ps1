@@ -83,6 +83,26 @@ _user = site.getusersitepackages()
 sys.path[:] = [p for p in sys.path if p != _user]
 '@ | Set-Content -Encoding ascii (Join-Path $OutDir "Lib\sitecustomize.py")
 
+# App-local VC++ 2015-2022 x64 runtime: torch's DLLs need msvcp140 & co., which a clean machine
+# may lack. A copy already in the engine is kept if it is the same or newer.
+$VcDlls = "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+          "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll", "vcomp140.dll"
+foreach ($name in $VcDlls) {
+    $src = Join-Path $env:SystemRoot "System32\$name"
+    if (-not (Test-Path $src)) {
+        if ($name -in "msvcp140.dll", "vcruntime140_1.dll") {
+            throw "$name not found in $env:SystemRoot\System32: install the Microsoft Visual C++ 2015-2022 x64 Redistributable on the build machine."
+        }
+        Write-Warning "$name not found in System32; skipping"
+        continue
+    }
+    $dst = Join-Path $OutDir $name
+    if (Test-Path $dst) {
+        if ([version](Get-Item $dst).VersionInfo.FileVersionRaw -ge [version](Get-Item $src).VersionInfo.FileVersionRaw) { continue }
+    }
+    Copy-Item -Force $src $dst
+}
+
 # Relocatability: console-script launchers bake the build-time interpreter path (the app only
 # ever runs `python.exe -m ...`), and direct_url.json records the wheel's build-time file:// path.
 Get-ChildItem (Join-Path $OutDir "Scripts") -Filter "*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force

@@ -155,3 +155,9 @@ def test_zip_extracts_with_builtin_tar_and_runs(tmp_path):
     out = subprocess.run([str(target / "engine" / "python.exe"), "-c", PROBE], env=env, capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr
     _assert_runs_from(target / "engine", json.loads(out.stdout.strip().splitlines()[-1]))
+
+
+def test_vc_runtime_is_bundled_app_local():
+    """Clean machines may lack the VC++ redistributable: torch must find msvcp140 in the engine."""
+    for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        assert (ENGINE / name).exists(), f"{name} missing from the engine"

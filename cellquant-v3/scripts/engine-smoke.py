@@ -39,6 +39,18 @@ def main() -> int:
     assert weights.stat().st_size > 1_000_000_000, "cpsam weights look truncated"
     assert not (home / ".cellpose").exists(), "Cellpose touched the user profile"
 
+    # torch's DLL dependencies must come from the engine folder, not System32 or PATH.
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetModuleHandleW.restype = wintypes.HMODULE
+    k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    handle = k32.GetModuleHandleW("msvcp140.dll")
+    assert handle, "msvcp140.dll is not loaded after importing torch"
+    buf = ctypes.create_unicode_buffer(1024)
+    k32.GetModuleFileNameW(wintypes.HMODULE(handle), buf, 1024)
+    assert Path(buf.value).resolve().parent == Path(sys.prefix).resolve(), f"msvcp140.dll loaded from {buf.value}"
+
     cuda = bool(torch.cuda.is_available())
     if cuda:
         model = models.CellposeModel(gpu=True)  # loads the bundled weights onto the GPU
