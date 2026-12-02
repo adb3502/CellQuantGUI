@@ -761,10 +761,16 @@ impl Journal {
     /// journal. The journal's handle is the new file's from then on.
     fn rewrite(&self, inner: &mut Inner, frames: Vec<Vec<u8>>) -> Result<(), EditorError> {
         let dir = self.path.parent().ok_or_else(|| EditorError::Invalid("the journal has no folder".into()))?;
-        ensure_plain_dir(dir)?;
+        // Held until the rename: the folder cannot be swapped for a link meanwhile.
+        let pin = pin_plain_dir(dir)?;
         let name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("journal");
         let tmp = dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), random_hex()));
         let file = create_exclusive(&tmp)?;
+        if let Err(e) = pin.holds(&file) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         let written = (|| {
             let mut out = std::io::BufWriter::new(&file);
             out.write_all(&encode_header(&self.header(inner)))?;
@@ -801,17 +807,86 @@ impl Journal {
 }
 
 /// `dir` exists as a plain folder (created if missing), not a link.
-fn ensure_plain_dir(dir: &Path) -> Result<(), EditorError> {
+///
+/// The folder can be written by other Windows accounts. It is opened without
+/// following a reparse point and held open without delete sharing
+/// ([`DirPin`]): while the pin lives, nobody can rename, delete or replace it
+/// (Windows refuses to rename a folder with such a handle open on it), so a
+/// path through it reaches this folder. [`DirPin::holds`] checks a file
+/// created through the path landed in it.
+pub fn pin_plain_dir(dir: &Path) -> Result<DirPin, EditorError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES: a handle with only attribute
+    // access takes no part in sharing checks, so it would not pin anything.
+    const DIR_ACCESS: u32 = 0x1 | 0x80;
+    const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2; // no FILE_SHARE_DELETE
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(dir)?,
         Err(e) => return Err(e.into()),
         Ok(_) => {}
     }
-    let meta = std::fs::symlink_metadata(dir)?;
-    if !meta.is_dir() || is_link(&meta) {
-        return Err(EditorError::Io(format!("{} is not a plain folder", dir.display())));
+    let not_plain = || EditorError::Io(format!("{} is not a plain folder", dir.display()));
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(DIR_ACCESS)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the call; `info` is a plain out struct.
+    unsafe { GetFileInformationByHandle(HANDLE(handle.as_raw_handle()), &mut info) }.map_err(|e| EditorError::Io(e.message()))?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(not_plain());
     }
-    Ok(())
+    let path = final_path(&handle)?;
+    Ok(DirPin { _handle: handle, path })
+}
+
+/// A plain folder held open so that it cannot be renamed or replaced
+/// ([`pin_plain_dir`]). Released on drop.
+pub struct DirPin {
+    _handle: File,
+    /// The folder's own path, as Windows resolves its handle.
+    path: PathBuf,
+}
+
+impl DirPin {
+    /// `file` (just created through a path in the pinned folder) is in it.
+    pub fn holds(&self, file: &File) -> Result<(), EditorError> {
+        match final_path(file)?.parent() {
+            Some(parent) if parent == self.path => Ok(()),
+            _ => Err(EditorError::Io(format!("{} was replaced while the journal was written", self.path.display()))),
+        }
+    }
+}
+
+/// The path Windows resolves an open handle to (links followed, normalised).
+fn final_path(file: &File) -> Result<PathBuf, EditorError> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open and the buffer outlives the call.
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, FILE_NAME_NORMALIZED) } as usize;
+        if n == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if n < buf.len() {
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
+        }
+        if buf.len() >= 1 << 16 {
+            return Err(EditorError::Io("a path too long to check".into()));
+        }
+        buf.resize(n + 1, 0);
+    }
 }
 
 /// Rename `from` over `to` (replacing it), retrying briefly while a handle
@@ -835,6 +910,11 @@ fn rename_over(from: &Path, to: &Path) -> Result<(), EditorError> {
 pub fn set_aside(path: &Path) -> Result<PathBuf, EditorError> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    // The folder stays itself while the name moves within it.
+    let _pin = match path.parent() {
+        Some(dir) => Some(pin_plain_dir(dir)?),
+        None => None,
+    };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("journal");
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let mut last = None;

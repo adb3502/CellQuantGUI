@@ -1236,3 +1236,31 @@ fn a_journal_of_another_login_under_our_name_is_left_alone() {
     assert_eq!(std::fs::read(ds.journal()).unwrap(), theirs);
     assert!(ds.orphaned().is_empty());
 }
+
+// ── the journal folder cannot be swapped while it is written ──
+
+#[test]
+fn the_journal_folder_is_pinned_while_written_and_a_linked_one_refused() {
+    use cellquant_desktop_lib::editor::journal::pin_plain_dir;
+    let dir = spaced_dir("cq journal pin ");
+    let edits = dir.path().join(".edits");
+    let pin = pin_plain_dir(&edits).expect("created and pinned");
+    // Nobody can move it aside (to put a junction in its place) while pinned.
+    assert!(std::fs::rename(&edits, dir.path().join("moved")).is_err(), "renamed while pinned");
+    let file = std::fs::File::create(edits.join("x")).unwrap();
+    pin.holds(&file).expect("a file created in it is in it");
+    drop(file);
+    drop(pin);
+    std::fs::rename(&edits, dir.path().join("moved")).expect("free once released");
+
+    // A junction where the folder should be is refused, and nothing is written through it.
+    let victim = dir.path().join("victim folder");
+    std::fs::create_dir(&victim).unwrap();
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&edits).arg(&victim).output().unwrap();
+    assert!(made.status.success());
+    assert!(pin_plain_dir(&edits).is_err());
+    // A file created through the junction is not in a pinned folder of another path.
+    let other = pin_plain_dir(&dir.path().join("moved")).unwrap();
+    let through = std::fs::File::create(edits.join("y")).unwrap();
+    assert!(other.holds(&through).is_err());
+}
