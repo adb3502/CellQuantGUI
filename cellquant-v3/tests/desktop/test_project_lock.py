@@ -750,6 +750,9 @@ NO_SESSION_ROUTES = {
     ("DELETE", "/api/v1/projects/{project_id}"),
     ("POST", "/api/v1/experiments/scan"),
     ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
+    # AI assistant: consent and admin settings live in the shared database.
+    ("POST", "/api/v1/ai/consent"), ("PUT", "/api/v1/ai/admin/settings"),
+    ("PUT", "/api/v1/ai/admin/key"), ("DELETE", "/api/v1/ai/admin/key"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {

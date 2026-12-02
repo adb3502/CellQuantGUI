@@ -1,0 +1,71 @@
+"""Request and response models for the AI assistant endpoints."""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from cellquant.ai.config import ALLOWED_EFFORTS, ALLOWED_MODELS, BUDGET_MAX, BUDGET_MIN
+
+# Subscripting with the tuple spreads it: Literal["claude-opus-5-5", ...].
+ModelId = Literal[ALLOWED_MODELS]
+Effort = Literal[ALLOWED_EFFORTS]
+
+
+class NoticeOut(BaseModel):
+    title: str
+    body: str
+    categories: list[str]
+
+
+class AiStatusResponse(BaseModel):
+    available: bool
+    enabled: bool
+    provider: Optional[str]
+    provider_label: Optional[str]
+    reason: Optional[str]
+    consent_required: bool
+    notice_version: int
+    notice: NoticeOut
+    previews_enabled: bool
+    used_today: int
+    daily_budget: int
+    kb_version: Optional[str] = None
+
+
+class ConsentRequest(BaseModel):
+    notice_version: int
+
+
+class AiAdminSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    previews_enabled: bool
+    daily_budget: int = Field(ge=BUDGET_MIN, le=BUDGET_MAX)
+    model: ModelId
+    effort: Effort
+
+
+class AiAdminState(BaseModel):
+    settings: AiAdminSettings
+    key_configured: bool
+    key_source: Optional[Literal["env", "file"]]
+    provider: Optional[str]
+    provider_label: Optional[str]
+    reason: Optional[str]
+
+
+class ApiKeyRequest(BaseModel):
+    """Parsed by hand in the route, so a validation error never echoes the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    api_key: str
+
+
+class UsageRowOut(BaseModel):
+    username: str
+    units: int
+    requests: int

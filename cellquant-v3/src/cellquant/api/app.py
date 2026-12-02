@@ -28,6 +28,7 @@ from cellquant.api.routers import (
     ws,
 )
 from cellquant.api.routers import auth, admin, projects
+from cellquant.api.routers import ai
 
 
 def _start_pyramid_prune() -> None:
@@ -48,8 +49,10 @@ def _start_pyramid_prune() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    from cellquant.ai.store import init_ai_db
     from cellquant.auth.database import init_db
     await init_db()
+    await init_ai_db()
     _start_pyramid_prune()
     yield
 
@@ -93,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(napari.router, prefix=prefix)
     app.include_router(ws.router, prefix=prefix)
     app.include_router(training.router, prefix=prefix)
+    app.include_router(ai.router, prefix=prefix)
 
     from fastapi.responses import JSONResponse
     from cellquant.tasks.queue import SessionClosed
