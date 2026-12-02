@@ -1,17 +1,38 @@
 # Changes to CellQuant's analysis, December 2026
 
-This note is for the people who use CellQuant's numbers. It covers eight
+This note is for the people who use CellQuant's numbers. It covers the
 problems found in how the app measured cells: what the app did before, what it
 does now, which of your past results are affected, and whether to re-run.
 
 **If you never ticked a QC filter, never marked a channel "Mito" and never
 asked for JC-1, your numbers do not change.** We checked this. A standard run
 (default settings, Cellpose-SAM, no filters ticked) gives exactly the same
-table, to the last digit, before and after these changes.
+results table and the same masks, to the last digit, before and after these
+changes.
+
+**If you used the mitochondrial ("Mito") correction, your corrected numbers
+change** (section 6). The old correction took too much away.
 
 The examples below come from a small artificial test image of ten cells, not
 from real data. They show what kind of change to expect and in which
 direction, not what will happen to your experiment.
+
+## How to tell which of your past runs are affected
+
+Until now the app kept **no record** of which QC filters were ticked, which
+channels were marked "Mito", or which button started the run. A biologist
+cannot read that back from the results table. What does exist:
+
+- **The run log** (Logs page, or the log saved with the app). A
+  quantification run prints one QC line per image, such as
+  `QC ctrl/img 01: kept 8, rejected 2 (border=1, eccentricity=1)`. The words in
+  brackets name the filters that removed cells. Mito runs printed a line about
+  "nuclear engine for mito correction".
+- **Mask file names.** Segmentation writes `<image>_masks_<model>.tif`, for
+  example `..._masks_cyto3.tif` (see section 5).
+- If neither helps and the run matters, re-run it.
+
+From now on every run is recorded: see "The run record" at the end.
 
 ---
 
@@ -21,30 +42,50 @@ direction, not what will happen to your experiment.
 (IQR outlier fences)" did nothing. It never removed a cell, whatever the IQR
 factor was set to.
 
-**Now.** When the box is ticked, the app looks at the areas of all the cells in
-each image. It finds the middle half of them, from the quarter mark (Q1) to
-the three-quarter mark (Q3), and removes any cell whose area is much smaller
-or much larger than that range: below Q1 minus k times the width of the middle
-half, or above Q3 plus k times that width. k is the IQR factor you set; 1.5 is
-the usual choice, and a larger value removes fewer cells. Each image is judged
-on its own. Images with fewer than four cells are left alone. Removed cells
-appear in the QC counts as "area_small" or "area_large".
+**Now.** When the box is ticked, the filters run in this order, image by image:
+
+1. cells touching the image edge are removed (if that box is ticked);
+2. cells failing any ticked shape filter (solidity, eccentricity, circularity,
+   aspect ratio) are removed;
+3. from the areas of the cells that are left, the app finds the middle half
+   (from the quarter mark Q1 to the three-quarter mark Q3);
+4. any of those cells whose area is much smaller or much larger than that is
+   removed: below Q1 minus k times the width of the middle half, or above Q3
+   plus k times that width. k is the IQR factor (1.5 is the usual choice; a
+   larger value removes fewer cells).
+
+If fewer than four cells are left at step 3, the area filter does nothing for
+that image, and the run log now says so ("Area filter skipped for ...").
+Removed cells appear in the QC counts as "area_small" or "area_large".
+
+Careful: this removes the largest cells of each image. Where enlarged cells
+are the effect you are measuring (senescence, for example), it can remove the
+cells you care about.
 
 **Which past results are affected.** Any run with "Area Filter" ticked. Those
 runs kept every cell, so their tables are the same as with the box unticked.
 
 **Re-run?** Only if you meant to remove cells of unusual size.
 
-**Example.** An image with nine cells of 9 to 709 pixels. With the factor at
-1.5 the limits are 1 to 402 pixels, so the 709-pixel cell is now removed.
+**Removing a cell also changes the cells that stay.** The app measures each
+cell's background from the image around the cells it keeps. A removed cell is
+no longer "a cell", so its pixels count as background for its neighbours. If
+the removed cell was bright, the neighbours' background goes up and their
+CTCF goes down. The automatic background method can even switch to a
+different method. (This was already true of edge cells, and is unchanged; see
+"Needs a decision" below.)
 
-|                          | cells kept | mean green CTCF | median green CTCF |
-|--------------------------|-----------:|----------------:|------------------:|
-| before (box ticked, 1.5) | 9          | 80,903          | 57,920            |
-| now (box ticked, 1.5)    | 8          | 49,563          | 44,364            |
+**Example.** An image with nine cells away from the edge, 9 to 709 pixels.
+With the factor at 1.5 the limits are 1 to 409.5 pixels, so the 709-pixel
+cell is removed. The cells that stay change too:
 
-With the factor at 0.5 the limits become 61 to 288 pixels, and the 9-pixel
-cell is removed as well.
+|                                   | before (box ticked) | now (box ticked, 1.5) |
+|-----------------------------------|--------------------:|----------------------:|
+| cells kept                        | 9                   | 8                     |
+| mean green CTCF                   | 80,903              | 49,563                |
+| neighbouring cell 2: background   | 107                 | 171                   |
+| neighbouring cell 2: green CTCF   | 57,920              | 41,790 (−28 %)        |
+| background method chosen by Auto  | Voronoi             | polynomial surface    |
 
 ---
 
@@ -60,23 +101,29 @@ removes cells at whatever value is shown, including the starting value.
 
 **Which past results are affected.** Runs in which one of those four filters
 was ticked **and** its slider sat at exactly 0.80, 0.90, 0.40 or 3.0. That
-filter was not applied. Runs with any other value are correct and do not
-change.
+filter was not applied. In the run log, such a run's QC lines have no
+`solidity=`, `eccentricity=`, `circularity=` or `aspect_ratio=` count. Runs
+with any other value are correct and do not change.
 
 **Re-run?** Yes, if you relied on one of those filters at its starting value.
 
 **Example.** The same image, Eccentricity Filter ticked at 0.90. One elongated
-cell (eccentricity 0.95) is now removed.
+cell (eccentricity 0.95) is now removed, and, as in section 1, the cells next
+to it change a little:
 
-|                         | cells kept | mean green CTCF |
-|-------------------------|-----------:|----------------:|
-| before (ticked at 0.90) | 9          | 80,903          |
-| now (ticked at 0.90)    | 8          | 79,491          |
+|                                 | before (ticked at 0.90) | now (ticked at 0.90) |
+|---------------------------------|------------------------:|---------------------:|
+| cells kept                      | 9                       | 8                    |
+| mean green CTCF                 | 80,903                  | 79,491               |
+| neighbouring cell 2: green CTCF | 57,920                  | 54,136 (−6.5 %)      |
 
 The Segmentation page's "Run Quantification After" has always removed only the
 cells touching the image edge; it never used the shape filters, although its
 description said "QC filters on". It still works the same way, and its
 description now says so.
+
+Scripts or older copies of the app that send settings the old way are still
+read the old way, so they keep giving the results they always gave.
 
 ---
 
@@ -98,8 +145,7 @@ the app always segments images one at a time.
 is the whole cell minus the nucleus). Nothing in the analysis ever read them:
 every channel was always measured over the whole cell, whatever these boxes
 said. No earlier version of the app measured this either, so we cannot tell
-exactly what was planned (which channels, which outputs, how the nucleus would
-be found), and we have not guessed.
+exactly what was planned, and we have not guessed.
 
 **Now.** The two columns are hidden, so the app no longer offers a choice that
 does nothing. Your saved channel settings keep the values, in case the feature
@@ -113,55 +159,96 @@ contain whole-cell values. **Re-run?** No.
 
 ## 5. Segmentation models: the app now says which model really ran
 
-**Before.** The model list offered Cellpose-SAM, Cyto3, Cyto2, Nuclei and
-TissueNet. The version of Cellpose inside CellQuant contains only
-Cellpose-SAM, and choosing any other model quietly ran Cellpose-SAM. The same
-was true of the "nuclei" step used for the mitochondrial correction and for
-the nucleus preview: it was Cellpose-SAM run on the nuclear (DAPI/Hoechst)
-channel, not a dedicated nucleus model.
+**Before.** The model lists (Segmentation and Training pages) offered
+Cellpose-SAM, Cyto3, Cyto2, Nuclei and TissueNet. The version of Cellpose
+inside this app (Cellpose 4) contains only Cellpose-SAM, and choosing any
+other model quietly ran Cellpose-SAM. The same was true of the "nuclei" step
+used for the mitochondrial correction and the nucleus preview: it was
+Cellpose-SAM run on the nuclear (DAPI/Hoechst) channel, not a dedicated
+nucleus model. Fine-tuned models recorded "Cyto3" (or whatever was chosen) as
+their starting model, though they started from Cellpose-SAM.
 
-**Now.** The list offers only models that really exist: Cellpose-SAM and your
+**Now.** The lists offer only models that really exist: Cellpose-SAM and your
 lab's own fine-tuned models. If your saved settings name an old model, it is
 shown as, for example, "Cellpose-SAM (was: Cyto3)" and runs exactly as before.
-The run log names the model actually used, and each output folder gets a small
-file, `results/models_used.json`, that records it for segmentation and for the
-nucleus step.
+Fine-tuned models now record their real starting model; older ones are shown
+as "Cellpose-SAM (recorded as: cyto3)". The run log and the run record (end of
+this note) name the model actually used.
 
-**Which past results are affected.** No number changes. But every past run
-whose settings say Cyto3, Cyto2, Nuclei or TissueNet was in fact a
-Cellpose-SAM run; please describe it that way in methods sections.
-**Re-run?** No.
+**File names.** Mask and overlay files are still named after the model that
+was *asked for* (for example `..._masks_cyto3.tif`,
+`..._outline_overlay_cyto3.png`), because other tools and your own scripts
+rely on those names. A file named `_cyto3` made by this app was made by
+Cellpose-SAM. That name is also the easiest way to spot such runs.
+
+**Which past results are affected.** No number changes. Runs made **with this
+version of the app** (with its bundled Cellpose 4) whose settings say Cyto3,
+Cyto2, Nuclei or TissueNet were in fact Cellpose-SAM runs; please describe them
+that way in methods sections. Older versions of CellQuant (the earlier desktop
+and web apps) may have had an older Cellpose that really ran Cyto3; we cannot
+check that from here. **Re-run?** No.
 
 ---
 
-## 6. Mitochondrial correction now works from both Run buttons
+## 6. Mitochondrial correction: now correct, and works from both Run buttons
 
-**Before.** Marking a channel "Mito" (subtract that channel's signal inside the
-nucleus) was honoured only when quantification was started from the
-Segmentation page ("Run Quantification After"). The Quantification page's Run
-button always ignored it. Separately, a "Mito" channel with an empty Name was
-never corrected from either button.
+There were two problems.
 
-**Now.** Both buttons send the same channel list, built in one place from the
-channel table, so the "Mito" setting applies either way.
+**Before (1): the correction took too much away.** Marking a channel "Mito"
+asks the app to remove that channel's signal inside the nucleus, so that only
+the signal in the cytoplasm (where mitochondria are) is reported. The app did
+this by subtracting the raw brightness inside the nucleus. But the cell's
+value had already had background removed over its whole area, nucleus
+included. Subtracting the raw nuclear brightness removed the nucleus's share
+of background a second time. Every corrected cell came out too low by
+"nucleus area × background". This is larger for cells with big nuclei and for
+images with high background, so it differs between conditions; for example a
+treatment that enlarges nuclei (as in senescence) would look like it lowers
+the signal even if it did not. Earlier CellQuant versions had the same error.
 
-**Which past results are affected.** Runs started from the Quantification
+**Before (2): only one button applied it.** The correction was applied only
+when quantification was started from the Segmentation page ("Run
+Quantification After"). The Quantification page's Run button ignored it. A
+"Mito" channel with an empty Name was never corrected from either button.
+
+**Now.** The app subtracts the nucleus's own background-corrected signal, so
+what remains is exactly the cytoplasmic signal. Both buttons apply the
+correction. Two new columns show what happened to each cell:
+`<marker>_NuclearSignal` (how much was subtracted) and `mito_corrected` (yes or
+no). A cell with no nucleus found, an image where no nuclei were found, and an
+image whose nuclear channel is missing are marked "not corrected" and named in
+the run log; they are never silently left uncorrected. The "MCF" column still
+divides the corrected value by the whole cell's area (see "Needs a decision").
+
+**Which past results are affected.** Every past run that used the correction:
+the corrected values were too low. Also runs started from the Quantification
 page's Run button while a channel was marked "Mito", and runs where a "Mito"
-channel had no name. Those tables contain uncorrected, whole-cell values for
-that channel.
+channel had no name: those contain uncorrected, whole-cell values.
 
-**Re-run?** Yes, for those runs, if you want the correction.
+**Re-run?** Yes, every run that used or should have used the correction. The
+new values will differ from your earlier corrected values, because the earlier
+correction over-subtracted. Do not compare old corrected values between
+conditions.
 
-**Example.** The test image, green channel marked "Mito", run from the
-Quantification page:
+**Example, checked by hand.** One cell of 400 pixels on a background of 100:
+its nucleus (36 pixels) at 500, the rest of the cell (364 pixels) at 300.
 
-| cell       | green CTCF before | green CTCF now |
-|------------|------------------:|---------------:|
-| 1          | 37,425            | 28,829         |
-| 2          | 57,920            | 48,191         |
-| image mean | 80,903            | 69,579         |
+|                                   | value   |
+|-----------------------------------|--------:|
+| whole-cell CTCF (no correction)   | 87,200  |
+| true cytoplasmic signal           | 72,800  |
+| old correction                    | 69,200 (too low by 36 × 100 = 3,600) |
+| new correction                    | 72,800  |
 
-The red channel, not marked, is the same before and after.
+**Example on the test image** (green marked "Mito"):
+
+| cell        | not corrected | old correction | new correction |
+|-------------|--------------:|---------------:|---------------:|
+| 1           | 37,425        | 28,829         | 31,903         |
+| 2           | 57,920        | 48,191         | 51,294         |
+| image mean  | 80,903        | 69,579         | 72,185         |
+
+The red channel, not marked, is the same in all three.
 
 ---
 
@@ -175,19 +262,20 @@ app's buttons never asked the engine for it.
 **Now.** The ratio is computed. Cells whose red or green CTCF is zero or
 negative are removed first, because a ratio with such a value means nothing;
 so are cells under 50 pixels. When JC-1 is on, those cells are left out of the
-whole results table.
+whole results table, and the run reports how many.
 
 **Which past results are affected.** None; such runs never produced results.
 **Re-run?** No.
 
-**Example, checked by hand.** Background 100 in both channels, three cells of
-64 pixels each:
+**Example, checked by hand.** Background 100 in both channels:
 
-| cell | red | green | red CTCF | green CTCF | JC-1 ratio |
-|-----:|----:|------:|---------:|-----------:|-----------:|
-| 1    | 300 | 200   | 12,800   | 6,400      | 2.00       |
-| 2    | 150 | 250   | 3,200    | 9,600      | 0.33       |
-| 3    | 100 | 180   | 0        | 5,120      | removed    |
+| cell | pixels | red | green | red CTCF | green CTCF | JC-1 ratio |
+|-----:|-------:|----:|------:|---------:|-----------:|-----------:|
+| 1    | 64     | 300 | 200   | 12,800   | 6,400      | 2.00       |
+| 2    | 64     | 150 | 250   | 3,200    | 9,600      | 0.33       |
+| 3    | 64     | 100 | 180   | 0        | 5,120      | removed    |
+| 4    | 64     | 220 | 100   | 7,680    | 0          | removed    |
+| 5    | 36     | 300 | 200   | 7,200    | 3,600      | removed (too small) |
 
 ---
 
@@ -207,7 +295,40 @@ ever applied, and the page never showed "Loaded". **Re-run?** No.
 
 ---
 
-## Not covered here
+## The run record (new)
+
+Each output folder now gains **one new file**, `results/analysis_runs.json`.
+Nothing else in the output folder changes. Every segmentation and
+quantification run adds an entry, with the time, and nothing is ever
+overwritten:
+
+- segmentation: the model actually used for each image (images kept from an
+  earlier run are marked "existing mask — model not recorded by this run"),
+  and the model used for the nucleus preview;
+- quantification: the QC filters actually applied and their values (including
+  the area-filter factor), how many cells each filter removed in each image,
+  the background method, the markers, the channels corrected for mitochondria
+  and the model that found the nuclei.
+
+It is a plain text file; any text editor can open it.
+
+---
+
+## Needs a decision (not changed)
+
+- **Should background ignore every segmented object?** Today, cells removed by
+  QC (including edge cells, on every default run) count as background for
+  their neighbours (section 1). Measuring background away from *all*
+  segmented objects, and only reporting the kept cells, would make filters
+  stop changing the other cells' values. It would change everyone's numbers
+  slightly, including default runs, so it needs its own announced change.
+- **What should "MCF" divide by for mitochondria-corrected cells?** Today it is
+  the whole cell's area, while the corrected CTCF is cytoplasm only.
+  Options: keep whole-cell area (current, comparable with uncorrected cells);
+  or use the cytoplasm area (cell minus nucleus), which gives the true mean
+  cytoplasmic intensity.
+- **"Nuc" / "Cyto" region measurements** (section 4): build them, or drop the
+  saved settings.
 
 "Start Fresh" overwriting masks corrected in the editor is being fixed
 separately.
