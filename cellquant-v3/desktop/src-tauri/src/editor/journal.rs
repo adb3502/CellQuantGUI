@@ -20,6 +20,11 @@
 //!   values, each `[u32 runs]` and that many `[u32 id][u32 count]`). One
 //!   record per user action. Undo and redo carry the diffs of the edit they
 //!   undo or redo, so each record can be replayed on its own.
+//! - op 6 stroke segment: as op 1, the diffs of one later segment of a brush
+//!   stroke. A stroke is one undo entry but one record per segment, so a
+//!   crash mid-stroke loses at most the segments not yet written; replay
+//!   applies the segment and folds it into the entry the record before it
+//!   made ([`super::ops::replay_segment`]).
 //! - op 4 saving (`edit_id` 0): `[u64 size][i64 mtime_ns]` of the temp file a
 //!   save is about to commit, and `[u64 covered]`, the number of records
 //!   before the save's snapshot. If the app dies after the engine replaced the
@@ -99,6 +104,7 @@ const MAX_NAME: usize = 255;
 
 const OP_SAVING: u8 = 4;
 const OP_BASE_COPY: u8 = 5;
+const OP_EXTEND: u8 = EditKind::Extend as u8;
 
 /// What a journalled user action did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +112,8 @@ pub enum EditKind {
     Apply = 1,
     Undo = 2,
     Redo = 3,
+    /// A later segment of a brush stroke, extending the last applied edit.
+    Extend = 6,
 }
 
 /// The journal's JSON header.
@@ -271,7 +279,7 @@ fn frame_op(frame: &[u8]) -> u8 {
 }
 
 fn is_edit_frame(frame: &[u8]) -> bool {
-    matches!(frame_op(frame), 1..=3)
+    matches!(frame_op(frame), 1..=3 | OP_EXTEND)
 }
 
 // ── decoding (untrusted input) ───────────────────────────
@@ -411,8 +419,13 @@ fn decode_payload(payload: &[u8], width: u32, height: u32) -> Result<Record, Str
     let edit_id = c.u64().ok_or_else(|| bad("too short"))?;
     let op = c.u8().ok_or_else(|| bad("too short"))?;
     let record = match op {
-        1..=3 => {
-            let kind = [EditKind::Apply, EditKind::Undo, EditKind::Redo][op as usize - 1];
+        1..=3 | OP_EXTEND => {
+            let kind = match op {
+                1 => EditKind::Apply,
+                2 => EditKind::Undo,
+                3 => EditKind::Redo,
+                _ => EditKind::Extend,
+            };
             let n = c.u32().ok_or_else(|| bad("too short"))? as usize;
             let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
             // Each diff takes at least 24 bytes (no allocation beyond the
@@ -1186,16 +1199,22 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         if i < from {
             continue;
         }
-        total += 1;
+        // A stroke's later segment is part of the action its first one began.
+        let action = *kind != EditKind::Extend;
+        total += u32::from(action);
         if failed.is_some() {
             continue;
         }
         match replay_one(store, history, *kind, diffs) {
-            Ok(()) => {
-                out.replayed += 1;
+            Ok(own) => {
+                out.replayed += u32::from(action || own);
+                total += u32::from(!action && own);
                 kept.push(frame.clone());
             }
-            Err(e) => failed = Some(super::save::message_of(&e)),
+            Err(e) => {
+                total += u32::from(!action);
+                failed = Some(super::save::message_of(&e));
+            }
         }
     }
     drop(_batch);
@@ -1272,10 +1291,13 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     finish(out, notices)
 }
 
-/// Replay one user action into the store and its history.
-fn replay_one(store: &Store, history: &mut History, kind: EditKind, diffs: &[TileDiff]) -> Result<(), EditorError> {
+/// Replay one record into the store and its history. Returns whether it
+/// made a history entry of its own (a stroke segment is folded into the
+/// entry before it when there is one).
+fn replay_one(store: &Store, history: &mut History, kind: EditKind, diffs: &[TileDiff]) -> Result<bool, EditorError> {
     let entry = HistoryEntry::new("Recovered edit".into(), diffs.to_vec());
     match kind {
+        EditKind::Extend => return ops::replay_segment(store, history, diffs).map(|folded| !folded),
         EditKind::Apply => {
             ops::replay_entry(store, &entry, false)?;
             history.push(entry);
@@ -1308,7 +1330,7 @@ fn replay_one(store: &Store, history: &mut History, kind: EditKind, diffs: &[Til
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Other logins' journals for the same mask: what the person is told about them.

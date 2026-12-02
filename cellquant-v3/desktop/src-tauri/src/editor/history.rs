@@ -80,6 +80,22 @@ impl History {
         }
     }
 
+    /// Change the last edit in place (a brush stroke growing by a segment).
+    /// The image is in a new state, so the entry gets a new serial: a save
+    /// point taken before no longer matches it. Returns whether there was
+    /// an entry.
+    pub fn extend_last(&mut self, f: impl FnOnce(&mut HistoryEntry)) -> bool {
+        let serial = self.next_serial;
+        let Some(entry) = self.undo.last_mut() else { return false };
+        f(entry);
+        entry.serial = serial;
+        self.next_serial += 1;
+        if self.saved.is_some_and(|s| !self.reachable(s)) {
+            self.saved = None;
+        }
+        true
+    }
+
     /// Take the last edit off the undo stack. The caller applies its old
     /// values and then calls [`History::undone`] (or [`History::push_back_undo`]
     /// if applying failed).
@@ -253,6 +269,23 @@ mod tests {
         let at_save = h.save_point();
         h.mark_saved_at(at_save, fp);
         assert_eq!(h.base, fp);
+    }
+
+    #[test]
+    fn extending_the_last_edit_makes_a_new_state() {
+        let mut h = History::new(None);
+        assert!(!h.extend_last(|_| {}), "nothing to extend");
+        h.push(entry("stroke"));
+        let at_save = h.save_point();
+        h.mark_saved_at(at_save, None);
+        assert!(!h.is_dirty());
+        assert!(h.extend_last(|e| e.label = "longer stroke".into()));
+        assert_eq!((h.undo_len(), h.last_undo().unwrap().label.as_str()), (1, "longer stroke"));
+        assert!(h.is_dirty(), "the file holds the shorter stroke");
+        assert_ne!(h.save_point(), at_save);
+        // A save of the shorter stroke that finishes now saves nothing.
+        h.mark_saved_at(at_save, None);
+        assert!(h.is_dirty());
     }
 
     #[test]

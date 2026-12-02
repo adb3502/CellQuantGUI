@@ -36,7 +36,7 @@ use index::DisplayIndex;
 use journal::EditKind;
 use labels::{LabelStore, LabelTile, MaskSource, MemBudget};
 use npy::LabelDtype;
-use ops::{EditOp, EditResult};
+use ops::{EditOp, EditResult, OpenStroke};
 use pyramid::{Pyramid, TileData, TILE};
 use save::{Clock, FlushReport, SaveSlot, SaveStatus, SystemClock, Wake};
 use stats::CellStats;
@@ -60,6 +60,7 @@ pub const COMMANDS: &[&str] = &[
     "editor_flush_all",
     "editor_has_unsaved",
     "editor_close_all",
+    "editor_end_stroke",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -245,6 +246,9 @@ pub struct Store {
     /// The edit journal ([`journal`]); `None` for a preview, a store that may
     /// not be edited, or one whose journal could not be opened.
     journal: Mutex<Option<Arc<journal::Journal>>>,
+    /// The brush stroke whose segments go into the history's last entry
+    /// ([`ops`]). Taken only under the history lock.
+    stroke: Mutex<Option<OpenStroke>>,
 }
 
 impl Store {
@@ -259,6 +263,11 @@ impl Store {
     /// Whether the store holds edits the mask file does not.
     pub fn is_dirty(&self) -> bool {
         self.history().is_dirty()
+    }
+
+    /// No brush stroke is open any more: the next segment starts a new undo entry.
+    pub(crate) fn end_stroke(&self) {
+        *self.stroke.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// This image's undo and redo. Holding the guard serialises edits.
@@ -649,6 +658,7 @@ impl EditorHost {
             save_lock: Mutex::default(),
             base_copy: Mutex::default(),
             journal: Mutex::default(),
+            stroke: Mutex::default(),
         });
         let (mut recovered, mut notice) = (0, None);
         if !req.preview && store.prepared.editable {
@@ -725,27 +735,56 @@ impl EditorHost {
         h
     }
 
-    /// Delete or merge cells. Refuses a store that may not be edited before
-    /// touching anything, then waits for the cell index.
+    /// Apply an edit ([`EditOp`]). Refuses a store that may not be edited
+    /// before touching anything, then waits for the cell index (new ids are
+    /// above its exact `max_id`).
     pub fn edit(&self, handle: u32, op: &EditOp) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Apply, |store, history| ops::edit(store, history, op, &self.0.next_edit))
+        self.edit_with(handle, EditKind::Apply, |store, history| {
+            ops::edit(store, history, op, &self.0.next_edit).map(|e| (e.result, e.segment))
+        })
     }
 
     /// Undo the image's last edit (`edit_id` 0 when there is none).
     pub fn undo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Undo, |store, history| ops::undo(store, history, &self.0.next_edit))
+        self.edit_with(handle, EditKind::Undo, |store, history| ops::undo(store, history, &self.0.next_edit).map(|r| (r, None)))
     }
 
     /// Redo the image's last undone edit (`edit_id` 0 when there is none).
     pub fn redo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Redo, |store, history| ops::redo(store, history, &self.0.next_edit))
+        self.edit_with(handle, EditKind::Redo, |store, history| ops::redo(store, history, &self.0.next_edit).map(|r| (r, None)))
+    }
+
+    /// Close the brush stroke `stroke_id` (the pointer was released): its
+    /// next segment, if any, starts a new undo entry. Returns once every
+    /// segment of it is durable in the journal (synced to disk). Refused
+    /// like an edit on a store that may not be edited.
+    pub fn end_stroke(&self, handle: u32, stroke_id: u32) -> Result<(), EditorError> {
+        let store = self.editable_store(handle)?;
+        let journal = {
+            let _history = store.history();
+            if store.closed.load(Ordering::SeqCst) {
+                return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
+            }
+            let mut stroke = store.stroke.lock().unwrap_or_else(|e| e.into_inner());
+            if stroke.is_some_and(|s| s.stroke_id() == stroke_id) {
+                *stroke = None;
+            }
+            store.journal()
+        };
+        // Outside the history lock: the next stroke's segments need not wait for the disk.
+        if let Some(journal) = journal {
+            if let Err(e) = journal.sync() {
+                self.journal_failed(&store, &journal, &e);
+            }
+        }
+        Ok(())
     }
 
     fn edit_with(
         &self,
         handle: u32,
         kind: EditKind,
-        run: impl FnOnce(&Store, &mut History) -> Result<EditResult, EditorError>,
+        run: impl FnOnce(&Store, &mut History) -> Result<(EditResult, Option<Vec<history::TileDiff>>), EditorError>,
     ) -> Result<EditResult, EditorError> {
         let store = self.editable_store(handle)?;
         store.stats.wait_ready()?;
@@ -761,28 +800,35 @@ impl EditorHost {
             return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
         }
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let result = run(&store, &mut history)?;
+        let (result, segment) = run(&store, &mut history)?;
         if result.meta.edit_id != 0 {
             // Under the history lock: journal records and save states follow
             // the edits' order, and the record is written before the edit returns.
-            self.journal_edit(&store, &history, kind, result.meta.edit_id);
+            self.journal_edit(&store, &history, kind, result.meta.edit_id, segment.as_deref());
             self.after_edit(&store, result.meta.dirty);
         }
         Ok(result)
     }
 
     /// Append the user action just applied to the store's journal: an edit or
-    /// a redo is the history's last undo entry, an undo its last redo entry.
-    fn journal_edit(&self, store: &Store, history: &History, kind: EditKind, edit_id: u64) {
+    /// a redo is the history's last undo entry, an undo its last redo entry,
+    /// and a brush segment that extended the last entry is its own diffs (a
+    /// continuation record).
+    fn journal_edit(&self, store: &Store, history: &History, kind: EditKind, edit_id: u64, segment: Option<&[history::TileDiff]>) {
         let Some(journal) = store.journal() else { return };
-        let entry = match kind {
-            EditKind::Undo => history.last_redo(),
-            EditKind::Apply | EditKind::Redo => history.last_undo(),
+        let (kind, diffs) = match (kind, segment) {
+            (_, Some(diffs)) => (EditKind::Extend, diffs),
+            (EditKind::Undo, None) => match history.last_redo() {
+                Some(e) => (kind, &e.diffs[..]),
+                None => return,
+            },
+            (_, None) => match history.last_undo() {
+                Some(e) => (kind, &e.diffs[..]),
+                None => return,
+            },
         };
-        if let Some(entry) = entry {
-            if let Err(e) = journal.append_edit(edit_id, kind, &entry.diffs) {
-                self.journal_failed(store, &journal, &e);
-            }
+        if let Err(e) = journal.append_edit(edit_id, kind, diffs) {
+            self.journal_failed(store, &journal, &e);
         }
     }
 
@@ -1029,6 +1075,14 @@ pub async fn editor_undo(host: State<'_, EditorHost>, handle: u32) -> Result<tau
 pub async fn editor_redo(host: State<'_, EditorHost>, handle: u32) -> Result<tauri::ipc::Response, EditorError> {
     let host = host.inner().clone();
     blocking(move || host.redo(handle).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
+}
+
+/// The pointer was released: close brush stroke `stroke_id`. Resolves once
+/// the stroke is durable in the journal.
+#[tauri::command]
+pub async fn editor_end_stroke(host: State<'_, EditorHost>, handle: u32, stroke_id: u32) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.end_stroke(handle, stroke_id)).await
 }
 
 #[tauri::command]
