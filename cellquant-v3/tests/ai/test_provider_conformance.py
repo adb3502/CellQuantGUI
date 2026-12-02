@@ -55,7 +55,7 @@ def test_not_applicable_lists_are_pinned():
            "system_blocks_and_cache_marks", "usage_on_cancel", "usage_on_timeout"}
     if not load_probe().image_blocks_ok:
         cli.add("images_in_tool_result")
-    assert {p: set(s) for p, s in NOT_APPLICABLE.items()} == {"fake": set(), "claude-cli": cli}
+    assert {p: set(s) for p, s in NOT_APPLICABLE.items()} == {"fake": set(), "claude-cli": cli, "anthropic": set()}
     assert set(NOT_APPLICABLE) == set(PROVIDERS)
     assert all(reason.strip() for skips in NOT_APPLICABLE.values() for reason in skips.values())
     assert all(s in SCENARIOS or s in LOOP_SCENARIOS for skips in NOT_APPLICABLE.values() for s in skips)

@@ -99,3 +99,15 @@ uvicorn==0.40.0
 watchfiles==1.1.1
 websockets==16.0
 xsdata==26.2
+
+# AI assistant: the official anthropic SDK (cellquant[ai]) and the packages it
+# added to the reference environment (installed with idna held at 3.11), plus
+# docstring-parser, which the reference environment already had.
+anthropic==2.16.0
+docstring-parser==0.17.0
+httpcore2==2.3.0
+httpx2==2.3.0
+jiter==0.19.0
+opentelemetry-api==1.45.3
+sniffio==1.3.1
+truststore==0.10.5

@@ -6,11 +6,14 @@ lazily, only when that provider is selected.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from cellquant.ai.config import selected_provider_id
 from cellquant.ai.messages import MESSAGES
 from cellquant.ai.providers.base import Provider
+
+logger = logging.getLogger(__name__)
 
 LABELS = {
     "anthropic": "Anthropic API",
@@ -42,7 +45,13 @@ def _build(pid: str) -> Provider | None:
 
         exe = os.environ.get(CLI_PATH_ENV) or shutil.which("claude") or "claude"
         return ClaudeCliProvider([exe], load_probe())
-    # "anthropic" arrives with plan Task 12 (it needs the anthropic package).
+    if pid == "anthropic":
+        try:  # imported only now: the engine starts and runs without the package
+            from cellquant.ai.providers.anthropic_api import AnthropicApiProvider
+        except ImportError:
+            logger.warning("the anthropic package is not installed; the assistant is unavailable")
+            return None
+        return AnthropicApiProvider()  # holds no key: it reads the key at every call
     return None
 
 
@@ -78,5 +87,5 @@ async def provider_health() -> ProviderHealth:
     pid = selected_provider_id()
     if pid is None:
         return ProviderHealth(None, None, MESSAGES["no_provider"])
-    # A key is configured; the provider object itself arrives with plan Task 12.
-    return ProviderHealth(pid, LABELS[pid], None)
+    # Selected but no provider object could be built (for example the package is missing).
+    return ProviderHealth(pid, LABELS[pid], MESSAGES["no_provider"])

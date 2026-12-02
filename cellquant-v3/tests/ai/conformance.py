@@ -205,9 +205,69 @@ def _claude_cli(tmp_path: Path) -> tuple[Provider, Backend]:
     return ClaudeCliProvider(backend.command, load_probe()), backend
 
 
+class FakeApiBackend:
+    """``tests/ai/fake_messages_api.py`` stands in for api.anthropic.com, under the real SDK."""
+
+    def __init__(self):
+        from .fake_messages_api import FakeMessagesApi
+
+        self.api = FakeMessagesApi()
+
+    def script(self, steps: list[FakeStep]) -> None:
+        self.api.steps = list(steps)
+
+    @staticmethod
+    def _texts(blocks) -> list[str]:
+        out = []
+        for b in blocks if isinstance(blocks, list) else [{"type": "text", "text": blocks}]:
+            if b.get("type") == "text":
+                out.append(b["text"])
+            elif b.get("type") == "tool_result":
+                out += FakeApiBackend._texts(b.get("content", []))
+        return out
+
+    def received(self) -> list[Received]:
+        out = []
+        for body in self.api.bodies:
+            msgs = body.get("messages", [])
+            last = msgs[-1]["content"] if msgs and msgs[-1]["role"] == "user" else []
+            results = [b for b in last if isinstance(b, dict) and b.get("type") == "tool_result"]
+            before = msgs[-2] if len(msgs) >= 2 and msgs[-2]["role"] == "assistant" else {"content": []}
+            out.append(Received(
+                system_texts=[b["text"] for b in body.get("system", [])],
+                tool_names=[t["name"] for t in body.get("tools", [])],
+                transcript_text="\n".join(t for m in msgs for t in self._texts(m["content"])),
+                tool_result_blocks=len(results),
+                error_result_blocks=sum(1 for r in results if r.get("is_error")),
+                tool_result_ids=[r["tool_use_id"] for r in results],
+                assistant_tool_call_ids=[b["id"] for b in before["content"]
+                                         if isinstance(b, dict) and b.get("type") == "tool_use"],
+                images=sum(1 for r in results for c in r.get("content", []) if c.get("type") == "image"),
+                cache_marked=any("cache_control" in b for b in body.get("system", [])),
+            ))
+        return out
+
+
+def _anthropic(tmp_path: Path) -> tuple[Provider, Backend]:
+    import anthropic
+
+    from cellquant.ai.providers.anthropic_api import AnthropicApiProvider
+    from cellquant.ai.secrets import write_api_key
+
+    write_api_key("sk-ant-" + "conformance" * 3)
+    backend = FakeApiBackend()
+    provider = AnthropicApiProvider(
+        base_url="https://api.test.invalid",
+        http_client_factory=lambda: anthropic.DefaultAsyncHttpxClient(transport=backend.api.transport()),
+        max_retries=0,  # retries would replay the script; the production default (2) is pinned elsewhere
+    )
+    return provider, backend
+
+
 PROVIDERS: dict[str, Callable[[Path], tuple[Provider, Backend]]] = {
     "fake": _fake,
     "claude-cli": _claude_cli,
+    "anthropic": _anthropic,
 }
 
 # Scenarios a provider cannot meaningfully run, with the reason (its declared capabilities).
@@ -224,6 +284,7 @@ NOT_APPLICABLE: dict[str, dict[str, str]] = {
         "usage_on_cancel": "a process killed on cancel reports no usage",
         "usage_on_timeout": "a process killed on timeout reports no usage",
     },
+    "anthropic": {},
 }
 
 # ── Helpers ────────────────────────────────────────────────────────
@@ -454,7 +515,8 @@ BACKEND_ERROR_CODES = tuple(c for c in get_args(ErrorCode) if c not in ("cancell
 
 
 async def error_codes(provider, backend):
-    for code in BACKEND_ERROR_CODES:
+    # A provider may declare the codes it can produce ("not_signed_in" is the CLI's own).
+    for code in [c for c in BACKEND_ERROR_CODES if c in getattr(provider, "error_codes", BACKEND_ERROR_CODES)]:
         retry = 7.0 if code == "rate_limited" else None
         backend.script([FakeStep(error=ProviderError(code, "from the backend", retry_after=retry))])
         exc = await expect_error(step(provider, request()), code)

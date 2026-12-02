@@ -466,14 +466,37 @@ def test_kb_loads_from_an_installed_zip_layout(tmp_path):
     assert r.stdout.split() == [load_kb().version, str(len(load_kb().params))]
 
 
+AI_DATA_FILES = [f"src/cellquant/ai/kb/{n}" for n in KB_FILES if n != "__init__.py"] + [
+    "src/cellquant/ai/prompts/core.md", "src/cellquant/ai/providers/cli_probe.json"]
+
+
 def test_kb_files_are_packaged():
     """Hatch ships every file under src/cellquant that git does not ignore."""
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     wheel = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]
     assert wheel["packages"] == ["src/cellquant"] and "exclude" not in wheel
-    r = subprocess.run(["git", "check-ignore", *[f"src/cellquant/ai/kb/{n}" for n in KB_FILES]],
-                       cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(["git", "check-ignore", *AI_DATA_FILES], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout == ""  # none ignored
+
+
+def test_engine_bundle_recipe_carries_the_assistant():
+    """build-engine.ps1 checks the wheel for every AI data file; the pins and the smoke check include the SDK."""
+    import importlib.metadata as md
+
+    recipe = (ROOT / "scripts" / "build-engine.ps1").read_text(encoding="utf-8")
+    for path in AI_DATA_FILES:
+        assert path.removeprefix("src/") in recipe, path
+    pins = (ROOT / "scripts" / "engine-requirements.txt").read_text(encoding="utf-8")
+    assert f"anthropic=={md.version('anthropic')}" in pins
+    for dist in md.requires("anthropic") or []:
+        name = re.split(r"[ ;<>=!~\[]", dist, maxsplit=1)[0].lower().replace("_", "-")
+        if "extra ==" in dist:
+            continue
+        assert re.search(rf"^{re.escape(name)}==", pins, re.MULTILINE | re.IGNORECASE), name
+    smoke = (ROOT / "scripts" / "engine-smoke.py").read_text(encoding="utf-8")
+    assert "import anthropic" in smoke and "load_kb()" in smoke and "core_rules()" in smoke
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert any(d.startswith("anthropic") for d in pyproject["project"]["optional-dependencies"]["ai"])
 
 
 # ── Endpoints ──────────────────────────────────────────────────────
