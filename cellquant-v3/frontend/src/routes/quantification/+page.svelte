@@ -4,7 +4,8 @@
 	import { runQuantification, configurePreprocessing, browseFolder } from '$api/client';
 	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
-	import type { ProgressMessage, QCFilterParams } from '$api/types';
+	import type { ProgressMessage } from '$api/types';
+	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest } from './request';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
@@ -22,17 +23,17 @@
 
 	// QC filter state
 	let qcExpanded = $state(false);
-	let qcEnabled = $state(true);
-	let removeBorder = $state(true);
+	let qcEnabled = $state(QC0.enabled);
+	let removeBorder = $state(QC0.removeBorder);
 	// Morphological filters are opt-in (off by default)
-	let filterSolidity = $state(false);
-	let minSolidity = $state(0.80);
-	let filterEccentricity = $state(false);
-	let maxEccentricity = $state(0.90);
-	let filterCircularity = $state(false);
-	let minCircularity = $state(0.40);
-	let filterAspectRatio = $state(false);
-	let maxAspectRatio = $state(3.0);
+	let filterSolidity = $state(QC0.filterSolidity);
+	let minSolidity = $state(QC0.minSolidity);
+	let filterEccentricity = $state(QC0.filterEccentricity);
+	let maxEccentricity = $state(QC0.maxEccentricity);
+	let filterCircularity = $state(QC0.filterCircularity);
+	let minCircularity = $state(QC0.minCircularity);
+	let filterAspectRatio = $state(QC0.filterAspectRatio);
+	let maxAspectRatio = $state(QC0.maxAspectRatio);
 	let filterArea = $state(false);
 	let areaIqrFactor = $state(1.5);
 	let outlierThreshold = $state(3.5);
@@ -102,23 +103,14 @@
 
 		connectWebSocket();
 
-		const qcFilters: QCFilterParams = {
+		const qcFilters = qcFilterRequest({
 			enabled: qcEnabled,
-			remove_border_objects: removeBorder,
-			min_area: null,
-			max_area: null,
-			area_iqr_factor: 0,
-			min_solidity: null,
-			max_eccentricity: null,
-			min_circularity: null,
-			max_aspect_ratio: null,
-		};
-		if (filterArea) qcFilters.area_iqr_factor = areaIqrFactor;
-		if (filterSolidity) qcFilters.min_solidity = minSolidity;
-		if (filterEccentricity) qcFilters.max_eccentricity = maxEccentricity;
-		if (filterCircularity) qcFilters.min_circularity = minCircularity;
-		if (filterAspectRatio) qcFilters.max_aspect_ratio = maxAspectRatio;
-		console.log('[CellQuant] FRONTEND qcFilters:', JSON.stringify(qcFilters));
+			removeBorder,
+			filterSolidity, minSolidity,
+			filterEccentricity, maxEccentricity,
+			filterCircularity, minCircularity,
+			filterAspectRatio, maxAspectRatio,
+		});
 
 		try {
 			const { task_id } = await runQuantification($sessionId, {

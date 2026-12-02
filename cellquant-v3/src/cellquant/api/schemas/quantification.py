@@ -5,7 +5,13 @@ from typing import Dict, List, Optional
 
 
 class QCFilterParams(BaseModel):
-    """Post-segmentation quality-control filter settings."""
+    """Post-segmentation quality-control filter settings.
+
+    Each shape filter has a value and a ``use_*`` flag carrying its checkbox:
+    a ticked filter applies at its value, whatever that value is. Requests
+    without the flags (older clients) keep their old meaning; see
+    ``cellquant.tasks.worker.qc_config_from_request``.
+    """
 
     enabled: bool = True
     remove_border_objects: bool = True
@@ -16,6 +22,10 @@ class QCFilterParams(BaseModel):
     max_eccentricity: Optional[float] = None
     min_circularity: Optional[float] = None
     max_aspect_ratio: Optional[float] = None
+    use_solidity: Optional[bool] = None
+    use_eccentricity: Optional[bool] = None
+    use_circularity: Optional[bool] = None
+    use_aspect_ratio: Optional[bool] = None
 
 
 class JC1Params(BaseModel):

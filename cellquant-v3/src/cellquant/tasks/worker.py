@@ -286,6 +286,59 @@ def run_segmentation_task(
     return {"total_cells": total_cells, "images_processed": processed}
 
 
+# Shape filters: request value field -> the field saying whether its box is ticked.
+QC_FILTER_TICKS = {
+    "min_solidity": "use_solidity",
+    "max_eccentricity": "use_eccentricity",
+    "min_circularity": "use_circularity",
+    "max_aspect_ratio": "use_aspect_ratio",
+}
+# What the app sent for every shape filter, ticked or not, before requests said
+# which boxes were ticked. Only such older requests read these values as "off".
+_LEGACY_UNTICKED_VALUES = {
+    "min_solidity": 0.80,
+    "max_eccentricity": 0.90,
+    "min_circularity": 0.40,
+    "max_aspect_ratio": 3.0,
+}
+
+
+def qc_config_from_request(qc_raw: dict):
+    """The QC filters a quantification request asks for.
+
+    A ticked filter applies at the value sent, whatever it is; an unticked one
+    is off. A request that does not say what is ticked (no ``use_*`` field)
+    comes from an older client and is read the way it always was: no value, or
+    exactly the old slider starting value, meant off.
+    """
+    from cellquant.core.quantification.qc_filters import QCFilterConfig
+
+    says_ticked = any(qc_raw.get(flag) is not None for flag in QC_FILTER_TICKS.values())
+
+    def value(key: str):
+        v = qc_raw.get(key)
+        if says_ticked:
+            if not qc_raw.get(QC_FILTER_TICKS[key]):
+                return None
+            if v is None:
+                raise ValueError(f"QC filter '{key}' is ticked but no value was sent")
+            return v
+        if v is None or v == _LEGACY_UNTICKED_VALUES[key]:
+            return None
+        return v
+
+    return QCFilterConfig(
+        remove_border_objects=qc_raw.get("remove_border_objects", True),
+        min_area=qc_raw.get("min_area"),
+        max_area=qc_raw.get("max_area"),
+        area_iqr_factor=qc_raw.get("area_iqr_factor", 1.5),
+        min_solidity=value("min_solidity"),
+        max_eccentricity=value("max_eccentricity"),
+        min_circularity=value("min_circularity"),
+        max_aspect_ratio=value("max_aspect_ratio"),
+    )
+
+
 def run_quantification_task(
     task: TaskInfo,
     queue: TaskQueue,
@@ -327,40 +380,9 @@ def run_quantification_task(
     outlier_threshold = quant_params.get("outlier_threshold", 3.5)
 
     # ── QC filter config ──────────────────────────────────────────
-    # Morphological filters are opt-in: only applied when the frontend
-    # sends an explicit non-None value that differs from the "disabled"
-    # sentinel.  Border removal is the only default-on filter.
     qc_raw = quant_params.get("qc_filters", {})
     qc_enabled = qc_raw.get("enabled", True) if isinstance(qc_raw, dict) else True
-
-    # Old frontend versions always send the old hardcoded defaults
-    # (0.80, 0.90, 0.40, 3.0) even when the user hasn't opted in.
-    # Treat those exact old defaults as "not set".
-    _OLD_DEFAULTS = {
-        "min_solidity": 0.80,
-        "max_eccentricity": 0.90,
-        "min_circularity": 0.40,
-        "max_aspect_ratio": 3.0,
-    }
-    def _filter_val(key: str):
-        v = qc_raw.get(key)
-        if v is None:
-            return None
-        # If it matches the old hardcoded default, treat as disabled
-        if key in _OLD_DEFAULTS and v == _OLD_DEFAULTS[key]:
-            return None
-        return v
-
-    qc_config = QCFilterConfig(
-        remove_border_objects=qc_raw.get("remove_border_objects", True),
-        min_area=qc_raw.get("min_area"),
-        max_area=qc_raw.get("max_area"),
-        area_iqr_factor=qc_raw.get("area_iqr_factor", 1.5),
-        min_solidity=_filter_val("min_solidity"),
-        max_eccentricity=_filter_val("max_eccentricity"),
-        min_circularity=_filter_val("min_circularity"),
-        max_aspect_ratio=_filter_val("max_aspect_ratio"),
-    ) if isinstance(qc_raw, dict) else QCFilterConfig()
+    qc_config = qc_config_from_request(qc_raw) if isinstance(qc_raw, dict) else QCFilterConfig()
 
     # ── Preprocessing config ──────────────────────────────────────
     pp_config = PreprocessingConfig(

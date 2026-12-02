@@ -1,0 +1,96 @@
+"""The 2026-12 analysis fixes (docs/analysis-changes-2026-12.md), one section per defect.
+
+All on the synthetic experiment of tests/analysis_synthetic.py, in a temp folder
+whose path has a space; Cellpose is never loaded.
+"""
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from tests import analysis_synthetic as syn
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    root = tmp_path / "my data"
+    return syn.write_dataset(root), tmp_path / "my data_output"
+
+
+def _request(**qc):
+    """A quantification body as the fixed app sends it: every box unticked unless given."""
+    body = copy.deepcopy(syn.LEGACY_QUANT_PAGE_REQUEST)
+    body["qc_filters"] = {
+        "enabled": True, "remove_border_objects": True, "min_area": None, "max_area": None,
+        "area_iqr_factor": 1.5, "min_solidity": 0.80, "max_eccentricity": 0.90,
+        "min_circularity": 0.40, "max_aspect_ratio": 3.0,
+        "use_area_iqr": False, "use_solidity": False, "use_eccentricity": False,
+        "use_circularity": False, "use_aspect_ratio": False,
+        **qc,
+    }
+    return body
+
+
+def _cells(df, cond="ctrl", base="img 01"):
+    return sorted(df[(df.Condition == cond) & (df.ImageSet == base)].CellID.tolist())
+
+
+# ── Defect 2: a ticked filter applies at the value shown ──────────────────
+
+
+def test_eccentricity_ticked_at_its_starting_value_removes_the_elongated_cell(dataset):
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(use_eccentricity=True))
+    # cell 4 has eccentricity 0.954 > 0.90; cell 8 touches the border
+    assert _cells(df) == [1, 2, 3, 5, 6, 7, 9, 10]
+
+
+def test_aspect_ratio_ticked_at_its_starting_value_removes_the_elongated_cell(dataset):
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(use_aspect_ratio=True))
+    assert _cells(df) == [1, 2, 3, 5, 6, 7, 9, 10]  # cell 4: aspect ratio 3.35 > 3.0
+
+
+def test_solidity_ticked_applies_at_any_value(dataset):
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(use_solidity=True, min_solidity=0.85))
+    assert 5 not in _cells(df)  # the L-shaped cell: solidity 0.825
+
+
+def test_unticked_filters_do_nothing_whatever_their_value(dataset):
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(max_eccentricity=0.1, max_aspect_ratio=1.01))
+    assert _cells(df) == [1, 2, 3, 4, 5, 6, 7, 9, 10]
+
+
+def test_the_fixed_apps_unticked_body_reproduces_the_reference(dataset):
+    import pandas as pd
+    from pandas.testing import assert_frame_equal
+
+    from tests.test_analysis_regression import REFERENCE
+
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request())
+    assert_frame_equal(df.reset_index(drop=True), pd.read_parquet(REFERENCE / "quant_default.parquet"),
+                       check_exact=True)
+
+
+def test_a_ticked_filter_without_a_value_is_refused(dataset):
+    conditions, out = dataset
+    with pytest.raises(ValueError, match="min_circularity"):
+        syn.run_quant(conditions, out, _request(use_circularity=True, min_circularity=None))
+
+
+def test_the_api_schema_carries_the_checkboxes_to_the_worker():
+    from cellquant.api.schemas.quantification import QCFilterParams
+    from cellquant.tasks.worker import qc_config_from_request
+
+    ticked = QCFilterParams(min_solidity=0.80, use_solidity=True).model_dump()
+    assert qc_config_from_request(ticked).min_solidity == 0.80
+    unticked = QCFilterParams(min_solidity=0.80, use_solidity=False).model_dump()
+    assert qc_config_from_request(unticked).min_solidity is None
+    # an older client (no use_* fields) keeps its old meaning
+    legacy = QCFilterParams(min_solidity=0.80, max_eccentricity=0.7).model_dump()
+    cfg = qc_config_from_request(legacy)
+    assert cfg.min_solidity is None and cfg.max_eccentricity == 0.7

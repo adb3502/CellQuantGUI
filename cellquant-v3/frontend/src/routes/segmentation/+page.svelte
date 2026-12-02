@@ -4,7 +4,8 @@
 	import { Microscope, Play, Square, RotateCcw, ChevronLeft, ChevronRight, ChevronDown, FolderOpen, Calculator, Info, Settings2, Activity } from 'lucide-svelte';
 	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus } from '$api/client';
 	import { ProgressSocket } from '$api/websocket';
-	import type { ProgressMessage, QCFilterParams, MaskStatusResponse } from '$api/types';
+	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
+	import { DEFAULT_QC_SETTINGS, qcFilterRequest } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
@@ -398,17 +399,9 @@
 		$qcFilterResults = [];
 
 		try {
-			const defaultQC: QCFilterParams = {
-				enabled: true,
-				remove_border_objects: true,
-				min_area: null,
-				max_area: null,
-				area_iqr_factor: 1.5,
-				min_solidity: 0.80,
-				max_eccentricity: 0.90,
-				min_circularity: 0.40,
-				max_aspect_ratio: 3.0,
-			};
+			// The Quantification page's starting QC panel: border cells removed,
+			// every shape filter unticked (what this run always did).
+			const defaultQC = qcFilterRequest(DEFAULT_QC_SETTINGS);
 
 			const { task_id } = await runQuantification($sessionId, {
 				background_method: 'auto',
@@ -819,7 +812,7 @@
 					</label>
 					{#if alsoQuantify}
 						<span class="field-hint font-ui">
-							Auto background, QC filters on, MAD outlier detection (3.5)
+							Auto background, border cells removed (no shape filters), MAD outlier detection (3.5)
 						</span>
 						{#if markerSuffixes.length > 0}
 							<div class="marker-list font-mono">

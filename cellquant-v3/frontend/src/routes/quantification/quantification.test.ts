@@ -62,4 +62,32 @@ describe('quantification page', () => {
 		expect(get(quantTaskId)).toBeNull();
 		expect(get(toasts).map((t) => t.message)).toEqual([detail]);
 	});
+
+	async function runAndCaptureBody(prepare: () => void): Promise<Record<string, any>> {
+		runMock.mockImplementation(async () => new Response(JSON.stringify({ task_id: 't1' }), { status: 200 }));
+		app = mount(Page, { target });
+		flushSync();
+		prepare();
+		flushSync();
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run Quantification'))!.click();
+		await tick();
+		const call = runMock.mock.calls.find(([url]) => String(url).includes('/quantification/run'))!;
+		return JSON.parse(call[1].body);
+	}
+
+	function tickBox(label: string) {
+		const row = [...target.querySelectorAll('label')].find((l) => l.textContent?.includes(label))!;
+		(row.querySelector('input[type=checkbox]') as HTMLInputElement).click();
+	}
+
+	it('a filter ticked without moving its slider is sent as ticked, at the value shown', async () => {
+		const body = await runAndCaptureBody(() => {
+			[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('QC Filters'))!.click();
+			flushSync();
+			tickBox('Eccentricity Filter');
+		});
+		expect(body.qc_filters.use_eccentricity).toBe(true);
+		expect(body.qc_filters.max_eccentricity).toBe(0.9);
+		expect(body.qc_filters.use_solidity).toBe(false);
+	});
 });

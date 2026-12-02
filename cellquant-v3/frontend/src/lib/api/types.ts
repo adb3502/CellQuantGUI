@@ -139,6 +139,11 @@ export interface QCFilterParams {
 	max_eccentricity: number | null;
 	min_circularity: number | null;
 	max_aspect_ratio: number | null;
+	/** The checkboxes: a ticked filter applies at its value, whatever it is. */
+	use_solidity?: boolean;
+	use_eccentricity?: boolean;
+	use_circularity?: boolean;
+	use_aspect_ratio?: boolean;
 }
 
 export interface QuantificationParams {
