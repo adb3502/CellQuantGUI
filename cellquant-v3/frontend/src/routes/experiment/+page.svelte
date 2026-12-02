@@ -355,17 +355,9 @@
 		const warnings: string[] = [];
 		const hasMitoMarker = channels.some(c => c.isMitochondrial && !c.excluded);
 		const hasNuclearChannel = channels.some(c => c.role === 'nuclear' && !c.excluded);
-		const hasNucQuant = channels.some(c => c.isNuclearQuant && !c.excluded);
-		const hasCytoQuant = channels.some(c => c.isCytoQuant && !c.excluded);
 
 		if (hasMitoMarker && !hasNuclearChannel) {
 			warnings.push('Mitochondrial correction requires a nuclear channel — nuclear signal subtraction will be skipped');
-		}
-		if (hasNucQuant && !hasNuclearChannel) {
-			warnings.push('Nuclear quantification enabled but no nuclear channel is available');
-		}
-		if (hasCytoQuant && !hasNuclearChannel) {
-			warnings.push('Cytoplasm-only quantification requires a nuclear channel to subtract — will use whole cell instead');
 		}
 		channelWarnings = warnings;
 		if (warnings.length > 0) {
@@ -584,8 +576,8 @@
 									<th class="font-ui" title="Use for Cellpose segmentation">Seg</th>
 									<th class="font-ui" title="Include in quantification">Quant</th>
 									<th class="font-ui" title="Mitochondrial marker (subtract nuclear)">Mito</th>
-									<th class="font-ui" title="Quantify nuclear region">Nuc</th>
-									<th class="font-ui" title="Quantify cytoplasm region (whole cell minus nuclear)">Cyto</th>
+									<!-- "Nuc" / "Cyto" region columns are hidden: no part of the analysis has ever
+									     read them (see docs/analysis-changes-2026-12.md). The saved fields are kept. -->
 								</tr>
 							</thead>
 							<tbody>
@@ -625,12 +617,6 @@
 										<td class="td-check">
 											<input type="checkbox" bind:checked={channels[i].isMitochondrial}
 												disabled={ch.role !== 'marker'} onchange={saveChannelConfig} />
-										</td>
-									<td class="td-check">
-											<input type="checkbox" bind:checked={channels[i].isNuclearQuant} onchange={saveChannelConfig} />
-										</td>
-										<td class="td-check">
-											<input type="checkbox" bind:checked={channels[i].isCytoQuant} onchange={saveChannelConfig} />
 										</td>
 									</tr>
 								{/each}
