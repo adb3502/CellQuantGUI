@@ -13,7 +13,6 @@ pub mod pyramid;
 pub mod stats;
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -157,11 +156,16 @@ pub struct CellStatIdx {
     pub bbox: [u32; 4],
 }
 
+/// The cell index of a store, in one of three states:
+/// scanning `{ready: false, error: null}`, ready `{ready: true, error: null}`
+/// (complete `cells` and `max_id`), or failed `{ready: false, error: {kind,
+/// message}}`. Unless ready, `max_id` is 0 and `cells` is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CellsInfo {
     pub ready: bool,
     pub max_id: u32,
     pub cells: Vec<CellStatIdx>,
+    pub error: Option<EditorError>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -322,6 +326,23 @@ impl Store {
     }
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A closed image's scan must not keep reading (and opening) its mask.
+        self.stats.cancel();
+    }
+}
+
+/// The [`CELLS_EVENT`] payload: `{handle, ready, max_id, error}`, with
+/// `error` `{kind, message}` when the scan failed (then `ready` is false and
+/// `max_id` 0).
+fn cells_event(handle: u32, result: Result<(), EditorError>, max_id: u32) -> serde_json::Value {
+    match result {
+        Ok(()) => serde_json::json!({ "handle": handle, "ready": true, "max_id": max_id, "error": null }),
+        Err(e) => serde_json::json!({ "handle": handle, "ready": false, "max_id": 0, "error": e }),
+    }
+}
+
 #[derive(Default)]
 struct Stores {
     by_handle: HashMap<u32, Arc<Store>>,
@@ -358,7 +379,8 @@ impl EditorHost {
         self.0.stores.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn store(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+    /// An open store, for reading.
+    pub fn store(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
         self.stores()
             .by_handle
             .get(&handle)
@@ -366,9 +388,13 @@ impl EditorHost {
             .ok_or_else(|| EditorError::NotFound(format!("no open editor store {handle}")))
     }
 
-    /// A store that may be edited, or `ViewOnly` with the reason it may not.
+    /// A store that may be edited: `ViewOnly` with the reason when it may not,
+    /// and the scan's error when its cell index failed.
     pub fn editable_store(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
         let store = self.store(handle)?;
+        if let Some(e) = store.stats.error() {
+            return Err(e);
+        }
         if store.preview() {
             return Err(EditorError::ViewOnly("this image is open as a preview".into()));
         }
@@ -404,15 +430,18 @@ impl EditorHost {
         }
 
         let prepared = self.0.engine.prepare(req)?;
-        let labels = {
-            let src = if prepared.mask_exists {
-                let header = npy::read_header(&File::open(&prepared.mask_path)?)?;
-                Some((prepared.mask_path.clone(), header))
-            } else {
-                None
-            };
-            LabelStore::open(src, prepared.width, prepared.height, Arc::clone(&self.0.budget))?
+        let fingerprint = match (prepared.mask_exists, prepared.mask_fingerprint) {
+            (true, Some(fp)) => Some(fp),
+            (true, None) => return Err(EditorError::Invalid("the engine gave no fingerprint for the mask".into())),
+            (false, _) => None,
         };
+        let labels = LabelStore::open(
+            prepared.mask_path.clone(),
+            fingerprint,
+            prepared.width,
+            prepared.height,
+            Arc::clone(&self.0.budget),
+        )?;
         let mut channels = Vec::with_capacity(prepared.channels.len());
         for c in &prepared.channels {
             let pyr = Pyramid::open(&c.pyramid_dir)?;
@@ -442,8 +471,10 @@ impl EditorHost {
         std::thread::Builder::new()
             .name("editor cells event".into())
             .spawn(move || {
-                stats.wait_ready();
-                events(CELLS_EVENT, serde_json::json!({ "handle": handle, "ready": true, "max_id": stats.max_id() }));
+                let result = stats.wait_ready();
+                if !stats.is_cancelled() {
+                    events(CELLS_EVENT, cells_event(handle, result, stats.max_id()));
+                }
             })
             .map_err(|e| EditorError::Io(format!("could not start the cell scan: {e}")))?;
 
@@ -461,7 +492,7 @@ impl EditorHost {
     pub fn cells(&self, handle: u32) -> Result<CellsInfo, EditorError> {
         let store = self.store(handle)?;
         if !store.stats.ready() {
-            return Ok(CellsInfo { ready: false, max_id: 0, cells: Vec::new() });
+            return Ok(CellsInfo { ready: false, max_id: 0, cells: Vec::new(), error: store.stats.error() });
         }
         let cells = store.stats.cells();
         let mut index = store.index();
@@ -472,6 +503,7 @@ impl EditorHost {
                 .into_iter()
                 .map(|c| CellStatIdx { id: c.id, index: index.index_of(c.id), area: c.area, bbox: c.bbox })
                 .collect(),
+            error: None,
         })
     }
 
@@ -492,6 +524,7 @@ impl EditorHost {
         let Some(store) = stores.by_handle.get(&handle).cloned() else { return Ok(()) };
         store.closing.store(true, Ordering::SeqCst);
         if !store.is_dirty() {
+            store.stats.cancel();
             stores.by_handle.remove(&handle);
             stores.by_key.remove(&store.key);
         }

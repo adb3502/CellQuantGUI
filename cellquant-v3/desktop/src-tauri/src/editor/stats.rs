@@ -3,12 +3,16 @@
 //! This is the only code that reads a whole mask file. The scan runs on a
 //! background thread so opening an image never waits for it; viewing and
 //! picking work meanwhile, and edits wait for [`CellStats::wait_ready`].
+//!
+//! A scan ends in exactly one of two states: ready (the index is complete) or
+//! failed (an error, and no index at all: no cells and no `max_id`). Closing
+//! the store cancels its scan, which then fails with [`cancelled`].
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::labels::{open_mask, LabelStore};
+use super::labels::{LabelStore, MaskSource};
 use super::npy::{self, NpyHeader};
 use super::EditorError;
 
@@ -21,92 +25,147 @@ pub struct CellStat {
 }
 
 #[derive(Default)]
-struct State {
-    ready: bool,
-    cells: HashMap<u32, CellStat>,
-    max_id: u32,
-    error: Option<EditorError>,
+enum Phase {
+    #[default]
+    Scanning,
+    Ready {
+        cells: HashMap<u32, CellStat>,
+        max_id: u32,
+    },
+    Failed(EditorError),
+}
+
+#[derive(Default)]
+struct Inner {
+    phase: Mutex<Phase>,
+    done: Condvar,
+    cancel: AtomicBool,
 }
 
 /// A handle on one store's cell index; clones share it.
 #[derive(Clone, Default)]
 pub struct CellStats {
-    inner: Arc<(Mutex<State>, Condvar)>,
+    inner: Arc<Inner>,
 }
 
-/// Bytes read per scan step.
+/// The error a cancelled scan fails with.
+pub fn cancelled() -> EditorError {
+    EditorError::Invalid("the cell scan was cancelled".into())
+}
+
+/// Bytes read per scan step; the mask is opened and checked once per step and
+/// not held open between steps.
 const BAND_BYTES: usize = 8 << 20;
+
+/// Ends the scan as failed if its thread stops without finishing (a panic).
+struct FinishGuard(CellStats);
+
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        let mut phase = self.0.lock();
+        if matches!(*phase, Phase::Scanning) {
+            *phase = Phase::Failed(EditorError::Io("the cell scan stopped unexpectedly".into()));
+            self.0.inner.done.notify_all();
+        }
+    }
+}
 
 impl CellStats {
     /// Start scanning `store`'s mask on a background thread and return at once.
     pub fn scan(store: &LabelStore) -> CellStats {
         let stats = CellStats::default();
-        match store.source() {
-            Some((path, header)) => {
-                let (path, header, done) = (path.clone(), *header, stats.clone());
-                std::thread::Builder::new()
-                    .name("editor cell scan".into())
-                    .spawn(move || {
-                        let mut cells = HashMap::new();
-                        // Its own handle, closed when the scan ends.
-                        let error = open_mask(&path, &header)
-                            .and_then(|file| scan_file(&file, &header, &mut cells))
-                            .err();
-                        if let Some(e) = &error {
-                            eprintln!("editor: cell scan failed: {e}");
-                        }
-                        done.finish(cells, error);
-                    })
-                    .expect("spawn the cell scan thread");
+        let source = store.source();
+        if source.header.is_none() {
+            stats.finish(Ok(HashMap::new()));
+            return stats;
+        }
+        let guard = FinishGuard(stats.clone());
+        let spawned = std::thread::Builder::new().name("editor cell scan".into()).spawn(move || {
+            let mut cells = HashMap::new();
+            let result = scan_file(&source, &guard.0.inner.cancel, &mut cells).map(|()| cells);
+            if let Err(e) = &result {
+                if *e != cancelled() {
+                    eprintln!("editor: cell scan failed: {e}");
+                }
             }
-            None => stats.finish(HashMap::new(), None),
+            guard.0.finish(result);
+        });
+        if let Err(e) = spawned {
+            stats.finish(Err(EditorError::Io(format!("could not start the cell scan: {e}"))));
         }
         stats
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.inner.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.inner.phase.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn finish(&self, cells: HashMap<u32, CellStat>, error: Option<EditorError>) {
-        let mut s = self.lock();
-        s.max_id = cells.keys().copied().max().unwrap_or(0);
-        s.cells = cells;
-        s.error = error;
-        s.ready = true;
-        self.inner.1.notify_all();
+    fn finish(&self, result: Result<HashMap<u32, CellStat>, EditorError>) {
+        let mut phase = self.lock();
+        *phase = match result {
+            Ok(cells) => Phase::Ready { max_id: cells.keys().copied().max().unwrap_or(0), cells },
+            Err(e) => Phase::Failed(e),
+        };
+        self.inner.done.notify_all();
     }
 
+    /// Stop the scan at its next step; it then fails with [`cancelled`].
+    pub fn cancel(&self) {
+        self.inner.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancel.load(Ordering::SeqCst)
+    }
+
+    /// The scan finished and the index is complete.
     pub fn ready(&self) -> bool {
-        self.lock().ready
+        matches!(*self.lock(), Phase::Ready { .. })
     }
 
-    /// Block until the scan has finished.
-    pub fn wait_ready(&self) {
-        let mut s = self.lock();
-        while !s.ready {
-            s = self.inner.1.wait(s).unwrap_or_else(|e| e.into_inner());
+    /// Why the scan failed, if it did. A failed scan has no index.
+    pub fn error(&self) -> Option<EditorError> {
+        match &*self.lock() {
+            Phase::Failed(e) => Some(e.clone()),
+            _ => None,
         }
     }
 
-    /// Why the scan failed, if it did. A failed scan is ready but incomplete,
-    /// and must not be trusted for edits.
-    pub fn error(&self) -> Option<EditorError> {
-        self.lock().error.clone()
+    /// Block until the scan ends: `Ok` when the index is complete, the scan's
+    /// error when it failed (edits must not proceed then).
+    pub fn wait_ready(&self) -> Result<(), EditorError> {
+        let mut phase = self.lock();
+        loop {
+            match &*phase {
+                Phase::Scanning => phase = self.inner.done.wait(phase).unwrap_or_else(|e| e.into_inner()),
+                Phase::Ready { .. } => return Ok(()),
+                Phase::Failed(e) => return Err(e.clone()),
+            }
+        }
     }
 
+    /// One cell; `None` if absent or the index is not ready.
     pub fn get(&self, id: u32) -> Option<CellStat> {
-        self.lock().cells.get(&id).copied()
+        match &*self.lock() {
+            Phase::Ready { cells, .. } => cells.get(&id).copied(),
+            _ => None,
+        }
     }
 
-    /// The largest id in the mask; 0 before the scan is ready or when empty.
+    /// The largest id in the mask; 0 when empty or the index is not ready.
     pub fn max_id(&self) -> u32 {
-        self.lock().max_id
+        match &*self.lock() {
+            Phase::Ready { max_id, .. } => *max_id,
+            _ => 0,
+        }
     }
 
-    /// Every cell, by id.
+    /// Every cell, by id; empty when the index is not ready.
     pub fn cells(&self) -> Vec<CellStat> {
-        let mut cells: Vec<CellStat> = self.lock().cells.values().copied().collect();
+        let mut cells: Vec<CellStat> = match &*self.lock() {
+            Phase::Ready { cells, .. } => cells.values().copied().collect(),
+            _ => Vec::new(),
+        };
         cells.sort_unstable_by_key(|c| c.id);
         cells
     }
@@ -125,8 +184,11 @@ fn add_run(cells: &mut HashMap<u32, CellStat>, id: u32, x: u32, y: u32, len: u32
 }
 
 /// Read the whole file line by line (rows, or columns in Fortran order),
-/// skipping all-zero lines without decoding them.
-fn scan_file(file: &File, hdr: &NpyHeader, cells: &mut HashMap<u32, CellStat>) -> Result<(), EditorError> {
+/// skipping all-zero lines without decoding them. Each band is one checked
+/// read (see [`MaskSource::read`]), so a replaced file fails the scan with
+/// `Conflict` and the file is never held open between bands.
+fn scan_file(source: &MaskSource, cancel: &AtomicBool, cells: &mut HashMap<u32, CellStat>) -> Result<(), EditorError> {
+    let hdr: NpyHeader = source.header.expect("a scanned store has a mask file");
     let (lines, line_len) = if hdr.fortran { (hdr.width, hdr.height) } else { (hdr.height, hdr.width) };
     let line_bytes = line_len as usize * hdr.dtype.size();
     let lines_per_band = (BAND_BYTES / line_bytes.max(1)).max(1) as u32;
@@ -135,9 +197,13 @@ fn scan_file(file: &File, hdr: &NpyHeader, cells: &mut HashMap<u32, CellStat>) -
     let mut line = vec![0u32; line_len as usize];
     let mut first = 0u32;
     while first < lines {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
         let n = lines_per_band.min(lines - first);
         raw.resize(n as usize * line_bytes, 0);
-        npy::read_exact_at(file, hdr.data_offset + first as u64 * line_bytes as u64, &mut raw)?;
+        let offset = hdr.data_offset + first as u64 * line_bytes as u64;
+        source.read(|file, _| npy::read_exact_at(file, offset, &mut raw))?;
         for (k, bytes) in raw.chunks_exact(line_bytes).enumerate() {
             // Slice equality is a memcmp: cheap even in debug builds.
             if bytes == &zeros[..] {
@@ -165,4 +231,23 @@ fn scan_file(file: &File, hdr: &NpyHeader, cells: &mut HashMap<u32, CellStat>) -
         first += n;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_thread_that_dies_still_ends_the_scan() {
+        let stats = CellStats::default();
+        let guard = FinishGuard(stats.clone());
+        let died = std::thread::spawn(move || {
+            let _guard = guard;
+            panic!("scan thread died");
+        })
+        .join();
+        assert!(died.is_err());
+        assert_eq!(stats.wait_ready(), Err(EditorError::Io("the cell scan stopped unexpectedly".into())));
+        assert!(!stats.ready());
+    }
 }

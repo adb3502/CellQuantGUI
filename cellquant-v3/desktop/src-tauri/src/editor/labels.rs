@@ -9,8 +9,9 @@
 //! window's stores; clean tiles are evicted least-recently-used once the cap
 //! is exceeded, and dirty tiles are never evicted.
 //!
-//! The mask file is opened for each read and never held open (see
-//! [`open_mask`]). `value_at` and `ids_in_tile_rect` read the file only where
+//! The mask file is opened for each read and never held open, and every read
+//! checks that the file is still the one the store was opened on (see
+//! [`MaskSource::read`]). `value_at` and `ids_in_tile_rect` read the file only where
 //! no level-0 tile is resident, so a resident (possibly dirty) tile is the
 //! truth for its pixels. Coarser levels, however, are sampled from the file
 //! alone: once tiles can be dirty, coarser tiles over them must be rebuilt
@@ -20,8 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
+use super::engine_api::Fingerprint;
 use super::npy::{self, NpyHeader};
 use super::pyramid::{level_count, TILE};
 use super::EditorError;
@@ -184,25 +186,106 @@ impl MemBudget {
 
 static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Open the mask for one read, checking that its header is the one the store
-/// was opened with.
-///
-/// The store never keeps the mask open: the engine commits a save with
-/// `os.replace`, which Windows refuses while any handle is open on the target,
-/// even one that allows deletion.
-pub(crate) fn open_mask(path: &Path, header: &NpyHeader) -> Result<File, EditorError> {
-    let file = File::open(path)?;
-    if npy::read_header(&file)? != *header {
-        return Err(EditorError::Conflict("the mask file changed on disk".into()));
+/// The fingerprint of an open file, exactly as Python's `os.stat` reports it
+/// on Windows (`st_size`, and `st_mtime_ns` from the last-write FILETIME).
+pub fn fingerprint(meta: &std::fs::Metadata) -> Fingerprint {
+    use std::os::windows::fs::MetadataExt;
+    /// 100 ns intervals between 1601-01-01 and 1970-01-01.
+    const UNIX_EPOCH_AS_FILETIME: i64 = 116_444_736_000_000_000;
+    Fingerprint { size: meta.len(), mtime_ns: (meta.last_write_time() as i64 - UNIX_EPOCH_AS_FILETIME) * 100 }
+}
+
+/// The fingerprint of the file at `path`, or `None` when there is none.
+pub fn fingerprint_of(path: &Path) -> Result<Option<Fingerprint>, EditorError> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(fingerprint(&meta))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    Ok(file)
+}
+
+fn changed_on_disk() -> EditorError {
+    EditorError::Conflict("the mask file changed on disk".into())
+}
+
+fn open_existing(path: &Path) -> Result<File, EditorError> {
+    File::open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => changed_on_disk(),
+        _ => e.into(),
+    })
+}
+
+/// The mask file a store reads, and what it must still be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MaskSource {
+    pub path: PathBuf,
+    /// `None` while the store is an empty mask (no file).
+    pub header: Option<NpyHeader>,
+    pub fingerprint: Option<Fingerprint>,
+}
+
+impl MaskSource {
+    /// Run `read` on the mask, opened for this read only, and check that the
+    /// file is the one the store expects before and after it: same
+    /// fingerprint (size and mtime) and header. Otherwise `Conflict`.
+    /// For an empty store there is nothing to read (`Ok(None)`), but a file
+    /// that has appeared is a `Conflict` too.
+    ///
+    /// The store never keeps the mask open: the engine commits a save with
+    /// `os.replace`, which Windows refuses while any handle is open on the
+    /// target, even one that allows deletion.
+    pub(crate) fn read<T>(
+        &self,
+        read: impl FnOnce(&File, &NpyHeader) -> Result<T, EditorError>,
+    ) -> Result<Option<T>, EditorError> {
+        let (Some(header), Some(expected)) = (&self.header, self.fingerprint) else {
+            return match fingerprint_of(&self.path)? {
+                None => Ok(None),
+                Some(_) => Err(changed_on_disk()),
+            };
+        };
+        let file = open_existing(&self.path)?;
+        let unchanged = |file: &File| -> Result<(), EditorError> {
+            if fingerprint(&file.metadata()?) != expected {
+                return Err(changed_on_disk());
+            }
+            Ok(())
+        };
+        unchanged(&file)?;
+        if npy::read_header(&file).ok().as_ref() != Some(header) {
+            return Err(changed_on_disk());
+        }
+        let result = read(&file, header);
+        // A rewrite in place during the read: report it, not what it caused.
+        unchanged(&file)?;
+        result.map(Some)
+    }
+
+    /// The source for the file now at `path`, which must have `expected`
+    /// as its fingerprint and `width`×`height` as its shape.
+    fn current(path: PathBuf, expected: Option<Fingerprint>, width: u32, height: u32) -> Result<MaskSource, EditorError> {
+        let Some(expected) = expected else {
+            if fingerprint_of(&path)?.is_some() {
+                return Err(changed_on_disk());
+            }
+            return Ok(MaskSource { path, header: None, fingerprint: None });
+        };
+        let file = open_existing(&path)?;
+        if fingerprint(&file.metadata()?) != expected {
+            return Err(changed_on_disk());
+        }
+        let header = npy::read_header(&file)?;
+        if (header.width, header.height) != (width, height) {
+            return Err(EditorError::Invalid("mask and image sizes differ".into()));
+        }
+        Ok(MaskSource { path, header: Some(header), fingerprint: Some(expected) })
+    }
 }
 
 /// The label image of one mask, read tile by tile.
 pub struct LabelStore {
     id: u64,
-    /// The mask file and its header; `None` for an empty mask.
-    source: Option<(PathBuf, NpyHeader)>,
+    source: RwLock<MaskSource>,
     width: u32,
     height: u32,
     levels: u8,
@@ -210,10 +293,13 @@ pub struct LabelStore {
 }
 
 impl LabelStore {
-    /// Open a store over `src` (the mask file and its parsed header), or an
-    /// all-zero mask of `width`×`height` when `src` is `None`.
+    /// Open a store over the mask at `path`, which must have `fingerprint`
+    /// (as `prepare` reported it). `None` means there is no mask file yet: the
+    /// store is an all-zero `width`×`height` mask, and a file appearing at
+    /// `path` is a `Conflict`.
     pub fn open(
-        src: Option<(PathBuf, NpyHeader)>,
+        path: PathBuf,
+        fingerprint: Option<Fingerprint>,
         width: u32,
         height: u32,
         budget: Arc<MemBudget>,
@@ -221,20 +307,25 @@ impl LabelStore {
         if width == 0 || height == 0 {
             return Err(EditorError::Invalid("the image is empty".into()));
         }
-        if let Some((path, header)) = &src {
-            if (header.width, header.height) != (width, height) {
-                return Err(EditorError::Invalid("mask and image sizes differ".into()));
-            }
-            open_mask(path, header)?;
-        }
         Ok(LabelStore {
             id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
-            source: src,
+            source: RwLock::new(MaskSource::current(path, fingerprint, width, height)?),
             width,
             height,
             levels: level_count(width, height),
             budget,
         })
+    }
+
+    /// Accept the file now on disk as the store's own, after the store's
+    /// contents were committed to it (Task 5 calls this after a successful
+    /// commit, with the committed file's fingerprint). The file must have
+    /// exactly that fingerprint and the store's shape; its header (dtype) may
+    /// differ from before. Resident tiles are kept: they equal the file.
+    pub fn rebase(&self, fingerprint: Fingerprint) -> Result<(), EditorError> {
+        let source = MaskSource::current(self.path(), Some(fingerprint), self.width, self.height)?;
+        *self.source.write().unwrap_or_else(|e| e.into_inner()) = source;
+        Ok(())
     }
 
     pub fn width(&self) -> u32 {
@@ -249,22 +340,19 @@ impl LabelStore {
         self.levels
     }
 
-    /// The mask file this store reads; `None` for an empty mask.
-    pub fn path(&self) -> Option<&PathBuf> {
-        self.source.as_ref().map(|(path, _)| path)
+    /// The mask file this store reads (it may not exist yet).
+    pub fn path(&self) -> PathBuf {
+        self.source().path
     }
 
-    /// The mask file and the header the store was opened with.
-    pub(crate) fn source(&self) -> Option<&(PathBuf, NpyHeader)> {
-        self.source.as_ref()
+    /// The fingerprint the mask file must have; `None` while there is no file.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        self.source().fingerprint
     }
 
-    /// The mask, opened for one read; `None` for an empty mask.
-    fn open_source(&self) -> Result<Option<(File, &NpyHeader)>, EditorError> {
-        match &self.source {
-            Some((path, header)) => Ok(Some((open_mask(path, header)?, header))),
-            None => Ok(None),
-        }
+    /// A snapshot of the mask file and what it must still be.
+    pub(crate) fn source(&self) -> MaskSource {
+        self.source.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Size of a level: level n samples every 2ⁿ-th pixel of level 0.
@@ -305,9 +393,6 @@ impl LabelStore {
         let (w, h) = ((lw - x0).min(TILE), (lh - y0).min(TILE));
         let stride = w as usize + 2;
         let mut ids = vec![0u32; stride * (h as usize + 2)];
-        let Some((file, header)) = self.open_source()? else {
-            return Ok(LabelTile { w: w as u16, h: h as u16, ids });
-        };
         // The apron rectangle in level-n pixels, clipped to the level.
         let ax0 = x0.saturating_sub(1);
         let ay0 = y0.saturating_sub(1);
@@ -316,7 +401,12 @@ impl LabelStore {
         let (cw, ch) = (ax1 - ax0, ay1 - ay0);
         let mut region = vec![0u32; cw as usize * ch as usize];
         let step = 1u32 << level;
-        npy::read_sampled(&file, header, ax0 * step, ay0 * step, step, cw, ch, &mut region)?;
+        let read = self.source().read(|file, header| {
+            npy::read_sampled(file, header, ax0 * step, ay0 * step, step, cw, ch, &mut region)
+        })?;
+        if read.is_none() {
+            return Ok(LabelTile { w: w as u16, h: h as u16, ids });
+        }
         // Where the clipped region starts inside the apron grid.
         let (ox, oy) = ((ax0 + 1 - x0) as usize, (ay0 + 1 - y0) as usize);
         for (j, row) in region.chunks_exact(cw as usize).enumerate() {
@@ -337,9 +427,8 @@ impl LabelStore {
             let stride = tile.w as usize + 2;
             return Ok(tile.ids[(y - ty * TILE + 1) as usize * stride + (x - tx * TILE + 1) as usize]);
         }
-        let Some((file, header)) = self.open_source()? else { return Ok(0) };
         let mut v = [0u32];
-        npy::read_rect(&file, header, x, y, 1, 1, &mut v)?;
+        self.source().read(|file, header| npy::read_rect(file, header, x, y, 1, 1, &mut v))?;
         Ok(v[0])
     }
 
@@ -370,12 +459,13 @@ impl LabelStore {
             }
             return Ok(());
         }
-        let Some((file, header)) = self.open_source()? else { return Ok(()) };
         // Read without caching: a box select over a large image must not
         // flush the tiles being displayed.
         let mut region = vec![0u32; w as usize * h as usize];
-        npy::read_rect(&file, header, x0, y0, w, h, &mut region)?;
-        region.chunks_exact(w as usize).for_each(&mut push_run);
+        let read = self.source().read(|file, header| npy::read_rect(file, header, x0, y0, w, h, &mut region))?;
+        if read.is_some() {
+            region.chunks_exact(w as usize).for_each(&mut push_run);
+        }
         Ok(())
     }
 }
@@ -441,7 +531,8 @@ mod tests {
 
     #[test]
     fn empty_store_is_all_zero_with_a_zero_apron() {
-        let store = LabelStore::open(None, 600, 10, Arc::new(MemBudget::new(1 << 30))).unwrap();
+        let path = std::env::temp_dir().join(format!("cq no such mask {}.npy", std::process::id()));
+        let store = LabelStore::open(path, None, 600, 10, Arc::new(MemBudget::new(1 << 30))).unwrap();
         let t = store.tile(0, 1, 0).unwrap();
         assert_eq!((t.w, t.h, t.ids.len()), (88, 10, 90 * 12));
         assert!(t.ids.iter().all(|&v| v == 0));

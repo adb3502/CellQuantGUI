@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cellquant_desktop_lib::editor::engine_api::{EngineApi, Prepared};
-use cellquant_desktop_lib::editor::labels::{LabelStore, MemBudget};
+use cellquant_desktop_lib::editor::labels::{fingerprint_of, LabelStore, MemBudget};
 use cellquant_desktop_lib::editor::npy::{self, LabelDtype};
 use cellquant_desktop_lib::editor::pyramid::{Pyramid, TileData};
-use cellquant_desktop_lib::editor::stats::CellStats;
+use cellquant_desktop_lib::editor::stats::{cancelled, CellStats};
 use cellquant_desktop_lib::editor::{
     check_staged, protocol, EditorError, EditorHost, EventSink, MaskKind, OpenRequest, TileReq,
 };
@@ -104,8 +104,8 @@ fn pyramid_fixture() -> PathBuf {
 
 fn open_store(path: &Path, budget: Arc<MemBudget>) -> LabelStore {
     let hdr = npy::read_header(&File::open(path).unwrap()).unwrap();
-    let (w, h) = (hdr.width, hdr.height);
-    LabelStore::open(Some((path.to_path_buf(), hdr)), w, h, budget).unwrap()
+    let fp = fingerprint_of(path).unwrap();
+    LabelStore::open(path.to_path_buf(), fp, hdr.width, hdr.height, budget).unwrap()
 }
 
 /// Label at apron coordinates (ax, ay) of a tile: (0, 0) is the apron corner.
@@ -141,7 +141,7 @@ fn prepared(mask: &Path, w: u32, h: u32, staged: &Path) -> Prepared {
         login: "tester".into(),
         mask_path: mask.to_path_buf(),
         mask_exists: mask.exists(),
-        mask_fingerprint: None,
+        mask_fingerprint: fingerprint_of(mask).unwrap(),
         journal_path: Some(mask.parent().unwrap().join(".edits").join("A1_masks.npy.cqj")),
         roiset_path: None,
         fiji_image_path: None,
@@ -222,6 +222,7 @@ fn wait_cells_ready(host: &EditorHost, handle: u32) -> cellquant_desktop_lib::ed
         if cells.ready {
             return cells;
         }
+        assert_eq!(cells.error, None, "the cell scan failed");
         assert!(Instant::now() < deadline, "cell scan did not finish");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -244,29 +245,47 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, u64> {
     out
 }
 
-/// The 20000x20000 mask shared by the two huge-mask tests (1.6 GB of
-/// allocated, never-written file), removed when the last user is done.
-static HUGE: Mutex<(usize, Option<tempfile::TempDir>)> = Mutex::new((0, None));
 const HUGE_SIDE: u64 = 20_000;
 
-fn huge_mask() -> PathBuf {
-    let mut huge = HUGE.lock().unwrap();
-    if huge.1.is_none() {
-        let dir = spaced_dir("cq huge mask ");
-        let mask = dir.path().join("A1_masks.npy");
-        sparse_mask(&mask, HUGE_SIDE, HUGE_SIDE, &[(0, 0, 3), (HUGE_SIDE - 1, HUGE_SIDE - 1, 7)]);
-        huge.1 = Some(dir);
-    }
-    huge.0 += 1;
-    huge.1.as_ref().unwrap().path().join("A1_masks.npy")
+/// A test's temporary directory. Dropping it (also when the test panics)
+/// first cancels and waits for the cell scans it tracks, so no scan still
+/// reads a file when the directory is removed.
+struct Workspace {
+    scans: Mutex<Vec<CellStats>>,
+    dir: tempfile::TempDir,
 }
 
-fn release_huge_mask() {
-    let mut huge = HUGE.lock().unwrap();
-    huge.0 -= 1;
-    if huge.0 == 0 {
-        huge.1 = None;
+impl Workspace {
+    fn new(prefix: &str) -> Workspace {
+        Workspace { scans: Mutex::default(), dir: spaced_dir(prefix) }
     }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn track(&self, host: &EditorHost, handle: u32) -> CellStats {
+        let stats = host.store(handle).unwrap().stats.clone();
+        self.scans.lock().unwrap_or_else(|e| e.into_inner()).push(stats.clone());
+        stats
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        for scan in self.scans.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            scan.cancel();
+            let _ = scan.wait_ready();
+        }
+    }
+}
+
+/// A 20000x20000 `<i4` mask (1.6 GB logical, sparse on disk) with id 3 at
+/// (0, 0) and id 7 at the last pixel.
+fn huge_mask(ws: &Workspace) -> PathBuf {
+    let mask = ws.path().join("A1_masks.npy");
+    sparse_mask(&mask, HUGE_SIDE, HUGE_SIDE, &[(0, 0, 3), (HUGE_SIDE - 1, HUGE_SIDE - 1, 7)]);
+    mask
 }
 
 // ── npy ──────────────────────────────────────────────────
@@ -476,8 +495,8 @@ fn cell_scan_reads_c_and_fortran_masks() {
         std::fs::write(&path, npy_bytes("<i4", 3, 5, fortran, 1, &encode("<i4", &values))).unwrap();
         let store = open_store(&path, Arc::new(MemBudget::new(1 << 30)));
         let stats = CellStats::scan(&store);
-        stats.wait_ready();
-        assert!(stats.error().is_none());
+        assert_eq!(stats.wait_ready(), Ok(()), "{name}");
+        assert!(stats.ready() && stats.error().is_none());
         assert_eq!(stats.max_id(), 9, "{name}");
         let summary: Vec<(u32, u64, [u32; 4])> = stats.cells().iter().map(|c| (c.id, c.area, c.bbox)).collect();
         assert_eq!(summary, vec![(2, 3, [1, 0, 3, 2]), (4, 1, [0, 2, 1, 3]), (9, 1, [4, 1, 5, 2])], "{name}");
@@ -485,17 +504,57 @@ fn cell_scan_reads_c_and_fortran_masks() {
         assert_eq!(stats.get(5), None);
     }
 
-    // A bad label makes the scan finish with an error, not hang.
+    // A bad label fails the scan: an error and no index at all, not a partial one.
     let bad = dir.path().join("bad.npy");
-    std::fs::write(&bad, npy_bytes("<i4", 1, 2, false, 1, &encode("<i4", &[1, -1]))).unwrap();
+    std::fs::write(&bad, npy_bytes("<i4", 1, 3, false, 1, &encode("<i4", &[9, 1, -1]))).unwrap();
     let stats = CellStats::scan(&open_store(&bad, Arc::new(MemBudget::new(1 << 30))));
-    stats.wait_ready();
-    assert_eq!(stats.error(), Some(EditorError::Invalid("label value out of range".into())));
+    let out_of_range = EditorError::Invalid("label value out of range".into());
+    assert_eq!(stats.wait_ready(), Err(out_of_range.clone()));
+    assert_eq!(stats.error(), Some(out_of_range));
+    assert!(!stats.ready());
+    assert_eq!((stats.max_id(), stats.cells(), stats.get(9)), (0, vec![], None));
+}
+
+#[test]
+fn failed_scan_is_reported_to_the_webview_and_blocks_edits() {
+    let dir = spaced_dir("cq failed scan ");
+    let mask = dir.path().join("A1_masks.npy");
+    // Tiles away from the bad pixel display fine; the scan reads it all.
+    write_mask(&mask, "<i4", 600, 600, |x, y| if (x, y) == (599, 599) { -1 } else { 1 + (x / 100) as i128 });
+    let (m, s) = (mask.clone(), dir.path().to_path_buf());
+    let (host, events) = host_with(fake(move |_| Ok(prepared(&m, 600, 600, &s))), 1 << 30);
+    let info = host.open(request("A1", MaskKind::Cell, false)).unwrap();
+    assert!(host.tiles(info.handle, &[label(0, 0, 0)]).is_ok());
+
+    let out_of_range = EditorError::Invalid("label value out of range".into());
+    assert_eq!(host.store(info.handle).unwrap().stats.wait_ready(), Err(out_of_range.clone()));
+    let cells = host.cells(info.handle).unwrap();
+    assert_eq!(
+        cells,
+        cellquant_desktop_lib::editor::CellsInfo { ready: false, max_id: 0, cells: vec![], error: Some(out_of_range.clone()) }
+    );
+    assert_eq!(host.editable_store(info.handle).err(), Some(out_of_range));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while events.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let expected = serde_json::json!({
+        "handle": info.handle, "ready": false, "max_id": 0,
+        "error": {"kind": "Invalid", "message": "label value out of range"},
+    });
+    assert_eq!(*events.lock().unwrap(), vec![("editor://cells".to_string(), expected)]);
+    // The wire form of editor_cells in the failed state.
+    assert_eq!(
+        serde_json::to_value(&cells).unwrap(),
+        serde_json::json!({"ready": false, "max_id": 0, "cells": [],
+            "error": {"kind": "Invalid", "message": "label value out of range"}})
+    );
 }
 
 /// The engine commits a save with `os.replace` over the mask while a store
-/// holds it open; the store must not block that (it never memory-maps, and
-/// its handles allow deletion).
+/// is open on it: the store must not block that (it never keeps the mask
+/// open), and must notice any replacement it did not make itself.
 #[test]
 fn engine_can_replace_the_mask_while_it_is_open() {
     let python = match std::env::var_os("CELLQUANT_TEST_PYTHON") {
@@ -512,6 +571,16 @@ fn engine_can_replace_the_mask_while_it_is_open() {
     host.pick(info.handle, 1, 1).unwrap();
     wait_cells_ready(&host, info.handle);
 
+    let python_stat = |path: &Path| -> (u64, i64) {
+        let out = std::process::Command::new(&python)
+            .args(["-c", "import os, sys; s = os.stat(sys.argv[1]); print(s.st_size, s.st_mtime_ns)"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let mut parts = text.split_whitespace();
+        (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap())
+    };
     let os_replace = |tmp: &Path| {
         let replaced = std::process::Command::new(&python)
             .args(["-c", "import os, sys; os.replace(sys.argv[1], sys.argv[2])"])
@@ -521,18 +590,39 @@ fn engine_can_replace_the_mask_while_it_is_open() {
             .unwrap();
         assert!(replaced.status.success(), "os.replace failed: {}", String::from_utf8_lossy(&replaced.stderr));
     };
+    // The store's fingerprint is exactly what the engine's os.stat reports.
+    let fp = fingerprint_of(&mask).unwrap().unwrap();
+    assert_eq!((fp.size, fp.mtime_ns), python_stat(&mask));
+
+    // Same layout, other contents (a re-segmentation): every read refuses.
+    let changed = Some(EditorError::Conflict("the mask file changed on disk".into()));
     let tmp = dir.path().join(".A1_masks.npy.cq-1.tmp");
     write_mask(&tmp, "<u2", 600, 600, |_, _| 6);
+    std::thread::sleep(Duration::from_millis(20)); // a distinct mtime
     os_replace(&tmp);
     assert_eq!(read_all(&mask).1[0], 6);
+    assert_eq!(host.tiles(info.handle, &[label(0, 1, 0)]).err(), changed);
+    assert_eq!(host.pick(info.handle, 550, 550).err(), changed);
+    assert_eq!(host.ids_in_rect(info.handle, 520, 520, 560, 560).err(), changed);
 
-    // A replacement with another layout is never read as if it were the old one.
+    // Task 5's hook: after its own commit the store accepts the new file.
+    let store = host.store(info.handle).unwrap();
+    let new_fp = fingerprint_of(&mask).unwrap().unwrap();
+    assert_eq!(store.labels.rebase(fp).err(), changed, "rebase checks the fingerprint it is given");
+    store.labels.rebase(new_fp).unwrap();
+    assert_eq!(store.labels.fingerprint(), Some(new_fp));
+    assert_eq!(host.pick(info.handle, 550, 550).unwrap(), 6);
+
+    // Another layout is refused too, and rebase accepts a new dtype of the same shape.
     write_mask(&tmp, "<i4", 600, 600, |_, _| 7);
     os_replace(&tmp);
-    assert_eq!(
-        host.tiles(info.handle, &[label(0, 1, 0)]).err(),
-        Some(EditorError::Conflict("the mask file changed on disk".into()))
-    );
+    assert_eq!(host.tiles(info.handle, &[label(0, 1, 1)]).err(), changed);
+    store.labels.rebase(fingerprint_of(&mask).unwrap().unwrap()).unwrap();
+    assert_eq!(host.pick(info.handle, 550, 550).unwrap(), 7);
+
+    // A deleted mask is a conflict as well, not an I/O error.
+    std::fs::remove_file(&mask).unwrap();
+    assert_eq!(host.pick(info.handle, 551, 551).err(), changed);
     host.close(info.handle).unwrap();
 }
 
@@ -540,13 +630,14 @@ fn engine_can_replace_the_mask_while_it_is_open() {
 
 #[test]
 fn huge_mask_opens_without_reading_it_all() {
-    let mask = huge_mask();
-    let staged = spaced_dir("cq staged ");
-    let (m, s) = (mask.clone(), staged.path().to_path_buf());
+    let ws = Workspace::new("cq huge mask ");
+    let mask = huge_mask(&ws);
+    let (m, s) = (mask.clone(), ws.path().to_path_buf());
     let (host, _) = host_with(fake(move |_| Ok(prepared(&m, 20_000, 20_000, &s))), 1 << 30);
 
     let started = Instant::now();
     let info = host.open(request("A1", MaskKind::Cell, false)).unwrap();
+    ws.track(&host, info.handle);
     let batch = host
         .tiles(info.handle, &[label(0, 0, 0), label(0, 39, 39), label(0, 20, 7), label(info.levels - 1, 0, 0)])
         .unwrap();
@@ -559,19 +650,21 @@ fn huge_mask_opens_without_reading_it_all() {
     assert_eq!((records[1].w, records[1].h), (20_000 - 39 * 512, 20_000 - 39 * 512));
     assert!(host.mem_stats().label_bytes < 16 * 1024 * 1024, "{:?}", host.mem_stats());
     host.close(info.handle).unwrap();
-    drop(host);
-    release_huge_mask();
 }
 
 #[test]
 fn open_returns_before_scan_finishes() {
-    let mask = huge_mask();
-    let staged = spaced_dir("cq staged ");
-    let (m, s) = (mask.clone(), staged.path().to_path_buf());
+    let ws = Workspace::new("cq huge mask ");
+    let mask = huge_mask(&ws);
+    let (m, s) = (mask.clone(), ws.path().to_path_buf());
     let (host, events) = host_with(fake(move |_| Ok(prepared(&m, 20_000, 20_000, &s))), 1 << 30);
 
     let info = host.open(request("A1", MaskKind::Cell, false)).unwrap();
+    ws.track(&host, info.handle);
     assert!(!info.cells_ready, "open must not wait for the cell scan");
+    // editor_cells answers at any time: here, still scanning.
+    let early = host.cells(info.handle).unwrap();
+    assert_eq!((early.ready, early.max_id, early.cells.len(), early.error), (false, 0, 0, None));
     // Viewing and picking work during the scan.
     assert_eq!(host.pick(info.handle, 0, 0).unwrap(), 3);
 
@@ -584,13 +677,48 @@ fn open_returns_before_scan_finishes() {
     while events.lock().unwrap().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        *events.lock().unwrap(),
-        vec![("editor://cells".to_string(), serde_json::json!({"handle": info.handle, "ready": true, "max_id": 7}))]
-    );
+    let expected = serde_json::json!({"handle": info.handle, "ready": true, "max_id": 7, "error": null});
+    assert_eq!(*events.lock().unwrap(), vec![("editor://cells".to_string(), expected)]);
     host.close(info.handle).unwrap();
+}
+
+#[test]
+fn close_cancels_the_scan_and_releases_the_mask() {
+    let ws = Workspace::new("cq huge mask ");
+    let mask = huge_mask(&ws);
+    let (m, s) = (mask.clone(), ws.path().to_path_buf());
+    let (host, events) = host_with(fake(move |_| Ok(prepared(&m, 20_000, 20_000, &s))), 1 << 30);
+
+    // Open, close at once, reopen: the first scan stops, only the second runs.
+    let first = host.open(request("A1", MaskKind::Cell, false)).unwrap();
+    let first_scan = ws.track(&host, first.handle);
+    host.close(first.handle).unwrap();
+    let stopped = Instant::now();
+    assert_eq!(first_scan.wait_ready(), Err(cancelled()));
+    assert!(stopped.elapsed() < Duration::from_secs(2), "cancel took {:?}", stopped.elapsed());
+
+    let second = host.open(request("A1", MaskKind::Cell, false)).unwrap();
+    assert_ne!(second.handle, first.handle);
+    let second_scan = ws.track(&host, second.handle);
+    // Dropping the host (window closing) cancels too.
     drop(host);
-    release_huge_mask();
+    assert_eq!(second_scan.wait_ready(), Err(cancelled()));
+
+    // No scan holds the mask any more: it can be deleted, and no event came
+    // for a cancelled scan.
+    std::fs::remove_file(&mask).unwrap();
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn npy_rejects_impossible_sizes() {
+    let dir = spaced_dir("cq npy size ");
+    let path = dir.path().join("huge header.npy");
+    std::fs::write(&path, npy_bytes("<u8", 4_294_967_295, 4_294_967_295, false, 1, &[0; 8])).unwrap();
+    assert_eq!(
+        npy::read_header(&File::open(&path).unwrap()),
+        Err(EditorError::Invalid("the mask is too large".into()))
+    );
 }
 
 #[test]
@@ -736,12 +864,19 @@ fn open_reads_channels_and_missing_mask_is_empty() {
     let records = decode_batch(
         &host.tiles(info.handle, &[TileReq { layer: 1, level: 0, tx: 2, ty: 1 }, label(0, 2, 1)]).unwrap(),
     );
+    assert_eq!(host.pick(info.handle, 3, 3).unwrap(), 0);
     assert_eq!((records[0].layer, records[0].dtype, records[0].apron, records[0].w, records[0].h), (1, 1, 0, 276, 188));
     let px: Vec<u16> = records[0].payload.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     assert_eq!(px[187 * 276 + 275], 3396);
     assert!(u32s(&records[1].payload).iter().all(|&i| i == 0), "a missing mask is empty");
     assert_eq!(wait_cells_ready(&host, info.handle).max_id, 0);
     assert!(host.tiles(info.handle, &[TileReq { layer: 2, level: 0, tx: 0, ty: 0 }]).is_err(), "no channel 1");
+
+    // A mask file appearing under an empty store is a change on disk.
+    write_mask(&mask, "<u2", 1300, 700, |_, _| 1);
+    let changed = Some(EditorError::Conflict("the mask file changed on disk".into()));
+    assert_eq!(host.tiles(info.handle, &[label(0, 0, 0)]).err(), changed);
+    assert_eq!(host.pick(info.handle, 3, 3).err(), changed);
 }
 
 #[test]

@@ -142,7 +142,11 @@ pub fn read_header(f: &File) -> Result<NpyHeader, EditorError> {
     };
 
     let hdr = NpyHeader { dtype, width, height, fortran, data_offset: start + len as u64 };
-    let needed = hdr.data_offset + width as u64 * height as u64 * dtype.size() as u64;
+    let needed = (width as u64)
+        .checked_mul(height as u64)
+        .and_then(|n| n.checked_mul(dtype.size() as u64))
+        .and_then(|n| n.checked_add(hdr.data_offset))
+        .ok_or_else(|| invalid("the mask is too large"))?;
     if f.metadata()?.len() < needed {
         return Err(invalid("the mask file is truncated"));
     }
