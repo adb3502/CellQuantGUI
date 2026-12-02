@@ -13,7 +13,17 @@ vi.mock('$api/websocket', () => ({
 	}
 }));
 
-const { runMock } = vi.hoisted(() => ({ runMock: vi.fn() }));
+const { runMock, pickFileMock, pickFolderMock } = vi.hoisted(() => ({
+	runMock: vi.fn(),
+	pickFileMock: vi.fn(),
+	pickFolderMock: vi.fn()
+}));
+
+vi.mock('$lib/desktop', async (orig) => ({
+	...(await orig<typeof import('$lib/desktop')>()),
+	pickFile: pickFileMock,
+	pickFolder: pickFolderMock
+}));
 
 import { setEngineForTest } from '$api/base';
 import { sessionId } from '$stores/session';
@@ -90,6 +100,29 @@ describe('quantification page', () => {
 		expect(body.qc_filters.use_eccentricity).toBe(true);
 		expect(body.qc_filters.max_eccentricity).toBe(0.9);
 		expect(body.qc_filters.use_solidity).toBe(false);
+	});
+
+	it('dark-frame Browse picks an image file and sends that file', async () => {
+		const file = 'C:\\Saini Lab\\calib frames\\dark 1.tif';
+		pickFileMock.mockReset();
+		pickFolderMock.mockReset();
+		pickFileMock.mockResolvedValue(file);
+		runMock.mockImplementation(async () =>
+			new Response(JSON.stringify({ status: 'ok', has_dark: true, has_flat: false, warnings: [] }), { status: 200 })
+		);
+		app = mount(Page, { target });
+		flushSync();
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Preprocessing'))!.click();
+		flushSync();
+		const darkRow = [...target.querySelectorAll('.pp-row')].find((r) => r.textContent?.includes('Dark Frame'))!;
+		darkRow.querySelector('button')!.click();
+		await tick();
+		flushSync();
+		expect(pickFolderMock).not.toHaveBeenCalled();
+		expect(pickFileMock).toHaveBeenCalledTimes(1);
+		const call = runMock.mock.calls.find(([url]) => String(url).includes('/preprocessing'))!;
+		expect(JSON.parse(call[1].body)).toEqual({ dark_frame_paths: [file], flat_field_paths: [] });
+		expect(darkRow.textContent).toContain('Loaded');
 	});
 
 	it('sends the mitochondrial markers marked in the channel table', async () => {

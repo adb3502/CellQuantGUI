@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { Calculator, Play, RotateCcw, ChevronDown, ChevronRight, Filter, Beaker } from 'lucide-svelte';
-	import { runQuantification, configurePreprocessing, browseFolder } from '$api/client';
+	import { runQuantification, configurePreprocessing } from '$api/client';
 	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
@@ -140,8 +140,12 @@
 		wsResult = null;
 	}
 
+	// Dark and flat frames are image files (the engine reads them as images),
+	// so these pick a file, not a folder.
+	const CALIBRATION_FILTERS = [{ name: 'TIFF images', extensions: ['tif', 'tiff'] }];
+
 	async function browseDark() {
-		const path = await browseFolder();
+		const path = await pickFile({ title: 'Dark-frame image', filters: CALIBRATION_FILTERS });
 		if (path && $sessionId) {
 			const res = await configurePreprocessing($sessionId, [path], []);
 			hasDark = res.has_dark;
@@ -150,7 +154,7 @@
 	}
 
 	async function browseFlat() {
-		const path = await browseFolder();
+		const path = await pickFile({ title: 'Flat-field image', filters: CALIBRATION_FILTERS });
 		if (path && $sessionId) {
 			const res = await configurePreprocessing($sessionId, [], [path]);
 			hasFlat = res.has_flat;
@@ -404,6 +408,7 @@
 						<div class="collapsible-body">
 							<p class="pp-hint font-ui">
 								Optional dark-frame subtraction and flat-field correction applied before quantification.
+								Choose one image file (TIFF) for each.
 							</p>
 
 							<div class="pp-row">

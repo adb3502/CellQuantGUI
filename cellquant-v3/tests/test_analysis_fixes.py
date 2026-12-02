@@ -234,3 +234,43 @@ def test_jc1_off_leaves_the_table_alone(tmp_path):
             "marker_names": ["Red", "Green"], "manual_background_value": 100.0, "jc1": None}
     df = syn.run_quant(conditions, tmp_path / "out", body, masks)
     assert sorted(df.CellID) == [1, 2, 3] and "JC1_Ratio" not in df.columns
+
+
+# ── Defect 8: preprocessing takes image files, and says so when given a folder ──
+
+
+def _configure_preprocessing(monkeypatch, dark=(), flat=()):
+    import asyncio
+    from types import SimpleNamespace
+
+    from cellquant.api.routers import experiments as router
+    from cellquant.api.schemas.experiments import PreprocessingRequest
+
+    session = SimpleNamespace(dark_master=None, flat_norm=None)
+    monkeypatch.setattr(router, "get_session", lambda sid: session)
+    resp = asyncio.run(router.configure_preprocessing(
+        "s", PreprocessingRequest(dark_frame_paths=list(dark), flat_field_paths=list(flat))))
+    return session, resp
+
+
+def test_a_dark_frame_file_loads(tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+
+    folder = tmp_path / "calib frames"
+    folder.mkdir()
+    tifffile.imwrite(folder / "dark 1.tif", np.full((8, 8), 90, dtype=np.uint16))
+    session, resp = _configure_preprocessing(monkeypatch, dark=[str(folder / "dark 1.tif")])
+    assert resp["has_dark"] and resp["warnings"] == []
+    assert float(session.dark_master.mean()) == 90.0
+
+
+def test_a_folder_is_refused_with_a_clear_message(tmp_path, monkeypatch):
+    folder = tmp_path / "calib frames"
+    folder.mkdir()
+    session, resp = _configure_preprocessing(monkeypatch, dark=[str(folder)], flat=[str(folder)])
+    assert not resp["has_dark"] and not resp["has_flat"]
+    assert session.dark_master is None and session.flat_norm is None
+    assert len(resp["warnings"]) == 2
+    for w in resp["warnings"]:
+        assert "is a folder" in w and "image file" in w and str(folder) in w
