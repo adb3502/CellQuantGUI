@@ -283,7 +283,15 @@ def _worker_old_defaults() -> dict:
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_OLD_DEFAULTS" for t in node.targets):
             return ast.literal_eval(node.value)
-    raise AssertionError("_OLD_DEFAULTS not found in tasks/worker.py")
+    return {}  # the fix landed: no value is treated as "off" any more
+
+
+def test_values_treated_as_off_point_at_the_notes():
+    """When the worker stops treating slider start values as "off", the notes must change."""
+    stale = [p.id for p in load_kb().params.values()
+             if p.ineffective_values and p.id.rsplit(".", 1)[1] not in _worker_old_defaults()]
+    assert not stale, ("tasks/worker.py no longer treats these values as off: remove ineffective_values and "
+                       "the 'treated as off' pitfall from src/cellquant/ai/kb/params.toml for " + ", ".join(stale))
 
 
 def test_values_treated_as_off_match_the_worker():
@@ -374,21 +382,65 @@ def _py_text(*parts: str) -> str:
     return "\n".join(f.read_text(encoding="utf-8") for f in sorted(SRC_DIR.joinpath(*parts).rglob("*.py")))
 
 
-def test_no_effect_claims_still_true():
-    """Fails the day someone wires a setting the notes say does nothing."""
-    kb = load_kb()
-    # Batch size: the app segments one image at a time.
-    assert kb.params["segmentation.batch_size"].no_effect
-    app_code = _py_text("tasks") + _py_text("api")
-    assert "segment_batch" not in app_code and "BatchPipeline" not in app_code
-    # Area IQR factor: copied into the QC config, never used to filter.
-    core = _py_text("core")
-    assert core.count("area_iqr_factor") == 1  # the dataclass field only
-    assert core.count("auto_area_thresholds(") == 1  # its definition only
-    # Nuclear / cytoplasm quantification flags: frontend only.
-    engine = "\n".join(f.read_text(encoding="utf-8") for f in sorted(SRC_DIR.rglob("*.py"))
-                       if "ai" not in f.relative_to(SRC_DIR).parts)
-    assert "isNuclearQuant" not in engine and "isCytoQuant" not in engine
+FRONTEND = ROOT / "frontend" / "src"
+
+
+def _engine_code() -> str:
+    return "\n".join(f.read_text(encoding="utf-8") for f in sorted(SRC_DIR.rglob("*.py"))
+                     if "ai" not in f.relative_to(SRC_DIR).parts)
+
+
+def _cellpose_models() -> list[str] | None:
+    try:
+        from cellpose.models import MODEL_NAMES
+    except Exception:
+        return None
+    return list(MODEL_NAMES)
+
+
+# Every statement in params.toml about a known shortcoming of the app, with a
+# check that is true while the shortcoming exists. When a fix lands, its
+# check turns false and the test names the notes to rewrite.
+KNOWN_SHORTCOMINGS = {
+    "segmentation.batch_size": (
+        "no_effect: images are segmented one at a time",
+        lambda: "segment_batch" not in _py_text("tasks") + _py_text("api")
+        and "BatchPipeline" not in _py_text("tasks") + _py_text("api")),
+    "quantification.qc.area_iqr_factor": (
+        "no_effect: the IQR area filter is never applied",
+        lambda: _py_text("core").count("area_iqr_factor") == 1
+        and _py_text("core").count("auto_area_thresholds(") == 1),
+    "experiment.channel.isNuclearQuant": (
+        "no_effect: the engine never reads the Nuc column",
+        lambda: "isNuclearQuant" not in _engine_code() and "nuclear_quant" not in _engine_code()),
+    "experiment.channel.isCytoQuant": (
+        "no_effect: the engine never reads the Cyto column",
+        lambda: "isCytoQuant" not in _engine_code() and "cyto_quant" not in _engine_code()),
+    "quantification.mitochondrial_markers": (
+        "pitfall: only the Segmentation screen's quantify option applies the correction",
+        lambda: "mitochondrial_markers: []" in (FRONTEND / "routes" / "quantification" / "+page.svelte")
+        .read_text(encoding="utf-8")),
+    "quantification.jc1.enabled": (
+        "not on any screen: no page sends JC-1 settings",
+        lambda: not any("jc1:" in p.read_text(encoding="utf-8") for p in FRONTEND.rglob("*.svelte"))),
+    "segmentation.model_type": (
+        "pitfall: the bundled Cellpose has only Cellpose-SAM built in",
+        lambda: _cellpose_models() in (None, ["cpsam"])),
+}
+
+
+def test_known_shortcomings_still_hold():
+    """Fails loudly when a fix for a documented shortcoming lands."""
+    stale = [f"{pid}: {why}. The code no longer behaves this way: rewrite this entry in "
+             f"src/cellquant/ai/kb/params.toml (plain, when_to_change, raise, lower, pitfalls; drop "
+             f"no_effect if set), then run scripts/make_ai_kb.py."
+             for pid, (why, still_true) in KNOWN_SHORTCOMINGS.items() if not still_true()]
+    assert not stale, "\n".join(stale)
+
+
+def test_every_no_effect_flag_is_backed_by_a_check():
+    flagged = {p.id for p in load_kb().params.values() if p.no_effect}
+    assert flagged <= set(KNOWN_SHORTCOMINGS), flagged - set(KNOWN_SHORTCOMINGS)
 
 
 # ── Packaging ──────────────────────────────────────────────────────
