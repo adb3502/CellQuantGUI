@@ -27,7 +27,10 @@ class QCFilterConfig:
     remove_border_objects: bool = True
     min_area: Optional[int] = None
     max_area: Optional[int] = None
-    area_iqr_factor: float = 1.5  # Only used when min/max area explicitly enabled
+    # Area filter by Tukey fences: a cell is removed when its area is outside
+    # [Q1 - k*IQR, Q3 + k*IQR] of the areas of all cells in the same image
+    # (k = this factor). None = off. Needs at least 4 cells in the image.
+    area_iqr_factor: Optional[float] = None
     min_solidity: Optional[float] = None
     max_eccentricity: Optional[float] = None
     min_circularity: Optional[float] = None
@@ -169,7 +172,7 @@ def apply_qc_filters(
         rejection_counts["border"] = int(border_mask.sum())
         keep &= ~border_mask
 
-    # ── Area (only applied when explicitly set) ─────────────────
+    # ── Area (fixed limits and/or IQR fences, each only when set) ─
     if config.min_area is not None:
         too_small = morphology.areas < config.min_area
     else:
@@ -179,6 +182,11 @@ def apply_qc_filters(
         too_large = morphology.areas > config.max_area
     else:
         too_large = np.zeros(n, dtype=bool)
+
+    if config.area_iqr_factor is not None and n >= 4:
+        low_fence, high_fence = auto_area_thresholds(morphology.areas, config.area_iqr_factor)
+        too_small = too_small | (morphology.areas < low_fence)
+        too_large = too_large | (morphology.areas > high_fence)
 
     rejection_counts["area_small"] = int(too_small.sum())
     rejection_counts["area_large"] = int(too_large.sum())

@@ -90,4 +90,14 @@ describe('quantification page', () => {
 		expect(body.qc_filters.max_eccentricity).toBe(0.9);
 		expect(body.qc_filters.use_solidity).toBe(false);
 	});
+
+	it('ticking the Area Filter sends it as ticked with its IQR factor', async () => {
+		const body = await runAndCaptureBody(() => {
+			[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('QC Filters'))!.click();
+			flushSync();
+			tickBox('Area Filter');
+		});
+		expect(body.qc_filters.use_area_iqr).toBe(true);
+		expect(body.qc_filters.area_iqr_factor).toBe(1.5);
+	});
 });

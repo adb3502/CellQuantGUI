@@ -8,6 +8,8 @@ import type { QCFilterParams } from '$api/types';
 export interface QCSettings {
 	enabled: boolean;
 	removeBorder: boolean;
+	filterArea: boolean;
+	areaIqrFactor: number;
 	filterSolidity: boolean;
 	minSolidity: number;
 	filterEccentricity: boolean;
@@ -22,6 +24,8 @@ export interface QCSettings {
 export const DEFAULT_QC_SETTINGS: QCSettings = {
 	enabled: true,
 	removeBorder: true,
+	filterArea: false,
+	areaIqrFactor: 1.5,
 	filterSolidity: false,
 	minSolidity: 0.8,
 	filterEccentricity: false,
@@ -42,7 +46,8 @@ export function qcFilterRequest(s: QCSettings): QCFilterParams {
 		remove_border_objects: s.removeBorder,
 		min_area: null,
 		max_area: null,
-		area_iqr_factor: 1.5,
+		area_iqr_factor: s.areaIqrFactor,
+		use_area_iqr: s.filterArea,
 		min_solidity: s.minSolidity,
 		use_solidity: s.filterSolidity,
 		max_eccentricity: s.maxEccentricity,

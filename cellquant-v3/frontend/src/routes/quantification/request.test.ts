@@ -7,6 +7,8 @@ describe('qcFilterRequest', () => {
 		expect(body).toMatchObject({
 			enabled: true,
 			remove_border_objects: true,
+			area_iqr_factor: 1.5,
+			use_area_iqr: false,
 			min_solidity: 0.8,
 			use_solidity: false,
 			max_eccentricity: 0.9,

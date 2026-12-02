@@ -140,6 +140,7 @@ export interface QCFilterParams {
 	min_circularity: number | null;
 	max_aspect_ratio: number | null;
 	/** The checkboxes: a ticked filter applies at its value, whatever it is. */
+	use_area_iqr?: boolean;
 	use_solidity?: boolean;
 	use_eccentricity?: boolean;
 	use_circularity?: boolean;

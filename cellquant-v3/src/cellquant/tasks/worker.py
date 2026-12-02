@@ -286,8 +286,9 @@ def run_segmentation_task(
     return {"total_cells": total_cells, "images_processed": processed}
 
 
-# Shape filters: request value field -> the field saying whether its box is ticked.
+# QC filters: request value field -> the field saying whether its box is ticked.
 QC_FILTER_TICKS = {
+    "area_iqr_factor": "use_area_iqr",
     "min_solidity": "use_solidity",
     "max_eccentricity": "use_eccentricity",
     "min_circularity": "use_circularity",
@@ -309,7 +310,8 @@ def qc_config_from_request(qc_raw: dict):
     A ticked filter applies at the value sent, whatever it is; an unticked one
     is off. A request that does not say what is ticked (no ``use_*`` field)
     comes from an older client and is read the way it always was: no value, or
-    exactly the old slider starting value, meant off.
+    exactly the old slider starting value, meant off, and the area IQR factor
+    was never applied.
     """
     from cellquant.core.quantification.qc_filters import QCFilterConfig
 
@@ -323,7 +325,7 @@ def qc_config_from_request(qc_raw: dict):
             if v is None:
                 raise ValueError(f"QC filter '{key}' is ticked but no value was sent")
             return v
-        if v is None or v == _LEGACY_UNTICKED_VALUES[key]:
+        if key == "area_iqr_factor" or v is None or v == _LEGACY_UNTICKED_VALUES[key]:
             return None
         return v
 
@@ -331,7 +333,7 @@ def qc_config_from_request(qc_raw: dict):
         remove_border_objects=qc_raw.get("remove_border_objects", True),
         min_area=qc_raw.get("min_area"),
         max_area=qc_raw.get("max_area"),
-        area_iqr_factor=qc_raw.get("area_iqr_factor", 1.5),
+        area_iqr_factor=value("area_iqr_factor"),
         min_solidity=value("min_solidity"),
         max_eccentricity=value("max_eccentricity"),
         min_circularity=value("min_circularity"),

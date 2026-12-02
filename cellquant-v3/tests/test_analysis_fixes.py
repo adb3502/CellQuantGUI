@@ -94,3 +94,44 @@ def test_the_api_schema_carries_the_checkboxes_to_the_worker():
     legacy = QCFilterParams(min_solidity=0.80, max_eccentricity=0.7).model_dump()
     cfg = qc_config_from_request(legacy)
     assert cfg.min_solidity is None and cfg.max_eccentricity == 0.7
+
+
+# ── Defect 1: the Area Filter (IQR factor) removes cells outside the fences ──
+
+
+def test_area_filter_removes_cells_outside_the_iqr_fences(dataset):
+    # areas 9..709 px; at 1.5 the fences are [1, 402] px: only the 709 px cell (7) goes
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(use_area_iqr=True, area_iqr_factor=1.5))
+    assert _cells(df) == [1, 2, 3, 4, 5, 6, 9, 10]
+
+
+def test_a_smaller_iqr_factor_is_stricter(dataset):
+    # at 0.5 the fences are [61, 288] px: the 9 px cell (6) and the 709 px cell (7) go
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, _request(use_area_iqr=True, area_iqr_factor=0.5))
+    assert _cells(df) == [1, 2, 3, 4, 5, 9, 10]
+
+
+def test_area_filter_unticked_or_from_an_older_client_does_nothing(dataset):
+    conditions, out = dataset
+    assert 7 in _cells(syn.run_quant(conditions, out, _request(use_area_iqr=False, area_iqr_factor=0.5)))
+    legacy = copy.deepcopy(syn.LEGACY_QUANT_PAGE_REQUEST)
+    legacy["qc_filters"]["area_iqr_factor"] = 0.5  # what the old page sent when the box was ticked
+    assert 7 in _cells(syn.run_quant(conditions, out, legacy))
+
+
+def test_area_filter_counts_its_rejections_and_skips_tiny_samples():
+    import numpy as np
+
+    from cellquant.core.quantification.qc_filters import QCFilterConfig, apply_qc_filters
+
+    cfg = QCFilterConfig(remove_border_objects=False, area_iqr_factor=0.5)
+    _, _, counts = apply_qc_filters(syn.cell_masks(), cfg)
+    assert (counts["area_small"], counts["area_large"], counts["total_kept"]) == (1, 1, 8)
+    # fewer than four cells: quartiles mean nothing, nothing is removed
+    three = np.where(np.isin(syn.cell_masks(), [1, 6, 7]), syn.cell_masks(), 0)
+    _, _, counts = apply_qc_filters(three, cfg)
+    assert counts["total_rejected"] == 0
+    # the default configuration (used by BatchPipeline) leaves the area filter off
+    assert QCFilterConfig().area_iqr_factor is None

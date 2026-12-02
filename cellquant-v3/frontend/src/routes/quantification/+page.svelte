@@ -34,8 +34,8 @@
 	let minCircularity = $state(QC0.minCircularity);
 	let filterAspectRatio = $state(QC0.filterAspectRatio);
 	let maxAspectRatio = $state(QC0.maxAspectRatio);
-	let filterArea = $state(false);
-	let areaIqrFactor = $state(1.5);
+	let filterArea = $state(QC0.filterArea);
+	let areaIqrFactor = $state(QC0.areaIqrFactor);
 	let outlierThreshold = $state(3.5);
 
 	// Preprocessing state
@@ -106,6 +106,7 @@
 		const qcFilters = qcFilterRequest({
 			enabled: qcEnabled,
 			removeBorder,
+			filterArea, areaIqrFactor,
 			filterSolidity, minSolidity,
 			filterEccentricity, maxEccentricity,
 			filterCircularity, minCircularity,
@@ -314,7 +315,7 @@
 												<span class="slider-value font-mono">{areaIqrFactor.toFixed(1)}</span>
 											</label>
 											<input type="range" min={0.5} max={5} step={0.5} bind:value={areaIqrFactor} />
-											<span class="field-hint font-ui">Higher = more permissive (1.5 = standard, 3.0 = lenient)</span>
+											<span class="field-hint font-ui">Removes cells whose area is far from the other cells in the same image. Higher = more permissive (1.5 = standard, 3.0 = lenient)</span>
 										</div>
 									{/if}
 								</div>
