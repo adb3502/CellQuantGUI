@@ -5,6 +5,10 @@
  * to that account, so the token is kept in memory only. The one exception is
  * "Stay signed in": then it is also saved in the Windows Credential Manager
  * (through the desktop shell), which survives closing the app.
+ *
+ * Browser (web) mode has no shared Windows account: the token is also kept in
+ * `sessionStorage` so a page reload does not sign the person out. It is per
+ * tab and gone when the tab closes.
  */
 
 import { invoke } from '@tauri-apps/api/core';
@@ -21,6 +25,18 @@ export interface AuthUser {
 
 /** Older builds kept the token here; it must never be trusted or left behind. */
 export const LEGACY_TOKEN_KEY = 'cellquant_token';
+
+/** Browser mode only: this tab's token, so a reload keeps the person signed in. */
+export const BROWSER_TOKEN_KEY = 'cellquant_session_token';
+
+function browserTokenStore(t: string | null): void {
+	try {
+		if (t) sessionStorage.setItem(BROWSER_TOKEN_KEY, t);
+		else sessionStorage.removeItem(BROWSER_TOKEN_KEY);
+	} catch {
+		// storage blocked: the token stays in memory for this page load
+	}
+}
 
 // Individual stores — use as $authToken, $authUser
 export const authToken = writable<string | null>(null);
@@ -100,6 +116,7 @@ export async function setToken(
 ): Promise<boolean> {
 	if (!isDesktop()) {
 		authToken.set(t);
+		browserTokenStore(t);
 		return false;
 	}
 	let saved = false;
@@ -121,13 +138,14 @@ export async function setToken(
 export async function clearAuth(): Promise<void> {
 	authToken.set(null);
 	authUser.set(null);
+	browserTokenStore(null);
 	await forgetSavedLogin();
 }
 
 
 /**
  * Startup, once the engine is Ready. Drops any token left in `localStorage` by
- * older builds, then signs in from the remembered login if there is one and
+ * older builds, then signs in from the remembered login (desktop) or this tab's token (browser) if there is one and
  * `validate` (a call that needs a valid token) accepts it. A login the engine
  * rejects is forgotten; one that could not be checked (engine trouble) is kept
  * for next time but not used.
@@ -138,7 +156,23 @@ export async function restoreSession(validate: () => Promise<AuthUser>): Promise
 	} catch {
 		// storage blocked: nothing to remove
 	}
-	if (!isDesktop()) return;
+	if (!isDesktop()) {
+		let t: string | null = null;
+		try {
+			t = sessionStorage.getItem(BROWSER_TOKEN_KEY);
+		} catch {
+			// treated as signed out
+		}
+		if (!t) return;
+		authToken.set(t);
+		try {
+			authUser.set(await validate());
+		} catch (e) {
+			authToken.set(null);
+			if ((e as { status?: number } | null)?.status === 401) browserTokenStore(null);
+		}
+		return;
+	}
 
 	// A sign-out earlier in this window could not remove the saved login: do
 	// not use it, and try again to remove it.

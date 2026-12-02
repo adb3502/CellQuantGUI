@@ -11,6 +11,7 @@
 	import { getMe } from '$api/client';
 	import { engine, isDesktop } from '$api/base';
 	import { onExitRequested } from '$lib/desktop';
+	import { watchEngineRestart } from '$lib/engineRestart';
 	import { releaseCurrentExperiment } from '$lib/signout';
 	import { get } from 'svelte/store';
 	import EngineGate from '$components/ui/EngineGate.svelte';
@@ -42,6 +43,9 @@
 			authReady = true;
 		})();
 	});
+
+	// A restarted engine has forgotten the open folder: start over from Experiment.
+	onMount(() => watchEngineRestart());
 
 	// Closing the window releases the open experiment's lock (never for long).
 	onMount(() =>

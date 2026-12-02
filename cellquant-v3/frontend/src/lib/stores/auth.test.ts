@@ -14,6 +14,7 @@ import {
 	setToken,
 	CredentialClearError,
 	LEGACY_TOKEN_KEY,
+	BROWSER_TOKEN_KEY,
 	SIGNED_OUT_MARKER
 } from './auth';
 
@@ -241,6 +242,39 @@ describe('restoreSession', () => {
 		fakeStore({ token: 'stale', username: 'a' }, { failClear: true });
 		await restoreSession(vi.fn().mockRejectedValue({ status: 401 }));
 		expect(get(authToken)).toBeNull();
+	});
+
+	it('browser mode: a reload restores this tab token and validates it', async () => {
+		inDesktop(false);
+		await setToken('tab-token');
+		expect(sessionStorage.getItem(BROWSER_TOKEN_KEY)).toBe('tab-token');
+		authToken.set(null); // a reload empties memory only
+		const validate = vi.fn().mockResolvedValue(profile);
+		await restoreSession(validate);
+		expect(get(authToken)).toBe('tab-token');
+		expect(get(authUser)).toEqual(profile);
+		expect(localStorage.length).toBe(0);
+		expect(invokeMock).not.toHaveBeenCalled();
+	});
+
+	it('browser mode: a rejected tab token is dropped', async () => {
+		inDesktop(false);
+		sessionStorage.setItem(BROWSER_TOKEN_KEY, 'stale');
+		await restoreSession(vi.fn().mockRejectedValue({ status: 401 }));
+		expect(get(authToken)).toBeNull();
+		expect(sessionStorage.getItem(BROWSER_TOKEN_KEY)).toBeNull();
+	});
+
+	it('browser mode: sign-out forgets the tab token', async () => {
+		inDesktop(false);
+		await setToken('tab-token');
+		await clearAuth();
+		expect(sessionStorage.getItem(BROWSER_TOKEN_KEY)).toBeNull();
+	});
+
+	it('desktop never writes the token to web storage', async () => {
+		await setToken('t', { remember: true, username: 'a' });
+		expect(sessionStorage.getItem(BROWSER_TOKEN_KEY)).toBeNull();
 	});
 
 	it('does nothing in browser dev beyond removing the legacy token', async () => {

@@ -21,7 +21,7 @@ The installer will refuse to run if the zip is not next to it. Do not unzip the 
    the computer sees the same Start-menu entry.
 
 The program is installed in `C:\Program Files\CellQuant`. Ordinary accounts can run it but
-cannot change it. Shared data (the user database and the GPU queue) lives in
+cannot change it. Fine-tuned models are stored per Windows account and are not shared between accounts. Shared data (the user database and the GPU queue) lives in
 `C:\ProgramData\CellQuant`, which every account can read and write.
 
 ## First launch

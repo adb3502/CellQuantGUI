@@ -8,6 +8,7 @@
     "core:webview:default",
     "core:window:allow-set-focus",
     "dialog:allow-open",
+    "dialog:allow-ask",
     "allow-engine-info",
     "allow-engine-restart",
     "allow-open-engine-log",

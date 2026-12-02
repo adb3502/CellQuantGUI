@@ -8,7 +8,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { open } from '@tauri-apps/plugin-dialog';
+import { ask, open } from '@tauri-apps/plugin-dialog';
 import { isDesktop } from '$api/base';
 
 export type FileFilter = { name: string; extensions: string[] };
@@ -157,17 +157,36 @@ export function onExitRequested(opts: {
 			if (!opts.pending()) return;
 			event.preventDefault();
 			let timer: ReturnType<typeof setTimeout> | undefined;
+			let busy = false;
 			try {
 				await Promise.race([
 					Promise.resolve()
 						.then(opts.cleanup)
-						.catch(() => {}),
+						.catch((e) => {
+							// 409: the engine still has tasks queued, running or waiting for the GPU.
+							if ((e as { status?: number } | null)?.status === 409) busy = true;
+						}),
 					new Promise((resolve) => {
 						timer = setTimeout(resolve, EXIT_CLEANUP_TIMEOUT_MS);
 					})
 				]);
 			} finally {
 				clearTimeout(timer);
+			}
+			// Closing stops the engine and with it the job. The person decides, with no time limit.
+			if (busy) {
+				let close = false;
+				try {
+					close = await ask('A job is still running. Close anyway?', {
+						title: 'CellQuant',
+						kind: 'warning',
+						okLabel: 'Close anyway',
+						cancelLabel: 'Keep working'
+					});
+				} catch {
+					close = true; // a dialog that cannot be shown must not trap the window
+				}
+				if (!close) return;
 			}
 			await win.destroy();
 		})

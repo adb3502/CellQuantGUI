@@ -1,3 +1,7 @@
+# FROZEN: the web/Docker deployment is maintained from the pre-desktop line until
+# Phase 4 retires it. Do NOT rebuild it from the desktop-app branch or from main
+# after the desktop merge: browser sign-in and the folder picker differ there.
+# Keep running the image that is live; rebuild only from the pre-desktop line.
 # CellQuant v3 — production compose
 # Required secrets (set in .env or export before running):
 #   JWT_SECRET       — random 64-char string, MUST be changed

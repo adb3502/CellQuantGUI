@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { closeHandler, destroyMock } = vi.hoisted(() => ({
+const { closeHandler, destroyMock, askMock } = vi.hoisted(() => ({
+	askMock: vi.fn(),
 	closeHandler: { current: null as null | ((e: { preventDefault: () => void }) => Promise<void>) },
 	destroyMock: vi.fn()
 }));
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: askMock }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({}) }));
@@ -27,6 +28,7 @@ describe('onExitRequested', () => {
 	beforeEach(() => {
 		closeHandler.current = null;
 		destroyMock.mockReset();
+		askMock.mockReset();
 		(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 	});
 	afterEach(() => {
@@ -74,6 +76,51 @@ describe('onExitRequested', () => {
 		await flush();
 		await closeHandler.current!({ preventDefault: vi.fn() });
 		expect(destroyMock).toHaveBeenCalledTimes(1);
+	});
+
+	describe('when a job is still running (409 from the engine)', () => {
+		const busy = async () => {
+			throw Object.assign(new Error('tasks'), { status: 409 });
+		};
+
+		it('asks, and closes only when the person says yes', async () => {
+			askMock.mockResolvedValue(true);
+			onExitRequested({ pending: () => true, cleanup: busy });
+			await flush();
+			await closeHandler.current!({ preventDefault: vi.fn() });
+			expect(askMock).toHaveBeenCalledWith('A job is still running. Close anyway?', expect.anything());
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the window open when the person says no', async () => {
+			askMock.mockResolvedValue(false);
+			onExitRequested({ pending: () => true, cleanup: busy });
+			await flush();
+			await closeHandler.current!({ preventDefault: vi.fn() });
+			expect(destroyMock).not.toHaveBeenCalled();
+		});
+
+		it('does not time out the question', async () => {
+			vi.useFakeTimers();
+			let answer!: (v: boolean) => void;
+			askMock.mockReturnValue(new Promise<boolean>((r) => (answer = r)));
+			onExitRequested({ pending: () => true, cleanup: busy });
+			await vi.advanceTimersByTimeAsync(0);
+			const closing = closeHandler.current!({ preventDefault: vi.fn() });
+			await vi.advanceTimersByTimeAsync(EXIT_CLEANUP_TIMEOUT_MS * 5);
+			expect(destroyMock).not.toHaveBeenCalled();
+			answer(true);
+			await closing;
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('never asks when nothing is running', async () => {
+			onExitRequested({ pending: () => true, cleanup: async () => {} });
+			await flush();
+			await closeHandler.current!({ preventDefault: vi.fn() });
+			expect(askMock).not.toHaveBeenCalled();
+			expect(destroyMock).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	it('is inert in browser dev', async () => {
