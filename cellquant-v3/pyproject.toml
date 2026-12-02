@@ -50,5 +50,8 @@ packages = ["src/cellquant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-markers = ["slow: needs the built desktop engine (dist/engine); run with `-m slow`"]
-addopts = "-m 'not slow'"
+markers = [
+    "slow: needs the built desktop engine (dist/engine); run with `-m slow`",
+    "ai_live: calls a real model (CELLQUANT_AI_LIVE=cli|api); run with `-m ai_live`",
+]
+addopts = "-m 'not slow and not ai_live'"

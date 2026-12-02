@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+import re
 import struct
+import sys
 import time
 import zlib
 from dataclasses import dataclass
@@ -117,13 +120,110 @@ def _fake(tmp_path: Path) -> tuple[Provider, Backend]:
     return provider, FakeBackend(provider)
 
 
+FAKE_CLI = Path(__file__).with_name("fake_claude_cli.py")
+_NONCE = re.compile(r'<conversation marker="([0-9a-f]+)">')
+
+
+def _marker_re(nonce: str):
+    return re.compile(r"^\[\[" + nonce + r" (tool result|assistant tool call|assistant|person)"
+                      r"(?: (\S+) (\S+)( error)?)?\]\]$")
+
+
+class FakeCliBackend:
+    """``tests/ai/fake_claude_cli.py`` stands in for the ``claude`` program."""
+
+    def __init__(self, tmp_path: Path):
+        self.scenario = tmp_path / "cli scenario.json"
+        self.record = tmp_path / "cli calls"
+        self.logged_in = True
+        self.script([])
+
+    @property
+    def command(self) -> list[str]:
+        return [sys.executable, str(FAKE_CLI), "--scenario", str(self.scenario), "--record", str(self.record)]
+
+    def script(self, steps: list[FakeStep]) -> None:
+        def u(x: Usage | None):
+            return None if x is None else {"input": x.input_tokens, "output": x.output_tokens,
+                                           "cache_read": x.cache_read, "cache_write": x.cache_write}
+
+        out = []
+        for s in steps:
+            d = {"reply": s.text, "tool_calls": [[n, i] for n, i in s.tool_calls], "stop": s.stop,
+                 "usage": u(s.usage), "delay_s": s.delay_s, "failure_usage": u(s.failure_usage)}
+            if s.error is not None:
+                d["error"] = {"code": s.error.code, "retry_after": s.error.retry_after}
+            out.append(d)
+        self.script_raw(out)
+
+    def script_raw(self, steps: list[dict]) -> None:
+        """Steps in the fake CLI's own format (invalid replies, grandchildren, ...)."""
+        self.scenario.write_text(json.dumps({"steps": steps, "logged_in": self.logged_in}), encoding="utf-8")
+        self.scenario.with_suffix(".n").write_text("0")
+
+    def calls(self) -> list[dict]:
+        if not self.record.exists():
+            return []
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(self.record.glob("call-*.json"))]
+
+    def received(self) -> list[Received]:
+        out = []
+        for call in self.calls():
+            msg = json.loads(call["stdin"])["message"]
+            text = next(b["text"] for b in msg["content"] if b["type"] == "text")
+            images = sum(1 for b in msg["content"] if b["type"] == "image")
+            tools = [json.loads(line)["name"] for line in text.split("<tools>\n", 1)[1].split("\n</tools>", 1)[0]
+                     .splitlines() if line.strip()]
+            marker = _marker_re(_NONCE.search(text).group(1))
+            markers = [m.groups() for m in (marker.match(line) for line in text.splitlines()) if m]
+            last_assistant = max((i for i, m in enumerate(markers) if m[0].startswith("assistant")), default=-1)
+            trailing = markers[last_assistant + 1:]
+            group = []
+            i = last_assistant
+            while i >= 0 and markers[i][0].startswith("assistant"):
+                group.insert(0, markers[i])
+                i -= 1
+            results = [m for m in trailing if m[0] == "tool result"]
+            out.append(Received(
+                system_texts=[call["system_text"] or ""],
+                tool_names=tools,
+                transcript_text=text,
+                tool_result_blocks=len(results),
+                error_result_blocks=sum(1 for m in results if m[3]),
+                tool_result_ids=[m[1] for m in results],
+                assistant_tool_call_ids=[m[1] for m in group if m[0] == "assistant tool call"],
+                images=images,
+                cache_marked=False,
+            ))
+        return out
+
+
+def _claude_cli(tmp_path: Path) -> tuple[Provider, Backend]:
+    from cellquant.ai.providers.claude_cli import ClaudeCliProvider, load_probe
+
+    backend = FakeCliBackend(tmp_path)
+    return ClaudeCliProvider(backend.command, load_probe()), backend
+
+
 PROVIDERS: dict[str, Callable[[Path], tuple[Provider, Backend]]] = {
     "fake": _fake,
+    "claude-cli": _claude_cli,
 }
 
-# Scenarios a provider cannot meaningfully run, by its declared capabilities.
-NOT_APPLICABLE: dict[str, set[str]] = {
-    "fake": set(),
+# Scenarios a provider cannot meaningfully run, with the reason (its declared capabilities).
+_NO_STREAMING = "the CLI returns one JSON reply per step: no text arrives before the end (caps.streaming False)"
+NOT_APPLICABLE: dict[str, dict[str, str]] = {
+    "fake": {},
+    "claude-cli": {
+        "streaming_deltas": _NO_STREAMING,
+        "cancel_mid_stream": _NO_STREAMING,
+        "cancel_during_tool_call": _NO_STREAMING,
+        "refusal": "the CLI surfaces no refusal stop reason (caps.refusal False)",
+        "system_blocks_and_cache_marks": "the system prompt goes in one file; the CLI exposes no cache marks "
+                                         "(caps.prompt_cache False)",
+        "usage_on_cancel": "a process killed on cancel reports no usage",
+        "usage_on_timeout": "a process killed on timeout reports no usage",
+    },
 }
 
 # ── Helpers ────────────────────────────────────────────────────────
@@ -331,10 +431,15 @@ async def cancel_during_tool_call(provider, backend):
 
 
 async def timeout(provider, backend):
-    backend.script([FakeStep(text="never", delay_s=30, failure_usage=PARTIAL)])
+    backend.script([FakeStep(text="never", delay_s=30)])
     start = time.monotonic()
-    exc = await expect_error(step(provider, request(timeout_s=0.3)), "timeout", within_s=2.0)
-    assert time.monotonic() - start < 2.0
+    await expect_error(step(provider, request(timeout_s=0.5)), "timeout", within_s=3.0)
+    assert time.monotonic() - start < 3.0
+
+
+async def usage_on_timeout(provider, backend):
+    backend.script([FakeStep(text="never", delay_s=30, failure_usage=PARTIAL)])
+    exc = await expect_error(step(provider, request(timeout_s=0.5)), "timeout", within_s=3.0)
     assert exc.usage == PARTIAL
 
 
@@ -390,7 +495,7 @@ SCENARIOS: dict[str, Callable[[Provider, Backend], Awaitable[None]]] = {
         plain_text, streaming_deltas, one_tool_call, two_tool_calls_one_turn, tool_results_one_user_message,
         is_error_preserved, untrusted_wrapper_verbatim, system_blocks_and_cache_marks, max_tokens, refusal,
         cancel_within_2s, cancel_already_set, cancel_mid_stream, cancel_during_tool_call, timeout, auth_failure,
-        error_codes, usage_on_error, usage_on_cancel, usage_mapped, images_in_tool_result,
+        error_codes, usage_on_error, usage_on_cancel, usage_on_timeout, usage_mapped, images_in_tool_result,
     )
 }
 

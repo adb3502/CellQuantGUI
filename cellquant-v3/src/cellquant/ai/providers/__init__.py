@@ -33,7 +33,16 @@ _override: Provider | None = None
 
 
 def _build(pid: str) -> Provider | None:
-    # "claude-cli" is built by plan Task 6 and "anthropic" by Task 12.
+    if pid == "claude-cli":
+        import os
+        import shutil
+
+        from cellquant.ai.config import CLI_PATH_ENV
+        from cellquant.ai.providers.claude_cli import ClaudeCliProvider, load_probe
+
+        exe = os.environ.get(CLI_PATH_ENV) or shutil.which("claude") or "claude"
+        return ClaudeCliProvider([exe], load_probe())
+    # "anthropic" arrives with plan Task 12 (it needs the anthropic package).
     return None
 
 
@@ -53,9 +62,12 @@ def get_provider() -> Provider | None:
 
 
 def set_provider_for_test(p: Provider | None) -> None:
-    """Use ``p`` whatever is selected; ``None`` restores normal selection."""
+    """Use ``p`` whatever is selected; ``None`` restores normal selection (and
+    forgets built providers, so a changed environment is picked up)."""
     global _override
     _override = p
+    if p is None:
+        _built.clear()
 
 
 async def provider_health() -> ProviderHealth:
@@ -66,8 +78,5 @@ async def provider_health() -> ProviderHealth:
     pid = selected_provider_id()
     if pid is None:
         return ProviderHealth(None, None, MESSAGES["no_provider"])
-    if pid == "anthropic":
-        # A key is configured; the provider object itself arrives with plan Task 12.
-        return ProviderHealth(pid, LABELS[pid], None)
-    # The test provider is selected but not built into this engine yet (plan Task 6).
-    return ProviderHealth(pid, LABELS[pid], MESSAGES["no_provider"])
+    # A key is configured; the provider object itself arrives with plan Task 12.
+    return ProviderHealth(pid, LABELS[pid], None)

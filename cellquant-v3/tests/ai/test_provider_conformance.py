@@ -29,28 +29,36 @@ from .conformance import (
 )
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS)
-@pytest.mark.parametrize("provider_id", PROVIDERS)
-def test_conformance(provider_id, scenario, tmp_path):
-    if scenario in NOT_APPLICABLE[provider_id]:
-        pytest.skip(f"{provider_id}: {scenario} not applicable (declared)")
+def _applicable(scenarios):
+    # A declared non-applicable scenario is not generated at all (the pinned
+    # list below is the record), so the summary has no silent skips.
+    return [(p, s) for p in PROVIDERS for s in scenarios if s not in NOT_APPLICABLE[p]]
+
+
+@pytest.mark.parametrize("provider_id, scenario", _applicable(SCENARIOS))
+def test_conformance(provider_id, scenario, tmp_path, ai_env):
     provider, backend = PROVIDERS[provider_id](tmp_path)
     asyncio.run(SCENARIOS[scenario](provider, backend))
 
 
-@pytest.mark.parametrize("scenario", LOOP_SCENARIOS)
-@pytest.mark.parametrize("provider_id", PROVIDERS)
+@pytest.mark.parametrize("provider_id, scenario", _applicable(LOOP_SCENARIOS))
 def test_loop_conformance(provider_id, scenario, tmp_path, ai_env):
-    if scenario in NOT_APPLICABLE[provider_id]:
-        pytest.skip(f"{provider_id}: {scenario} not applicable (declared)")
     provider, backend = PROVIDERS[provider_id](tmp_path)
     asyncio.run(LOOP_SCENARIOS[scenario](provider, backend))
 
 
 def test_not_applicable_lists_are_pinned():
-    # Later tasks change this literal deliberately, never by accident.
-    assert NOT_APPLICABLE == {"fake": set()}
+    # Changed deliberately, never by accident; every entry says why.
+    from cellquant.ai.providers.claude_cli import load_probe
+
+    cli = {"streaming_deltas", "cancel_mid_stream", "cancel_during_tool_call", "refusal",
+           "system_blocks_and_cache_marks", "usage_on_cancel", "usage_on_timeout"}
+    if not load_probe().image_blocks_ok:
+        cli.add("images_in_tool_result")
+    assert {p: set(s) for p, s in NOT_APPLICABLE.items()} == {"fake": set(), "claude-cli": cli}
     assert set(NOT_APPLICABLE) == set(PROVIDERS)
+    assert all(reason.strip() for skips in NOT_APPLICABLE.values() for reason in skips.values())
+    assert all(s in SCENARIOS or s in LOOP_SCENARIOS for skips in NOT_APPLICABLE.values() for s in skips)
 
 
 def test_scenario_list_is_complete():
@@ -59,7 +67,7 @@ def test_scenario_list_is_complete():
         "tool_results_one_user_message", "is_error_preserved", "untrusted_wrapper_verbatim",
         "system_blocks_and_cache_marks", "max_tokens", "refusal", "cancel_within_2s", "cancel_already_set",
         "cancel_mid_stream", "cancel_during_tool_call", "timeout", "auth_failure", "error_codes",
-        "usage_on_error", "usage_on_cancel", "usage_mapped", "images_in_tool_result",
+        "usage_on_error", "usage_on_cancel", "usage_on_timeout", "usage_mapped", "images_in_tool_result",
     }
 
 
@@ -141,7 +149,7 @@ class LosesFailureUsage(FakeProvider):
     (SwallowsRefusal, "refusal"),
     (LosesFailureUsage, "usage_on_cancel"),
     (LosesFailureUsage, "usage_on_error"),
-    (LosesFailureUsage, "timeout"),
+    (LosesFailureUsage, "usage_on_timeout"),
 ])
 def test_suite_fails_broken_providers(broken, scenario):
     provider = broken([])
