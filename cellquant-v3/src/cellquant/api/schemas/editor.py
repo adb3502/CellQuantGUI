@@ -13,6 +13,8 @@ class EditorChannel(BaseModel):
     levels: int
     display_min: float
     display_max: float
+    plane_min: float
+    plane_max: float
 
 
 class MaskFingerprint(BaseModel):

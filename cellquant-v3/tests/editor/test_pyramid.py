@@ -107,6 +107,36 @@ def test_non_finite_pixels_give_valid_json_and_finite_limits(tmp_path):
     assert (info.display_min, info.display_max) == (0.0, 1.0)
 
 
+def test_plane_range_is_the_finite_min_and_max_of_level_0(tmp_path):
+    img = ramp()
+    img[3, 4] = 65000  # above every coarser level's 2x2 mean
+    info = ensure_pyramid(write_src(tmp_path, img), "plane", lambda: img)
+    assert (info.plane_min, info.plane_max) == (0.0, 65000.0)
+    assert (read_meta(info)["plane_min"], read_meta(info)["plane_max"]) == (0.0, 65000.0)
+
+    f = np.linspace(-2.5, 7.25, 600 * 700, dtype=np.float32).reshape(600, 700)
+    f[0, 0], f[1, 1], f[2, 2] = np.nan, np.inf, -np.inf
+    info = ensure_pyramid(write_src(tmp_path, f, "f.tif"), "plane", lambda: f)
+    assert info.plane_min == float(f[0, 1]) and info.plane_max == 7.25
+
+    allbad = np.full((40, 40), np.nan, np.float32)
+    info = ensure_pyramid(write_src(tmp_path, allbad, "bad.tif"), "plane", lambda: allbad)
+    assert (info.plane_min, info.plane_max) == (0.0, 1.0)
+
+
+def test_v1_meta_without_plane_range_is_rebuilt(tmp_path):
+    img = ramp(600, 600)
+    src = write_src(tmp_path, img)
+    info = ensure_pyramid(src, "plane", lambda: img)
+    meta = read_meta(info)
+    del meta["plane_min"], meta["plane_max"]  # as written before the plane range existed
+    (info.dir / "meta.json").write_text(json.dumps(meta))
+    healed = ensure_pyramid(src, "plane", lambda: img)
+    assert healed.dir == info.dir and (healed.plane_min, healed.plane_max) == (0.0, float(img.max()))
+    assert "plane_max" in read_meta(healed)
+    assert not [p for p in paths.pyramid_cache_dir().iterdir() if ".tmp-" in p.name]
+
+
 def test_other_dtypes_become_f32(tmp_path):
     img = np.arange(100 * 120, dtype=np.uint8).reshape(100, 120)
     info = ensure_pyramid(write_src(tmp_path, img), "plane", lambda: img)

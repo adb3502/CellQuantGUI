@@ -119,6 +119,9 @@ pub struct ChannelInfo {
     pub dtype: String,
     pub display_min: f64,
     pub display_max: f64,
+    /// The plane's own finite range: the **Reset** contrast of an f32 channel.
+    pub plane_min: f64,
+    pub plane_max: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -236,6 +239,8 @@ impl Store {
                     dtype: pyr.dtype.name().to_string(),
                     display_min: c.display_min,
                     display_max: c.display_max,
+                    plane_min: c.plane_min,
+                    plane_max: c.plane_max,
                 })
                 .collect(),
             editable: self.editable(),

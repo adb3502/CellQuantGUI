@@ -17,7 +17,9 @@ function info(channels: number, dtype: 'u16' | 'f32' = 'u16'): OpenInfo {
 			name: `w${i + 1}`,
 			dtype,
 			display_min: 10 + i,
-			display_max: 1000 + i
+			display_max: 1000 + i,
+			plane_min: -1.5 - i,
+			plane_max: 3000 + i
 		})),
 		editable: true,
 		view_only_reason: null,
@@ -74,8 +76,7 @@ describe('display', () => {
 	});
 
 	it('resetRange is the dtype range, or the plane range for f32', () => {
-		expect(resetRange('u16', null)).toEqual([0, 65535]);
-		expect(resetRange('f32', [-1.5, 3])).toEqual([-1.5, 3]);
-		expect(resetRange('f32', null)).toBeNull();
+		expect(resetRange(info(2, 'u16').channels[1])).toEqual([0, 65535]);
+		expect(resetRange(info(2, 'f32').channels[1])).toEqual([-2.5, 3001]);
 	});
 });

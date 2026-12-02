@@ -181,6 +181,8 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
                 levels=info.levels,
                 display_min=info.display_min,
                 display_max=info.display_max,
+                plane_min=info.plane_min,
+                plane_max=info.plane_max,
             )
             for name, src, info in infos
         ],

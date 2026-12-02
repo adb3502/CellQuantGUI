@@ -21,6 +21,9 @@ export interface ChannelInfo {
 	dtype: 'u16' | 'f32';
 	display_min: number;
 	display_max: number;
+	/** The finite min and max of the level-0 plane (0 and 1 when no pixel is finite). */
+	plane_min: number;
+	plane_max: number;
 }
 
 export interface OpenInfo {

@@ -10,7 +10,7 @@
 		TOO_MANY_CHANNELS,
 		type ChannelDisplay
 	} from '$lib/editor/display';
-	import { editor, planeRanges } from '$lib/editor/state';
+	import { editor } from '$lib/editor/state';
 
 	let display = $derived($editor.display);
 	let channels = $derived($editor.info?.channels ?? []);
@@ -36,12 +36,8 @@
 	}
 
 	function reset(i: number) {
-		const range = resetRange(channels[i].dtype, planeRanges.get(i) ?? null);
-		if (!range) {
-			showToast('The range of this channel is not known yet', 'info');
-			return;
-		}
-		setChannel(i, { min: range[0], max: range[1] });
+		const [min, max] = resetRange(channels[i]);
+		setChannel(i, { min, max });
 	}
 
 	function setLimit(i: number, which: 'min' | 'max', raw: string) {

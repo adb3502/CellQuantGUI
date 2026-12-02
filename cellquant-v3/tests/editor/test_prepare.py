@@ -27,6 +27,7 @@ def test_prepare_cell_kind(tiny_project):
     ch = r["channels"][0]
     assert ch["dtype"] == "u16" and ch["levels"] == 1
     assert Path(ch["pyramid_dir"], "meta.json").exists() and ch["display_max"] > ch["display_min"]
+    assert ch["plane_min"] <= ch["display_min"] < ch["display_max"] <= ch["plane_max"]
     assert Path(ch["pyramid_dir"]).is_relative_to(paths.pyramid_cache_dir())
     assert r["journal_path"].endswith(".edits\\A1_masks.npy.cqj")
     assert Path(r["journal_path"]).parent == out / "masks" / "c1" / ".edits"

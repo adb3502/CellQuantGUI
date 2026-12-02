@@ -3,8 +3,12 @@
 A pyramid lives in ``<cache>/pyramids/<key>/``:
 
 * ``meta.json``: ``{"version", "width", "height", "dtype", "tile", "levels",
-  "display_min", "display_max", "source"}``. ``dtype`` is ``"u16"`` or ``"f32"``;
-  ``levels`` is a list of ``{"width", "height", "cols", "rows"}``.
+  "display_min", "display_max", "plane_min", "plane_max", "source"}``.
+  ``dtype`` is ``"u16"`` or ``"f32"``; ``levels`` is a list of
+  ``{"width", "height", "cols", "rows"}``; ``plane_min`` / ``plane_max`` are the
+  finite min / max of the level-0 plane (0.0 / 1.0 when no pixel is finite).
+  A version-1 ``meta.json`` without the plane range (written before it was
+  added) counts as absent, so that pyramid is rebuilt.
 * ``L{n}.bin``: level n's tiles in row-major order (row, then column). Each
   tile is a full 512x512 little-endian slot, zero-padded past the image edge.
   Row 0 is the top of the image.
@@ -51,6 +55,8 @@ class PyramidInfo:
     levels: int
     display_min: float
     display_max: float
+    plane_min: float
+    plane_max: float
 
 
 def pyramid_key(source: Path, variant: str) -> str:
@@ -103,6 +109,18 @@ def _display_limits(img: np.ndarray) -> tuple[float, float]:
     return imagej_auto_limits(img)
 
 
+def _plane_range(img: np.ndarray) -> tuple[float, float]:
+    """Min and max over the finite pixels; (0.0, 1.0) when there are none."""
+    if img.dtype.kind == "f":
+        finite = img[np.isfinite(img)]
+        if finite.size == 0:
+            return 0.0, 1.0
+        img = finite
+    if img.size == 0:
+        return 0.0, 1.0
+    return float(img.min()), float(img.max())
+
+
 def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
     """Write the pyramid of a 2D plane into the existing folder ``dest``.
 
@@ -113,6 +131,7 @@ def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
     dtype = "u16" if img.dtype == np.uint16 else "f32"
     np_dtype = "<u2" if dtype == "u16" else "<f4"
     lo, hi = _display_limits(img)
+    plane_lo, plane_hi = _plane_range(img)
     level = img.astype(np_dtype, copy=False)
     height, width = level.shape
 
@@ -137,6 +156,8 @@ def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
         "levels": levels,
         "display_min": lo,
         "display_max": hi,
+        "plane_min": plane_lo,
+        "plane_max": plane_hi,
         "source": source,
     }
     (dest / META).write_text(json.dumps(meta), encoding="utf-8")
@@ -152,6 +173,8 @@ def _info(directory: Path, meta: dict) -> PyramidInfo:
         levels=len(meta["levels"]),
         display_min=meta["display_min"],
         display_max=meta["display_max"],
+        plane_min=meta["plane_min"],
+        plane_max=meta["plane_max"],
     )
 
 
@@ -162,6 +185,8 @@ def _read_ready(directory: Path) -> PyramidInfo | None:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if "plane_min" not in meta or "plane_max" not in meta:
+        return None  # written before the plane range existed: rebuild
     try:
         os.utime(meta_path, None)
     except OSError:

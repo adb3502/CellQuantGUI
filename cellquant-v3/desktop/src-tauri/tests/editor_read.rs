@@ -854,12 +854,15 @@ fn open_reads_channels_and_missing_mask_is_empty() {
         levels: 3,
         display_min: 136.0,
         display_max: 3260.0,
+        plane_min: 0.0,
+        plane_max: 3396.0,
     }];
     let (host, _) = host_with(fake(move |_| Ok(p.clone())), 1 << 30);
     let info = host.open(request("A1", MaskKind::Cell, false)).unwrap();
     assert_eq!(info.channels.len(), 1);
     assert_eq!((info.channels[0].name.as_str(), info.channels[0].dtype.as_str()), ("DAPI", "u16"));
     assert_eq!(info.levels, 3);
+    assert_eq!((info.channels[0].plane_min, info.channels[0].plane_max), (0.0, 3396.0));
 
     let records = decode_batch(
         &host.tiles(info.handle, &[TileReq { layer: 1, level: 0, tx: 2, ty: 1 }, label(0, 2, 1)]).unwrap(),

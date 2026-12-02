@@ -37,6 +37,9 @@ pub struct PreparedChannel {
     pub levels: u8,
     pub display_min: f64,
     pub display_max: f64,
+    /// Finite min and max of the level-0 plane (0 and 1 when none is finite).
+    pub plane_min: f64,
+    pub plane_max: f64,
 }
 
 /// Mirror of the engine's `PrepareResponse`.
@@ -191,7 +194,7 @@ mod tests {
             "mask_exists":true,"mask_fingerprint":{"size":10,"mtime_ns":-5},"journal_path":null,
             "roiset_path":null,"fiji_image_path":null,"staged_dir":"C:\\cache\\editor-staged",
             "channels":[{"name":"DAPI","source_path":"C:\\d.tif","dtype":"u16","pyramid_dir":"C:\\c\\k",
-            "levels":2,"display_min":1.0,"display_max":9.5}]}"#;
+            "levels":2,"display_min":1.0,"display_max":9.5,"plane_min":-0.5,"plane_max":12.0}]}"#;
         let (base, server) = serve_once(200, body);
         let prepared = engine_at(base).prepare(&req()).unwrap();
         let request = server.join().unwrap();
@@ -204,6 +207,7 @@ mod tests {
         assert_eq!(prepared.kind, MaskKind::Nuclear);
         assert_eq!(prepared.mask_fingerprint, Some(Fingerprint { size: 10, mtime_ns: -5 }));
         assert_eq!(prepared.channels[0].levels, 2);
+        assert_eq!((prepared.channels[0].plane_min, prepared.channels[0].plane_max), (-0.5, 12.0));
     }
 
     #[test]

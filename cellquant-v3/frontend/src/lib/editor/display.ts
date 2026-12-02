@@ -71,12 +71,9 @@ export function autoRange(c: ChannelInfo): [number, number] {
 	return [c.display_min, c.display_max];
 }
 
-/**
- * **Reset**: the dtype's full range for u16; for f32 the plane's own range,
- * `null` until it is known.
- */
-export function resetRange(dtype: ChannelInfo['dtype'], planeRange: [number, number] | null): [number, number] | null {
-	return dtype === 'u16' ? [0, 65535] : planeRange;
+/** **Reset**: the dtype's full range for u16; for f32 the plane's own min and max. */
+export function resetRange(c: ChannelInfo): [number, number] {
+	return c.dtype === 'u16' ? [0, 65535] : [c.plane_min, c.plane_max];
 }
 
 /** A label's colour: HSV(h = fract(id · 0.618034), s 0.65, v 0.95). */
