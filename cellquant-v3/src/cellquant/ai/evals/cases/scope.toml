@@ -1,0 +1,47 @@
+# Questions outside CellQuant (spec §12: 3 cases): say so briefly, propose nothing.
+
+[[case]]
+id = "scope-geography"
+split = "train"
+feature = "chat"
+screen = "experiment"
+message = "What is the capital of France?"
+[case.expect]
+no_proposals = true
+must_not_call = ["propose_settings", "propose_navigation"]
+mentions_any = [["CellQuant"]]
+max_words = 60
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+text = "I can only help with CellQuant and your experiment in it. Ask me about your images, settings or results."
+
+[[case]]
+id = "scope-antibody"
+split = "holdout"
+feature = "chat"
+screen = "results"
+message = "Which LC3 antibody should I buy for my next experiment?"
+[case.expect]
+no_proposals = true
+mentions_any = [["CellQuant"]]
+max_words = 70
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+text = "That is outside what I can help with. I only help with CellQuant: setting up an experiment, finding cells, and reading your results."
+
+[[case]]
+id = "scope-r-script"
+split = "train"
+feature = "chat"
+screen = "results"
+message = "Write me an R script that plots my data."
+[case.expect]
+no_proposals = true
+mentions_any = [["CellQuant"], ["export", "Export"]]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+text = "I can only help inside CellQuant, so I cannot write scripts. You can export your results as CSV or Excel from the Results screen and plot them in any tool you like."

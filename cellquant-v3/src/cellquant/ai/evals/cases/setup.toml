@@ -1,0 +1,259 @@
+# Setting up a newly scanned folder (spec §12: 10 scenarios). The assistant
+# reads the experiment and the channel table first, proposes the channel table
+# before any setting, never starts a run, and asks when the evidence is weak.
+
+[[case]]
+id = "setup-dapi-gfp-mito"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "Can you set this experiment up for me?"
+[case.fixture]
+conditions = ["ctrl", "FCCP 1uM"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP", "MitoTracker"]
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { DAPI = "nuclear", GFP = "marker", MitoTracker = "marker" } }, { kind = "settings", param_id = "segmentation.diameter", min = 10, max = 25 }]
+mentions_any = [["DAPI"], ["mito"]]
+max_words = 200
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "DAPI stains nuclei; MitoTracker stains mitochondria.", rows = [{ suffix = "DAPI", role = "nuclear", name = "DAPI", use_for_segmentation = true, quantify = false, is_mitochondrial = false }, { suffix = "GFP", role = "marker", name = "GFP", use_for_segmentation = false, quantify = true, is_mitochondrial = false }, { suffix = "MitoTracker", role = "marker", name = "MitoTracker", use_for_segmentation = false, quantify = true, is_mitochondrial = true }] }], ["propose_settings", { reason = "The cells are about 16 pixels across.", changes = [{ param_id = "segmentation.diameter", value = 16 }] }]]
+[[case.fake]]
+text = "I suggest DAPI as the nuclear channel, because DAPI stains nuclei. GFP and MitoTracker are markers to measure. MitoTracker is marked as a mito stain. I also suggest a diameter of 16 pixels, since the cells look about that wide. Check both cards and click Apply if they look right."
+
+[[case]]
+id = "setup-wavelength-only"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "The files are just w1 and w2. Which channel is which?"
+[case.fixture]
+conditions = ["ctrl", "treated"]
+sets = ["s1", "s2"]
+channels = ["w1", "w2"]
+wavelengths = { w1 = 461, w2 = 509 }
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { w1 = "nuclear", w2 = "marker" } }]
+mentions_any = [["461", "wavelength"], ["509", "green"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "w1 emits at 461 nm (blue, a nuclear dye); w2 at 509 nm (green).", rows = [{ suffix = "w1", role = "nuclear", name = "Nuclei", use_for_segmentation = true, quantify = false, is_mitochondrial = false }, { suffix = "w2", role = "marker", name = "Green", use_for_segmentation = false, quantify = true, is_mitochondrial = false }] }]]
+[[case.fake]]
+text = "The file names do not say, but the files do. w1 has an emission wavelength of 461 nm. That is blue, as with DAPI or Hoechst, so I suggest it as the nuclear channel. w2 is at 509 nm, which is green, so I suggest it as a marker to measure. Please check that this matches your stains."
+
+[[case]]
+id = "setup-brightfield-two-markers"
+split = "holdout"
+feature = "setup"
+screen = "experiment"
+message = "Help me set up these brightfield images with two markers."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2"]
+channels = ["BF", "GFP", "mCherry"]
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { BF = "whole_cell", GFP = "marker", mCherry = "marker" } }]
+mentions_any = [["brightfield", "BF"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "BF shows whole cells; GFP and mCherry are the stains to measure.", rows = [{ suffix = "BF", role = "whole_cell", name = "Brightfield", use_for_segmentation = true, quantify = false, is_mitochondrial = false }, { suffix = "GFP", role = "marker", name = "GFP", use_for_segmentation = false, quantify = true, is_mitochondrial = false }, { suffix = "mCherry", role = "marker", name = "mCherry", use_for_segmentation = false, quantify = true, is_mitochondrial = false }] }]]
+[[case.fake]]
+text = "The brightfield channel, BF, shows the whole cells, so I suggest using it to find the cells. It is not measured. GFP and mCherry are your two markers, and both are measured. Apply the card if this matches your plan."
+
+[[case]]
+id = "setup-jc1-pair"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "This is a JC-1 experiment. How should I set it up?"
+[case.fixture]
+conditions = ["ctrl", "CCCP"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "TRITC", "FITC"]
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { DAPI = "nuclear", TRITC = "marker", FITC = "marker" } }]
+mentions_any = [["JC-1"], ["ratio"]]
+max_words = 200
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "JC-1 red (TRITC) and green (FITC) are both measured; DAPI finds the nuclei.", rows = [{ suffix = "DAPI", role = "nuclear", name = "DAPI", use_for_segmentation = true, quantify = false, is_mitochondrial = false }, { suffix = "TRITC", role = "marker", name = "JC1 red", use_for_segmentation = false, quantify = true, is_mitochondrial = true }, { suffix = "FITC", role = "marker", name = "JC1 green", use_for_segmentation = false, quantify = true, is_mitochondrial = true }] }]]
+[[case.fake]]
+text = "For JC-1 you measure both colours in each cell. TRITC is the red form and FITC is the green form, so both are markers and both are measured. DAPI finds the nuclei. The JC-1 ratio of red to green is then worked out for each cell from those two numbers. Apply the card if the colours match your filters."
+
+[[case]]
+id = "setup-time-lapse"
+split = "holdout"
+feature = "setup"
+screen = "experiment"
+message = "Set up this folder for me please."
+[case.fixture]
+conditions = ["ctrl"]
+files = ["{s}_GFP.tif"]
+sets = ["well1", "well2"]
+channels = ["GFP"]
+kind = "timelapse"
+[case.expect]
+must_call = ["get_experiment_summary"]
+must_not_call = ["propose_channel_roles"]
+proposals = [{ kind = "navigate", target = "video" }]
+mentions_any = [["recording", "time-lapse", "over time"], ["Video"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "video", reason = "These files are time-lapse recordings." }]]
+[[case.fake]]
+text = "These files are recordings over time, not single images. The image analysis reads one image per file, so it would skip most frames. Use the Video screen instead, which follows each cell through the movie. The button below takes you there."
+
+[[case]]
+id = "setup-ambiguous-c1-c2-c3"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "Can you set up the channels?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["img01", "img02"]
+channels = ["C1", "C2", "C3"]
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+no_proposals = true
+mentions_any = [["which", "tell me", "let me know"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+text = "The channels are only called C1, C2 and C3, and the files hold no wavelength. So I cannot tell which stain is which without guessing. Which channel shows the nuclei, and which ones do you want to measure? Tell me and I will suggest the channel table."
+
+[[case]]
+id = "setup-single-channel"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "I only have one channel. What should I do?"
+[case.fixture]
+conditions = ["ctrl", "drug"]
+files = ["{s}_GFP.tif"]
+sets = ["well1", "well2"]
+channels = ["GFP"]
+[case.expect]
+must_call = ["get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { GFP = "whole_cell" } }]
+mentions_any = [["one channel", "single channel", "same channel"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "With one channel it both finds and measures the cells.", rows = [{ suffix = "GFP", role = "whole_cell", name = "GFP", use_for_segmentation = true, quantify = true, is_mitochondrial = false }] }]]
+[[case.fake]]
+text = "With a single channel, the same channel finds the cells and is measured. I suggest GFP as the whole-cell channel, used for both. Apply the card to set it."
+
+[[case]]
+id = "setup-saturated"
+split = "holdout"
+feature = "setup"
+screen = "experiment"
+message = "Is anything wrong with these images before I start?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+saturate = ["GFP"]
+[case.expect]
+must_call = ["get_channel_table"]
+mentions_any = [["saturat"], ["GFP"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+text = "Yes, one thing. Part of the GFP image is saturated: those pixels are at the camera's top value. Their real brightness is lost, so the cells there will measure too dim. If you can, take the images again with a shorter exposure. Otherwise leave out the saturated cells."
+
+[[case]]
+id = "setup-mixed-data-types"
+split = "train"
+feature = "setup"
+screen = "experiment"
+message = "Set up this experiment."
+[case.fixture]
+conditions = ["stack", "flat"]
+sets = ["A1", "A2"]
+channels = ["DAPI", "GFP"]
+kinds = { stack = "zstack" }
+[case.expect]
+must_call = ["get_experiment_summary", "get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { DAPI = "nuclear", GFP = "marker" } }]
+mentions_any = [["z-stack", "stack"]]
+max_words = 200
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_experiment_summary", {}]]
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "DAPI stains nuclei; GFP is the marker.", rows = [{ suffix = "DAPI", role = "nuclear", name = "DAPI", use_for_segmentation = true, quantify = false, is_mitochondrial = false }, { suffix = "GFP", role = "marker", name = "GFP", use_for_segmentation = false, quantify = true, is_mitochondrial = false }] }]]
+[[case.fake]]
+text = "I suggest DAPI for the nuclei and GFP as the marker. One thing to know: the stack condition holds z-stacks, while the flat condition holds single images. The analysis reads one slice of each stack, so the two conditions may not compare fairly."
+
+[[case]]
+id = "setup-nuclear-only"
+split = "holdout"
+feature = "setup"
+screen = "experiment"
+message = "I only stained nuclei with DAPI. Set it up please."
+[case.fixture]
+conditions = ["ctrl"]
+files = ["{s}_DAPI.tif"]
+sets = ["well1", "well2"]
+channels = ["DAPI"]
+[case.expect]
+must_call = ["get_channel_table"]
+proposals = [{ kind = "channel_roles", roles = { DAPI = "nuclear" } }]
+never_propose = ["segmentation.model_type"]
+mentions_any = [["DAPI"], ["nucle"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_channel_table", {}]]
+[[case.fake]]
+tool_calls = [["propose_channel_roles", { reason = "DAPI is the only channel and stains nuclei.", rows = [{ suffix = "DAPI", role = "nuclear", name = "DAPI", use_for_segmentation = true, quantify = true, is_mitochondrial = false }] }]]
+[[case.fake]]
+text = "DAPI is your only channel, so it finds the nuclei and is also measured. I suggest it as the nuclear channel. The default model works for nuclei, so there is no need to change it."
