@@ -623,10 +623,15 @@ def run_quantification_task(
                         f"[CellQuant] Nuclear seg {cond_name}/{base_name}: "
                         f"{nuc_result.n_cells} nuclei detected"
                     )
+                    if not np.any(nuclear_masks_for_quant > 0):
+                        print(
+                            f"[CellQuant] Warning: 0 nuclei found in {cond_name}/{base_name} — "
+                            f"its cells are NOT corrected (mito_corrected = False)"
+                        )
                 else:
                     print(
                         f"[CellQuant] Warning: nuclear channel '{nuclear_suffix_global}' not found "
-                        f"in {cond_name}/{base_name} — mito correction skipped for this image"
+                        f"in {cond_name}/{base_name} — its cells are NOT corrected (mito_corrected = False)"
                     )
 
             # ── Stage 4: Enhanced CTCF ────────────────────────────

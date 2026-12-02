@@ -340,8 +340,110 @@ def test_the_mito_nuclei_pass_is_labelled_as_cellpose_sam(dataset, monkeypatch, 
     assert "Finding nuclei for mito correction: Cellpose-SAM (was: Nuclei) on the nuclear channel w1" in log
     meta = json.loads((out / "results" / "models_used.json").read_text(encoding="utf-8"))
     assert meta["nuclei_for_mito_correction"]["used"] == "cpsam"
-    # the correction itself is unchanged: green loses its in-nucleus signal, red is untouched
+    # green loses its in-nucleus signal, red is untouched
     a, b = (d.set_index(["Condition", "ImageSet", "CellID"]) for d in (plain, corrected))
     assert (b.Green_CTCF <= a.Green_CTCF).all()
     assert (b.Green_CTCF < a.Green_CTCF).sum() == len(a) - 3  # cell 6 (no nucleus) in each image stays
     assert (b.Red_CTCF == a.Red_CTCF).all()
+
+
+# ── Review C1: the mito correction subtracts the nucleus's background-corrected signal ──
+
+
+def _mito_cell():
+    """One 20x20 cell (A = 400) on a flat background of 100; inside it a 6x6
+    nucleus (A_n = 36) at 500 and cytoplasm (A_c = 364) at 300.
+
+    whole-cell CTCF           = 364*300 + 36*500 - 400*100 = 87,200
+    true cytoplasmic CTCF     = 364*300 - 364*100          = 72,800
+    nucleus CTCF (subtracted) = 36*500  - 36*100           = 14,400
+    old (raw) subtraction     = 87,200 - 36*500            = 69,200  (low by A_n*b = 3,600)
+    """
+    import numpy as np
+
+    img = np.full((40, 40), 100.0)
+    cells = np.zeros((40, 40), dtype=np.int32)
+    nuclei = np.zeros((40, 40), dtype=np.int32)
+    cells[10:30, 10:30] = 1
+    img[10:30, 10:30] = 300.0
+    nuclei[17:23, 17:23] = 1
+    img[17:23, 17:23] = 500.0
+    return img.astype(np.uint16), cells, nuclei
+
+
+def test_mito_correction_leaves_the_true_cytoplasmic_signal():
+    from cellquant.core.quantification.ctcf import calculate_ctcf_vectorized
+
+    img, cells, nuclei = _mito_cell()
+    r = calculate_ctcf_vectorized(img, cells, 100.0, "TOM20", nuclear_masks=nuclei, is_mitochondrial=True)
+    assert r.ctcf[0] == 72800.0
+    assert r.nuclear_signal[0] == 14400.0
+    assert r.mito_corrected.tolist() == [True]
+    d = r.to_dict()
+    assert d["TOM20_NuclearSignal"].tolist() == [14400.0]
+    # MCF still divides by the whole-cell area (owner decision pending)
+    assert d["TOM20_MCF"][0] == 72800.0 / 400
+
+
+def test_mito_correction_uses_each_cells_own_background():
+    import numpy as np
+
+    from cellquant.core.quantification.ctcf import calculate_ctcf_vectorized
+
+    img, cells, nuclei = _mito_cell()
+    r = calculate_ctcf_vectorized(img, cells, 0.0, "TOM20", per_cell_backgrounds=np.array([100.0]),
+                                  nuclear_masks=nuclei, is_mitochondrial=True)
+    assert r.ctcf[0] == 72800.0 and r.nuclear_signal[0] == 14400.0
+
+
+def test_a_cell_without_a_nucleus_is_flagged_uncorrected():
+    import numpy as np
+
+    from cellquant.core.quantification.ctcf import calculate_ctcf_vectorized
+
+    img, cells, _ = _mito_cell()
+    r = calculate_ctcf_vectorized(img, cells, 100.0, "TOM20", nuclear_masks=np.zeros_like(cells),
+                                  is_mitochondrial=True)
+    assert r.ctcf[0] == 87200.0 and r.nuclear_signal[0] == 0.0
+    assert r.mito_corrected.tolist() == [False]
+    # no nuclear mask at all (nuclear channel missing): same, never silently "corrected"
+    r = calculate_ctcf_vectorized(img, cells, 100.0, "TOM20", nuclear_masks=None, is_mitochondrial=True)
+    assert r.mito_corrected.tolist() == [False] and r.to_dict()["TOM20_NuclearSignal"].tolist() == [0.0]
+
+
+def test_mito_columns_in_the_results_table_and_zero_nuclei_warned(dataset, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    class NoNuclei(syn.FakeEngine):
+        def segment_single(self, image, **kw):
+            m = np.zeros(np.shape(image)[-2:], dtype=np.int32)
+            return SimpleNamespace(masks=m, n_cells=0)
+
+    monkeypatch.setattr(ce, "CellposeEngine", NoNuclei)
+    conditions, out = dataset
+    df = syn.run_quant(conditions, out, {**_request(), "mitochondrial_markers": ["Green"]})
+    log = capsys.readouterr().out
+    assert "0 nuclei found" in log and "NOT corrected" in log
+    assert not df["mito_corrected"].any()
+    assert (df["Green_NuclearSignal"] == 0).all()
+    assert "Red_NuclearSignal" not in df.columns  # only the marker flagged as mitochondrial
+
+
+def test_mito_correction_in_a_run_matches_the_algebra(dataset, monkeypatch):
+    import numpy as np
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    monkeypatch.setattr(ce, "CellposeEngine", syn.FakeEngine)
+    conditions, out = dataset
+    plain = syn.run_quant(conditions, out, _request()).set_index(["Condition", "ImageSet", "CellID"])
+    df = syn.run_quant(conditions, out, {**_request(), "mitochondrial_markers": ["Green"]})
+    df = df.set_index(["Condition", "ImageSet", "CellID"])
+    # corrected CTCF = whole-cell CTCF - recorded nuclear signal (clamped at 0)
+    np.testing.assert_allclose(df.Green_CTCF, np.maximum(0, plain.Green_CTCF - df.Green_NuclearSignal))
+    assert not df.loc[("ctrl", "img 01", 6), "mito_corrected"]  # no nucleus
+    assert df.loc[("ctrl", "img 01", 1), "mito_corrected"]

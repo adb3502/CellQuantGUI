@@ -55,9 +55,12 @@ class QuantificationResult:
     is_saturated: Optional[np.ndarray] = None
     is_dim: Optional[np.ndarray] = None
 
-    # ── Legacy ────────────────────────────────────────────────────
+    # ── Mitochondrial correction ──────────────────────────────────
+    # nuclear_signal: background-corrected nuclear signal subtracted per cell
+    # (0 where nothing was subtracted); mito_corrected: whether it was.
     nuclear_signal: Optional[np.ndarray] = None
     is_mitochondrial: bool = False
+    mito_corrected: Optional[np.ndarray] = None
 
     @property
     def n_cells(self) -> int:
@@ -86,6 +89,8 @@ class QuantificationResult:
             d[f"{mk}_MaxIntensity"] = self.max_intensities
         if self.std_intensities is not None:
             d[f"{mk}_StdIntensity"] = self.std_intensities
+        if self.is_mitochondrial and self.nuclear_signal is not None:
+            d[f"{mk}_NuclearSignal"] = self.nuclear_signal
         return d
 
 
@@ -174,13 +179,23 @@ def calculate_ctcf_vectorized(
     else:
         ctcf_raw = integrated_densities - (areas * background)
 
-    # Mitochondrial correction
+    # Mitochondrial correction: remove the nucleus's own background-corrected
+    # signal, I_n - A_n*b, so what is left is the cytoplasmic CTCF
+    # (I_c + I_n - A*b) - (I_n - A_n*b) = I_c - A_c*b.  Subtracting the raw
+    # I_n instead would remove the background over the nucleus twice.
     nuclear_signal = None
-    if is_mitochondrial and nuclear_masks is not None:
-        nuclear_signal = _calculate_nuclear_signal(
-            marker_f, masks, nuclear_masks, labels
-        )
-        ctcf_raw = ctcf_raw - nuclear_signal
+    mito_corrected = None
+    if is_mitochondrial:
+        nuclear_signal = np.zeros(len(labels), dtype=np.float64)
+        mito_corrected = np.zeros(len(labels), dtype=bool)
+        if nuclear_masks is not None:
+            nuc_intensity, nuc_area = _calculate_nuclear_signal(
+                marker_f, masks, nuclear_masks, labels
+            )
+            cell_bg = per_cell_backgrounds if per_cell_backgrounds is not None else background
+            mito_corrected = nuc_area > 0
+            nuclear_signal = np.where(mito_corrected, nuc_intensity - nuc_area * cell_bg, 0.0)
+            ctcf_raw = ctcf_raw - nuclear_signal
 
     ctcf = np.maximum(0.0, ctcf_raw)
 
@@ -235,6 +250,7 @@ def calculate_ctcf_vectorized(
         is_dim=is_dim,
         nuclear_signal=nuclear_signal,
         is_mitochondrial=is_mitochondrial,
+        mito_corrected=mito_corrected,
     )
 
 
@@ -247,14 +263,16 @@ def _calculate_nuclear_signal(
     nuclear_masks: np.ndarray,
     cell_labels: np.ndarray,
 ) -> np.ndarray:
-    """Marker signal within nuclear region for each cell."""
+    """Summed marker intensity and pixel count of the nuclear region in each cell."""
     nuclear_signals = np.zeros(len(cell_labels), dtype=np.float64)
+    nuclear_areas = np.zeros(len(cell_labels), dtype=np.float64)
     for i, cell_id in enumerate(cell_labels):
         cell_region = cell_masks == cell_id
         nuclear_in_cell = cell_region & (nuclear_masks > 0)
         if np.any(nuclear_in_cell):
             nuclear_signals[i] = marker_image[nuclear_in_cell].sum()
-    return nuclear_signals
+            nuclear_areas[i] = float(np.count_nonzero(nuclear_in_cell))
+    return nuclear_signals, nuclear_areas
 
 
 # ── Multi-marker quantification ────────────────────────────────────
@@ -390,5 +408,10 @@ def results_to_dataframe(
         data["is_saturated"] = first.is_saturated
     if first.is_dim is not None:
         data["is_dim"] = first.is_dim
+
+    # ── Mitochondrial correction flag (only when a marker asked for it) ──
+    mito = next((r for r in results.values() if r.is_mitochondrial and r.mito_corrected is not None), None)
+    if mito is not None:
+        data["mito_corrected"] = mito.mito_corrected
 
     return pd.DataFrame(data)
