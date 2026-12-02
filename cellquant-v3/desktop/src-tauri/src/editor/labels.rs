@@ -338,7 +338,7 @@ impl MaskSource {
 
     /// The source for the file now at `path`, which must have `expected`
     /// as its fingerprint and `width`×`height` as its shape.
-    fn current(path: PathBuf, expected: Option<Fingerprint>, width: u32, height: u32) -> Result<MaskSource, EditorError> {
+    pub(crate) fn current(path: PathBuf, expected: Option<Fingerprint>, width: u32, height: u32) -> Result<MaskSource, EditorError> {
         let Some(expected) = expected else {
             if fingerprint_of(&path)?.is_some() {
                 return Err(changed_on_disk());
@@ -367,6 +367,10 @@ struct CommitGate {
 /// The label image of one mask, read tile by tile.
 pub struct LabelStore {
     id: u64,
+    /// The mask file: where saves go and what a rebase or reload reads. The
+    /// store reads `source`, which is this file except after crash recovery
+    /// onto a copy of the file the edits were made on ([`LabelStore::read_copy`]).
+    target: PathBuf,
     source: RwLock<MaskSource>,
     gate: Mutex<CommitGate>,
     gate_open: Condvar,
@@ -396,6 +400,7 @@ impl LabelStore {
         }
         Ok(LabelStore {
             id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            target: path.clone(),
             source: RwLock::new(MaskSource::current(path, fingerprint, width, height)?),
             gate: Mutex::default(),
             gate_open: Condvar::new(),
@@ -436,11 +441,29 @@ impl LabelStore {
                 result => break result?,
             }
         };
+        self.replace_source(source);
+        Ok(())
+    }
+
+    /// Read `copy` (a byte-exact copy of an earlier mask file, with its own
+    /// fingerprint) from now on, instead of the mask file, dropping everything
+    /// in memory. Saves still go to the mask file, and a rebase or a reload
+    /// reads the mask file again. Crash recovery uses this to replay edits
+    /// onto the file they were made on after the mask was replaced.
+    pub(crate) fn read_copy(&self, copy: MaskSource) -> Result<(), EditorError> {
+        match copy.header {
+            Some(h) if (h.width, h.height) == (self.width, self.height) && copy.fingerprint.is_some() => {}
+            _ => return Err(EditorError::Invalid("the copy is not a mask of this image's size".into())),
+        }
+        self.replace_source(copy);
+        Ok(())
+    }
+
+    fn replace_source(&self, source: MaskSource) {
         let mut dirty = self.dirty_set();
         self.budget.remove_store(self.id);
         dirty.clear();
         self.set_source(source);
-        Ok(())
     }
 
     fn gate(&self) -> std::sync::MutexGuard<'_, CommitGate> {
@@ -500,9 +523,9 @@ impl LabelStore {
         self.levels
     }
 
-    /// The mask file this store reads (it may not exist yet).
+    /// The mask file of this store (it may not exist yet).
     pub fn path(&self) -> PathBuf {
-        self.source().path
+        self.target.clone()
     }
 
     /// The fingerprint the mask file must have; `None` while there is no file.

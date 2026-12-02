@@ -161,7 +161,7 @@ pub(crate) struct Wake {
 }
 
 impl Wake {
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.cv.notify_all();
     }
@@ -435,7 +435,7 @@ impl Drop for CommitWindow<'_> {
     }
 }
 
-fn message_of(e: &EditorError) -> String {
+pub(crate) fn message_of(e: &EditorError) -> String {
     match e {
         EditorError::ViewOnly(m)
         | EditorError::ReadOnly(m)
@@ -600,6 +600,13 @@ impl EditorHost {
         if stale {
             *store.base_copy() = CopyState::None;
         }
+        // The journal keeps only what the file does not hold (and deletes the
+        // copies of the old base it kept).
+        if let Some(journal) = store.journal() {
+            if let Err(e) = journal.committed(committed.fingerprint, snapshot.journal_pos) {
+                self.journal_failed(store, &journal, &e);
+            }
+        }
         if history.is_dirty() {
             ensure_base_copy(store);
         }
@@ -677,6 +684,13 @@ impl EditorHost {
             // What was written: `os.replace` keeps size and mtime, so the mask
             // has exactly this fingerprint if the engine committed it.
             let written = super::labels::fingerprint_of(&tmp)?;
+            // If the app dies after the replace and before the journal is
+            // rewritten, this tells recovery which records the mask holds.
+            if let (Some(journal), Some(w)) = (store.journal(), written) {
+                if let Err(e) = journal.append_saving(w, snapshot.journal_pos) {
+                    self.journal_failed(store, &journal, &e);
+                }
+            }
             store.labels.begin_commit();
             let _window = CommitWindow(&store.labels);
             let (session_id, condition, base_name, kind) = store.key.clone();
@@ -753,6 +767,9 @@ impl EditorHost {
     /// window is closing).
     pub fn flush_all(&self) -> FlushReport {
         let stores: Vec<Arc<Store>> = self.stores().by_handle.values().cloned().collect();
+        // First make every journal durable: the window may close before (or
+        // while) the saves run, and the journals keep what they do not save.
+        self.sync_journals();
         let mut report = FlushReport::default();
         for store in stores {
             if !store.editable() || !self.unsaved(&store) {
@@ -770,6 +787,18 @@ impl EditorHost {
             }
         }
         report
+    }
+
+    /// `sync_data` every store's journal now.
+    pub fn sync_journals(&self) {
+        let stores: Vec<Arc<Store>> = self.stores().by_handle.values().cloned().collect();
+        for store in stores {
+            if let Some(journal) = store.journal() {
+                if let Err(e) = journal.sync() {
+                    self.journal_failed(&store, &journal, &e);
+                }
+            }
+        }
     }
 
     fn unsaved(&self, store: &Store) -> bool {
@@ -807,6 +836,11 @@ impl EditorHost {
             history.reset(store.labels.fingerprint());
             store.stats.rescan(&store.labels);
             *store.base_copy() = CopyState::None;
+            if let Some(journal) = store.journal() {
+                if let Err(e) = journal.reset(store.labels.fingerprint()) {
+                    self.journal_failed(store, &journal, &e);
+                }
+            }
         }
         self.announce_cells(store.handle, &store.stats)?;
         let status = {
@@ -863,6 +897,10 @@ fn ensure_base_copy(store: &Arc<Store>) {
         let moved_on = match made {
             // Still the store's base, and the store still open: keep it.
             Ok(copy) if open && store.labels.fingerprint() == Some(copy.base) => {
+                // Kept for crash recovery while the journal is on this base.
+                if let Some(journal) = store.journal() {
+                    journal.record_copy(&copy);
+                }
                 *state = CopyState::Ready(Arc::new(copy));
                 false
             }

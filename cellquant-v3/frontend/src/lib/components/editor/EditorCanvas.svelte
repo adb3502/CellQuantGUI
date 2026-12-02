@@ -7,7 +7,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { showToast } from '$stores/toast';
-	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, openImage, redo, save, undo } from '$lib/editor/core';
+	import { closeImage, edit, fetchTiles, getCells, idsInRect, onCellsReady, onJournalEvent, openImage, redo, save, undo } from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, type EditorAction } from '$lib/editor/keys';
 	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
@@ -68,6 +68,8 @@
 	let renderer: EditorRenderer | null = null;
 	let noWebgl = $state(false);
 	let message = $state<string | null>(null);
+	/** What the person must know about this image's edit journal; stays until another image opens. */
+	let journalNotice = $state<string | null>(null);
 	let opening = $state(false);
 	let band = $state<{ left: number; top: number; width: number; height: number } | null>(null);
 
@@ -204,6 +206,7 @@
 		loadFailed = false;
 		viewOnlyToastShown = false;
 		message = null;
+		journalNotice = null;
 		opening = true;
 		closeEditor();
 		renderer?.setImage(null);
@@ -230,6 +233,12 @@
 		info = opened;
 		handle = opened.handle;
 		setOpened(opened);
+		if (!opened.preview) {
+			journalNotice = opened.journal_notice;
+			if (opened.recovered_edits > 0) {
+				showToast(`Recovered ${opened.recovered_edits} unsaved edit(s) on ${req.condition}/${req.base_name}`, 'info');
+			}
+		}
 		renderer?.setImage(opened);
 		lastDisplay = get(editor).display;
 		if (lastDisplay) renderer?.setDisplay(lastDisplay);
@@ -594,6 +603,7 @@
 	// ── lifecycle ──────────────────────────────────────────
 
 	let unlistenCells: (() => void) | null = null;
+	let unlistenJournal: (() => void) | null = null;
 	let uninstallHooks = () => {};
 	let resizer: ResizeObserver | null = null;
 	let stopDprWatch = () => {};
@@ -662,6 +672,16 @@
 			})
 			.catch(() => {});
 
+		onJournalEvent((ev) => {
+			if (ev.handle !== handle || info?.preview) return;
+			journalNotice = journalNotice ? `${journalNotice} ${ev.message}` : ev.message;
+		})
+			.then((fn) => {
+				if (stopped) fn();
+				else unlistenJournal = fn;
+			})
+			.catch(() => {});
+
 		const unsubscribe = editor.subscribe((s) => {
 			if (s.display && s.display !== lastDisplay) {
 				lastDisplay = s.display;
@@ -697,6 +717,7 @@
 		if (handle !== null) closeImage(handle).catch(() => {});
 		handle = null;
 		unlistenCells?.();
+		unlistenJournal?.();
 		uninstallHooks();
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);
@@ -727,6 +748,9 @@
 			class="select-band"
 			style="left: {band.left}px; top: {band.top}px; width: {band.width}px; height: {band.height}px"
 		></div>
+	{/if}
+	{#if journalNotice}
+		<div class="journal-notice font-ui" role="status" data-testid="journal-notice">{journalNotice}</div>
 	{/if}
 	{#if noWebgl}
 		<div class="canvas-notice font-ui">{NO_WEBGL2}</div>
@@ -779,5 +803,22 @@
 
 	.canvas-error {
 		color: var(--error);
+	}
+
+	.journal-notice {
+		position: absolute;
+		left: 12px;
+		right: 12px;
+		bottom: 12px;
+		padding: 8px 12px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--warning, #d29922);
+		background: var(--bg-elevated);
+		color: var(--text);
+		font-size: 12px;
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+		box-shadow: var(--shadow-dropdown);
+		pointer-events: none;
 	}
 </style>

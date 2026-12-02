@@ -120,6 +120,22 @@ impl History {
         self.redo.len()
     }
 
+    /// The edit an undo would undo next (the one just made or redone).
+    pub fn last_undo(&self) -> Option<&HistoryEntry> {
+        self.undo.last()
+    }
+
+    /// The edit a redo would redo next (the one just undone).
+    pub fn last_redo(&self) -> Option<&HistoryEntry> {
+        self.redo.last()
+    }
+
+    /// No state of the history is known to be the file any more: the store
+    /// is dirty until its next save (edits replayed from a journal).
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
     /// The entry at position `i` of the whole timeline (undo, then redo in redo order).
     fn entry_at(&self, i: usize) -> Option<&HistoryEntry> {
         if i < self.undo.len() {

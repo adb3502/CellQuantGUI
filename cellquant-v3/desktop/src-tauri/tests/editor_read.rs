@@ -146,7 +146,8 @@ fn prepared(mask: &Path, w: u32, h: u32, staged: &Path) -> Prepared {
         mask_path: mask.to_path_buf(),
         mask_exists: mask.exists(),
         mask_fingerprint: fingerprint_of(mask).unwrap(),
-        journal_path: Some(mask.parent().unwrap().join(".edits").join("A1_masks.npy.cqj")),
+        // `<mask dir>/.edits/<mask file>.cqj`, as the engine names it.
+        journal_path: Some(mask.parent().unwrap().join(".edits").join(format!("{}.cqj", mask.file_name().unwrap().to_str().unwrap()))),
         roiset_path: None,
         fiji_image_path: None,
         staged_dir: staged.to_path_buf(),

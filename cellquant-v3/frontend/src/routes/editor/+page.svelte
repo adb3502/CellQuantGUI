@@ -11,6 +11,7 @@
 		fillHoles, cleanSmall
 	} from '$api/client';
 	import { isDesktop } from '$api/base';
+	import { closeAll } from '$lib/editor/core';
 	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
 	import ThumbnailGrid from '$components/viewer/ThumbnailGrid.svelte';
 	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
@@ -27,6 +28,15 @@
 	// origin and is never given an engine URL (those carry the launch token).
 	const desktop = isDesktop();
 	let canvasRef = $state<EditorCanvas | null>(null);
+
+	// Another session (or none): save what the previous one's images hold,
+	// then close every one of them. Edits that cannot be saved stay in their journals.
+	let lastSession: string | null | undefined;
+	$effect(() => {
+		const current = $sessionId;
+		if (desktop && lastSession !== undefined && current !== lastSession) void closeAll().catch(() => {});
+		lastSession = current;
+	});
 
 	// Another condition has its own image sets: the old choice does not carry over.
 	$effect(() => {

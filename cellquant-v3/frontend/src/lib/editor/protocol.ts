@@ -89,6 +89,12 @@ export interface CellsEvent {
 	error: EditorErrorInfo | null;
 }
 
+/** A store's edit journal stopped working (Rust `journal::JOURNAL_EVENT`). */
+export interface JournalEvent {
+	handle: number;
+	message: string;
+}
+
 /** Where a store's saving stands (Rust `save::SaveState`). */
 export type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict';
 

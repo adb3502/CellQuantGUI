@@ -112,7 +112,8 @@ fn prepared(mask: &Path, w: u32, h: u32) -> Prepared {
         mask_path: mask.to_path_buf(),
         mask_exists: mask.exists(),
         mask_fingerprint: fingerprint_of(mask).unwrap(),
-        journal_path: Some(mask.parent().unwrap().join(".edits").join("A1_masks.npy.cqj")),
+        // `<mask dir>/.edits/<mask file>.cqj`, as the engine names it.
+        journal_path: Some(mask.parent().unwrap().join(".edits").join(format!("{}.cqj", mask.file_name().unwrap().to_str().unwrap()))),
         roiset_path: None,
         fiji_image_path: None,
         staged_dir: mask.parent().unwrap().to_path_buf(),
@@ -1065,6 +1066,8 @@ fn perf_delete_merge_undo_2048() {
         und.push(t.elapsed());
         assert!(r.meta.edit_id > 0);
     }
+    // Every one of those actions was journalled (Task 6): the budgets include it.
+    assert!(host.store(h).unwrap().journal().expect("an editable store has a journal").position() >= 450);
     let (d, m, u) = (p95(del), p95(mrg), p95(und));
     eprintln!("perf_delete_merge_undo_2048: p95 delete {d:?}, merge(2) {m:?}, undo {u:?}");
     let budget = Duration::from_millis(3);

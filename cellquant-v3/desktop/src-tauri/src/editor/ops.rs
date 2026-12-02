@@ -163,6 +163,13 @@ pub(crate) fn redo(store: &Store, history: &mut History, edit_ids: &AtomicU64) -
     }
 }
 
+/// Write a history entry's new values (`undo` false) or old values (`undo`
+/// true) into the store, checked against the labels as an undo or redo is
+/// (journal replay). The caller holds the history and tile-batch locks.
+pub(crate) fn replay_entry(store: &Store, entry: &HistoryEntry, undo: bool) -> Result<(), EditorError> {
+    replay(store, entry, undo).map(drop)
+}
+
 /// The result when nothing changed.
 fn nothing(store: &Store, history: &History, message: &str) -> EditResult {
     EditResult {

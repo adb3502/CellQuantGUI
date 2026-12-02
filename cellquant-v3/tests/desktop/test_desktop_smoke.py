@@ -897,6 +897,102 @@ def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset,
     assert json.loads(capsys.readouterr().out)["identity"]["passed"] is True
 
 
+def _sign_in(page):
+    """Sign the admin in on a freshly launched app (the first-run setup is done)."""
+    page.wait_for("!!(document.querySelector('a[href=\"/experiment\"]') || document.querySelector('button.login-btn[type=submit]'))",
+                  "the app or its sign-in form", timeout=90)
+    if page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
+        return
+    page.fill("input#username", ADMIN["username"])
+    page.fill("input#password", ADMIN["password"])
+    page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the sign-in button", timeout=60)
+    page.click_text("button.login-btn[type=submit]", "Sign in")
+    page.wait_for("!!document.querySelector('a[href=\"/experiment\"]')", "the app after signing in", timeout=60)
+
+
+def _open_experiment(page, folder: Path):
+    # Polled: a page that has just signed in may still be between documents.
+    page.wait_for("(() => { const a = document.querySelector('a[href=\"/experiment\"]'); a?.click(); return !!a; })()",
+                  "the experiment link")
+    box = "input[placeholder^='Select experiment folder']"
+    page.wait_for(f"document.querySelector({json.dumps(box)})", "the experiment page")
+    page.fill(box, str(folder))
+    page.eval(f"document.querySelector({json.dumps(box)}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}}))")
+    page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
+
+
+def _journal_records(path: Path) -> int:
+    """How many bytes of records follow a journal's header (0: an empty journal)."""
+    raw = path.read_bytes()
+    assert raw[:4] == b"CQJ1"
+    header_len = int.from_bytes(raw[4:8], "little")
+    json.loads(raw[8:8 + header_len])
+    return len(raw) - 8 - header_len
+
+
+def test_editor_recovers_unsaved_edits_after_the_app_is_killed(app, project):
+    """Delete a cell while the mask cannot be replaced (a handle holds it, so every save fails), kill the
+    whole app, launch it again, open the image: the edit is recovered from the journal, said so, shown,
+    and then saved."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    # The baseline capture before this test signs in again and replaces the window's session: open the
+    # project again (as the person would) before the editor.
+    _open_experiment(page, project.folder)
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=30)
+    before = np.load(mask_file)
+    ids, counts = np.unique(before[before > 0], return_counts=True)
+    cell = int(ids[counts.argmax()])
+    y, x = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(before == cell).argmax(), before.shape))
+    journal = mask_file.parent / ".edits" / f"{mask_file.name}.{ADMIN['username']}.cqj"
+
+    # Python's open() shares read and write but not delete: the engine's replace of the mask fails.
+    holder = open(mask_file, "rb")  # noqa: SIM115 (held across the kill on purpose)
+    try:
+        _click_image(page, x, y)
+        page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+        _key(page, "Delete", "Delete")
+        page.wait_for(f"{SAVE_STATE} === 'error'", "the save to fail while the mask is held", timeout=30)
+        assert _rust_pick(page, x, y) == 0
+        assert journal.is_file() and _journal_records(journal) > 0, "the edit is in the journal"
+        assert np.array_equal(np.load(mask_file), before), "nothing saved"
+        app.close()  # kill the whole process tree: shell, engine, webview
+    finally:
+        holder.close()
+    assert np.array_equal(np.load(mask_file), before)
+    assert journal.is_file()
+
+    App.__init__(app, app.root)  # the same data, cache and webview profile; the fixture still tears it down
+    page = app.page
+    _sign_in(page)
+    _open_experiment(page, project.folder)
+    page.eval("localStorage.setItem('cq.perf', '1')")
+    page.eval("document.querySelector('a[href=\"/editor\"]').click()")
+    page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
+    page.eval("(() => { const s = document.querySelector('select.sidebar-select');"
+              f" s.value = {json.dumps(condition)}; s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    page.wait_for("document.querySelector('button.thumb-card')", "the image thumbnails")
+    page.click_text("button.thumb-card", "")  # the first image, as before the kill
+    toast = f"Recovered 1 unsaved edit(s) on {condition}/{base}"
+    page.wait_for(f"document.body.innerText.includes({json.dumps(toast)})", "the recovery toast", timeout=60)
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+    assert not page.eval("!!document.querySelector('[data-testid=\"journal-notice\"]')"), "nothing else to tell"
+    assert _rust_pick(page, x, y) == 0, "the deleted cell is still deleted"
+    page.wait_for("(async () => (await window.__cqEditor.pick(%f, %f)) === 0)()" % _screen_point(page, x, y),
+                  "the webview to show the recovered edit", timeout=30)
+    # The recovered edit saves like any other.
+    page.wait_for(f"{SAVE_STATE} === 'saved'", "the recovered edit to be saved", timeout=30)
+    after = np.load(mask_file)
+    assert after.dtype == before.dtype and np.array_equal(after, np.where(before == cell, 0, before))
+    assert _journal_records(journal) == 0, "the journal is emptied by the save"
+    assert page.console_errors() == []
+
+
 def test_killing_the_app_takes_the_engine_with_it(app):
     engine = [p for p in app.engine_processes() if p.name().lower().startswith("python")]
     assert engine, f"no engine process under CellQuant.exe: {app.engine_processes()}"
