@@ -17,9 +17,9 @@
 	--cq-line-2: #2F3035;
 	--cq-gutter: #111111;
 	--cq-ink: #E8E8EA;
-	--cq-muted: #A2A4AA;
+	--cq-muted: #A6A8AE; /* mockup #A2A4AA, lightened to 4.5:1 on p3 and selected rows */
 	--cq-faint: #6C6E75;
-	--cq-faint-aa: #8A8C93;
+	--cq-faint-aa: #94969D; /* 4.5:1 on p1 and p2 (review M-1) */
 	--cq-accent: #F2C14E;
 	--cq-accent-soft: rgba(242,193,78,.14);
 	--cq-on-accent: #1B1606;

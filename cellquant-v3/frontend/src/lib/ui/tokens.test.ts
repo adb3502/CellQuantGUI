@@ -29,9 +29,9 @@ const EXPECTED: Record<string, string> = {
 	'--cq-line-2': '#2F3035',
 	'--cq-gutter': '#111111',
 	'--cq-ink': '#E8E8EA',
-	'--cq-muted': '#A2A4AA',
+	'--cq-muted': '#A6A8AE', // mockup #A2A4AA, lightened for 4.5:1 (contrast.test.ts)
 	'--cq-faint': '#6C6E75',
-	'--cq-faint-aa': '#8A8C93',
+	'--cq-faint-aa': '#94969D', // spec #8A8C93 was 4.44:1 on p1
 	'--cq-accent': '#F2C14E',
 	'--cq-accent-soft': 'rgba(242,193,78,.14)',
 	'--cq-on-accent': '#1B1606',
@@ -188,6 +188,47 @@ describe('legacy bridge', () => {
 		expect(html).toMatch(/<html lang="en" class="dark" data-theme="dark">/);
 		expect(html).toMatch(/<meta name="color-scheme" content="dark"/);
 		expect(html).toMatch(/<body[^>]*style="background:#1E1F22"/);
+	});
+});
+
+describe('legacy bridge: readable accent buttons', () => {
+	const appCss = read('src/app.css');
+	// Every unmigrated rule that puts white text on the (now amber) --accent fill.
+	const svelte = import.meta.glob<string>(['/src/routes/**/*.svelte', '/src/lib/components/**/*.svelte'], {
+		query: '?raw',
+		import: 'default',
+		eager: true
+	});
+	const whiteOnAccent: string[] = [];
+	for (const [file, text] of Object.entries(svelte)) {
+		const style = text.slice(Math.max(0, text.indexOf('<style')));
+		for (const m of style.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+			const body = m[2];
+			if (/background(-color)?:\s*var\(--accent\)/.test(body) && /(^|[^-])color:\s*(white|#fff|#ffffff)/i.test(body)) {
+				whiteOnAccent.push(`${file}: ${m[1].trim().replace(/\s+/g, ' ').replace(/:global\((.*)\)/, '$1')}`);
+			}
+		}
+	}
+	const bridgeRule = appCss.match(/\/\* accent-buttons \*\/([^{]+)\{([^}]*)\}/);
+
+	it('finds the unmigrated white-on-amber buttons', () => {
+		expect(whiteOnAccent.length).toBeGreaterThan(10);
+	});
+
+	it('gives every white-on-accent button dark text until its screen migrates', () => {
+		expect(bridgeRule, 'the /* accent-buttons */ rule in app.css').not.toBeNull();
+		expect(bridgeRule![2]).toMatch(/color:\s*var\(--cq-on-accent\)\s*!important/);
+		const selectors = bridgeRule![1];
+		const missing = whiteOnAccent.filter((entry) => {
+			const sel = entry.slice(entry.indexOf(': ') + 2).replace(/^\.image-viewer /, '');
+			return !selectors.includes(sel);
+		});
+		expect(missing).toEqual([]);
+	});
+
+	it('--accent-hover is a distinct colour', () => {
+		expect(tokenValue(appCss, '--accent-hover')).not.toBe('var(--cq-accent)');
+		expect(tokenValue(appCss, '--accent-hover')).toMatch(/var\(--cq-accent\)/);
 	});
 });
 

@@ -29,11 +29,30 @@ describe('no network at runtime', () => {
 	});
 
 	it('the build check finds Google Fonts URLs and remote @imports in emitted files, and passes clean ones', () => {
-		expect(networkFetchesIn('a{}@import url("https://fonts.googleapis.com/css2?family=X");')).toEqual([
+		expect(networkFetchesIn('a{}@import url("https://fonts.googleapis.com/css2?family=X");', 'css')).toEqual([
 			'https://fonts.googleapis.com/css2?family=X'
 		]);
-		expect(networkFetchesIn('src:url(https://fonts.gstatic.com/s/x.woff2)')).toEqual(['https://fonts.gstatic.com/s/x.woff2']);
-		expect(networkFetchesIn('@import url(http://example.org/a.css);')).toEqual(['http://example.org/a.css']);
-		expect(networkFetchesIn("src:url(/_app/immutable/assets/geist-latin-wght-normal.woff2) format('woff2-variations')")).toEqual([]);
+		expect(networkFetchesIn('src:url(https://fonts.gstatic.com/s/x.woff2)', 'css')).toEqual(['https://fonts.gstatic.com/s/x.woff2']);
+		expect(networkFetchesIn('@import url(http://example.org/a.css);', 'css')).toEqual(['http://example.org/a.css']);
+		expect(networkFetchesIn("src:url(/_app/immutable/assets/geist-latin-wght-normal.woff2) format('woff2-variations')", 'css')).toEqual([]);
+		// Google hosts are refused in any emitted file, scripts included.
+		expect(networkFetchesIn('const f="https://fonts.googleapis.com/x"', 'js')).toEqual(['https://fonts.googleapis.com/x']);
+	});
+
+	it.each([
+		['css', '@import"https://example.org/a.css";', 'https://example.org/a.css'], // minified string form
+		['css', "@import 'http://example.org/b.css';", 'http://example.org/b.css'],
+		['css', 'a{background:url(https://cdn.example.org/bg.png)}', 'https://cdn.example.org/bg.png'],
+		['css', "@font-face{src:url('https://example.org/f.woff2')}", 'https://example.org/f.woff2'],
+		['html', '<script src="https://cdn.example.org/x.js"></script>', 'https://cdn.example.org/x.js'],
+		['html', "<link rel=stylesheet href='https://example.org/s.css'>", 'https://example.org/s.css'],
+		['html', '<img src=http://example.org/i.png>', 'http://example.org/i.png']
+	] as const)('the build check refuses remote resources in %s: %s', (kind, text, url) => {
+		expect(networkFetchesIn(text, kind)).toEqual([url]);
+	});
+
+	it('the build check leaves local and data URLs alone', () => {
+		expect(networkFetchesIn('a{background:url(data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>)}', 'css')).toEqual([]);
+		expect(networkFetchesIn('<link href="/_app/x.css"><script src="./_app/y.js">', 'html')).toEqual([]);
 	});
 });

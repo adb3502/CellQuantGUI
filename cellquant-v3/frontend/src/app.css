@@ -21,7 +21,7 @@
   --accent: var(--cq-accent);
   --accent-secondary: var(--cq-accent);
   --accent-soft: var(--cq-accent-soft);
-  --accent-hover: var(--cq-accent);
+  --accent-hover: color-mix(in srgb, var(--cq-accent), var(--cq-ink) 14%);
   --success: var(--cq-ok);
   --success-soft: rgba(107, 212, 154, 0.16);
   --warning: var(--cq-warn);
@@ -53,6 +53,15 @@
   --sidebar-width: 220px;
   --sidebar-collapsed: 64px;
   --header-height: 56px;
+}
+
+/* Unmigrated buttons set white text on --accent, which is amber now (about 1.7:1). Until each
+   screen migrates, they get the primary button's dark-on-amber text (mockup #1B1606).
+   !important: Svelte's scoped selectors are more specific than anything global here. */
+/* accent-buttons */ html.dark :is(.btn-primary, .login-btn, .btn-apply, .collapsible-header .badge,
+  .style-btn.active, .toggle-btn.active, .play-btn, .player-btn.play, .btn-export.primary,
+  .ol-zoom button:hover):not(:disabled) {
+  color: var(--cq-on-accent) !important;
 }
 
 /* ══════════════════════════════════════════════════════════════

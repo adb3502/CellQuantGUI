@@ -95,9 +95,9 @@ All tokens are CSS custom properties on `:root[data-theme="dark"]` in `frontend/
 | `--cq-line-2` | `#2F3035` | Row separators |
 | `--cq-gutter` | `#111111` | 1 px gaps between panels; bar borders |
 | `--cq-ink` | `#E8E8EA` | Primary text |
-| `--cq-muted` | `#A2A4AA` | Secondary text, labels, inactive menu titles |
+| `--cq-muted` | `#A6A8AE` | Secondary text, labels, inactive menu titles (mockup `#A2A4AA`, lightened to reach 4.5:1 on `--cq-p3` and on selected rows) |
 | `--cq-faint` | `#6C6E75` | Non-essential hints only: `kbd` text in tabs, placeholders, disabled (§13) |
-| `--cq-faint-aa` *(added)* | `#8A8C93` | Small text that carries meaning but must recede (column headers, table meta); taken from the mockup's chart `mu` |
+| `--cq-faint-aa` *(added)* | `#94969D` | Small text that carries meaning but must recede (column headers, table meta); the mockup's chart `mu` `#8A8C93` lightened to reach 4.5:1 on `--cq-p1` and `--cq-p2` |
 | `--cq-accent` | `#F2C14E` | Primary buttons, active tool, active workspace underline, current-image dot |
 | `--cq-accent-soft` | `rgba(242,193,78,.14)` | Accent wash |
 | `--cq-on-accent` | `#1B1606` | Text on accent |
@@ -459,7 +459,7 @@ How the budgets are met, as rules for the builder:
 
 **Contrast**
 
-- Essential text meets WCAG AA (4.5:1): `--cq-ink` and `--cq-muted` on every panel fill, and `--cq-faint-aa` (`#8A8C93`) on `--cq-p1` / `--cq-bg`.
+- Essential text meets WCAG AA (4.5:1): `--cq-ink` and `--cq-muted` on every panel fill, and `--cq-faint-aa` (`#94969D`) on `--cq-bg`, `--cq-p0`, `--cq-p1`, `--cq-p2` and the palette fill (checked by `lib/ui/contrast.test.ts`).
 - The mockup's `--cq-faint` (`#6C6E75`, about 2.9:1 on `--cq-p1`) is kept only for text whose meaning is repeated elsewhere or which is inactive: `kbd` hints in tabs, placeholders, disabled controls and the `×` on tabs.
 
 **Target size.** Rows and controls are 20–22 px. This is below WCAG 2.2's 24 px target, by the owner's choice of density. It is mitigated by full keyboard access and by row-wide hit areas.
