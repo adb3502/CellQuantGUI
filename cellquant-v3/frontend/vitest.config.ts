@@ -11,6 +11,9 @@ export default defineConfig({
 	assetsInclude: ['**/*.bin'],
 	test: {
 		environment: 'jsdom',
+		// An unhandled error or rejection fails the run, even when every test passed (this is
+		// vitest's default; it is pinned here so it cannot be switched off quietly).
+		dangerouslyIgnoreUnhandledErrors: false,
 		// Component styles are irrelevant to behaviour tests (and a +page.svelte style module cannot be loaded by id).
 		css: false,
 		include: ['src/**/*.test.ts']

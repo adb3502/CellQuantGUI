@@ -47,7 +47,8 @@
 		const was = collapsed;
 		group.toggle(id);
 		await tick();
-		if (collapsed === was) return; // the shell kept it collapsed
+		// The column may have been unmounted during the tick (re-review N-1).
+		if (!el?.isConnected || collapsed === was) return; // gone, or the shell kept it collapsed
 		const target = collapsed
 			? el.querySelector<HTMLElement>('.cq-dock-expand')
 			: el.querySelector<HTMLElement>(':scope > [role=separator]');

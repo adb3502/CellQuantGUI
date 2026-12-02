@@ -31,6 +31,11 @@ describe('storageKey', () => {
 		expect(storageKey('layout.edit.left', 'login', null)).toBe('cq.v1.layout.edit.left');
 		expect(storageKey('fijiPath', 'user', 'alice')).toBe('cq.v1.fijiPath');
 	});
+
+	it('encodes the login, so no login can name another login\'s keys', () => {
+		expect(storageKey('layout.edit', 'login', 'a.layout')).toBe('cq.v1.u:a%2Elayout.layout.edit');
+		expect(storageKey('x', 'login', 'Saini Lab/µ')).toBe('cq.v1.u:Saini%20Lab%2F%C2%B5.x');
+	});
 });
 
 describe('persisted', () => {
@@ -101,6 +106,16 @@ describe('persisted', () => {
 		expect(get(persisted('reopenLast', true, { validate: (v): v is boolean => typeof v === 'boolean' }))).toBe(false);
 	});
 
+	it('a pagehide writes pending values at once', () => {
+		const s = persisted('recents', [] as string[]);
+		const l = live(s);
+		s.set(['D:\\B']);
+		expect(raw('cq.v1.recents')).toBeNull();
+		window.dispatchEvent(new Event('pagehide'));
+		expect(raw('cq.v1.recents')).toBe('["D:\\\\B"]');
+		l.stop();
+	});
+
 	it('reset() returns to the initial value and removes the key', () => {
 		const s = persisted('palette.recentCommands', [] as string[]);
 		const l = live(s);
@@ -140,6 +155,15 @@ describe('clearPersisted', () => {
 		expect(raw('cq.v1.u:alice.layout.edit.left')).toBeNull();
 		expect(raw('cq.v1.u:alice.layout.edit.panel.cells')).toBeNull();
 		for (const [k, v] of Object.entries(keep)) expect(raw(k), k).toBe(v);
+
+		// Login "a" clearing its layouts must not touch login "a.layout" (re-review Minor).
+		authUser.set(user('a'));
+		localStorage.setItem(storageKey('layout.edit', 'login', 'a.layout'), '9');
+		localStorage.setItem(storageKey('layout.edit', 'login', 'a'), '8');
+		clearPersisted('layout.');
+		expect(raw(storageKey('layout.edit', 'login', 'a'))).toBeNull();
+		expect(raw(storageKey('layout.edit', 'login', 'a.layout'))).toBe('9');
+		authUser.set(user('alice'));
 
 		clearPersisted('layout.'); // every workspace
 		expect(raw('cq.v1.u:alice.layout.editor')).toBeNull();

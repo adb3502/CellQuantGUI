@@ -5,7 +5,7 @@
  * the boxes actually take those sizes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync } from 'svelte';
+import { flushSync, tick } from 'svelte';
 import { cleanup, click, html, key, render } from './test-utils';
 import { arraySource, type Row, type RowSource } from './sources';
 import type { Column } from './VirtualTable.svelte';
@@ -135,7 +135,7 @@ describe('Dock layout', () => {
 		expect(d.target.querySelector('.probe-canvas')).toBe(canvasChild); // the canvas was never re-created
 	});
 
-	it('collapses to its header strip and comes back at the size it had', () => {
+	it('collapses to its header strip and comes back at the size it had', async () => {
 		const d = dock();
 		key(d.splitter('Inspector column'), 'ArrowLeft', { shiftKey: true }); // 350
 		key(d.splitter('Inspector column'), 'Enter');
@@ -150,6 +150,17 @@ describe('Dock layout', () => {
 		click(expand);
 		expect(d.sizeOf('right')).toBe('350px');
 		expect(content.hidden).toBe(false);
+		await tick(); // let the focus move finish before the dock is unmounted
+	});
+
+	it('a column unmounted right after a toggle does not throw (re-review N-1)', async () => {
+		// Before the fix this left an unhandled rejection, which fails the whole vitest run.
+		const d = dock();
+		key(d.splitter('Inspector column'), 'Enter');
+		cleanup();
+		await tick();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(document.querySelector('[data-testid=dock]')).toBeNull();
 	});
 
 	it('double-clicking a splitter puts the default size back', () => {
@@ -324,7 +335,7 @@ describe('Focus when a column collapses or expands (review I-5)', () => {
 });
 
 describe('The shell can collapse side columns without touching the person\'s layout', () => {
-	it('forceCollapsed collapses a column, keeps its saved size and state, and asks before expanding', () => {
+	it('forceCollapsed collapses a column, keeps its saved size and state, and asks before expanding', async () => {
 		const onexpandrequest = vi.fn();
 		const d = dock('edit', { forceCollapsed: ['right'], onexpandrequest });
 		expect(d.sizeOf('right')).toBe('24px');
@@ -335,6 +346,7 @@ describe('The shell can collapse side columns without touching the person\'s lay
 		expect(onexpandrequest).toHaveBeenCalledWith('right');
 		expect(d.sizeOf('right')).toBe('24px'); // still collapsed: the shell decides
 		key(d.splitter('Inspector column'), 'Enter');
+		await tick();
 		expect(onexpandrequest).toHaveBeenCalledTimes(2);
 		expect(d.saved()).toBeNull(); // nothing written
 

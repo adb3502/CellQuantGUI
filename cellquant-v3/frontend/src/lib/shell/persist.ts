@@ -19,8 +19,12 @@ const DEBOUNCE_MS = 200;
 
 export type PersistScope = 'login' | 'user';
 
+/** A login as it appears in a key: percent-encoded, dots included, so it can never contain the
+ * "." that separates it from the key (login "a" must not be a prefix of login "a.layout"). */
+const encodeLogin = (login: string) => encodeURIComponent(login).replace(/\./g, '%2E');
+
 export function storageKey(key: string, scope: PersistScope, login: string | null): string {
-	return scope === 'login' && login ? `${PREFIX}u:${login}.${key}` : `${PREFIX}${key}`;
+	return scope === 'login' && login ? `${PREFIX}u:${encodeLogin(login)}.${key}` : `${PREFIX}${key}`;
 }
 
 // Values whose write failed; read before storage so the session keeps them.
