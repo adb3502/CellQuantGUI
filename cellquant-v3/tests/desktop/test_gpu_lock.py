@@ -285,6 +285,8 @@ def test_queue_gpu_task_error_frees_locals_before_lock_release(data_dir, monkeyp
 
 
 def test_failing_lock_release_still_frees_the_thread_guard(data_dir, monkeypatch):
+    # data_dir points CELLQUANT_DATA_DIR at a temp dir for the whole test; only
+    # the patched lock factory is restored (monkeypatch.context), never the env.
     real_new_lock = gpu_lock._new_lock
 
     class Boom:
@@ -298,13 +300,16 @@ def test_failing_lock_release_still_frees_the_thread_guard(data_dir, monkeypatch
             self._inner.release()
             raise OSError("release failed")
 
-    monkeypatch.setattr(gpu_lock, "_new_lock", lambda: Boom(real_new_lock()))
-    with pytest.raises(OSError):
-        with gpu_slot("alice", "segmentation"):
-            pass
-    monkeypatch.undo()
-    # The next GPU task in this engine must not wait forever.
-    with gpu_slot("bob", "segmentation", poll=0.05):
+    with monkeypatch.context() as m:
+        m.setattr(gpu_lock, "_new_lock", lambda: Boom(real_new_lock()))
+        with pytest.raises(OSError):
+            with gpu_slot("alice", "segmentation"):
+                pass
+    assert str(paths.gpu_lock_path()).startswith(str(data_dir))
+    # The next GPU task in this engine must not wait forever: if the thread
+    # guard leaked, this would poll until cancelled.
+    waited = time.monotonic()
+    with gpu_slot("bob", "segmentation", poll=0.05, is_cancelled=lambda: time.monotonic() - waited > 3):
         assert read_holder()["login"] == "bob"
 
 

@@ -10,6 +10,13 @@ import { setEngineForTest, type EngineInfo } from '$api/base';
 import { sessionId } from '$stores/session';
 import { conditions } from '$stores/experiment';
 import { toasts } from '$stores/toast';
+import { segRunning, segTaskId, nellieRunning as segNellieRunning } from '$stores/segmentation';
+import { nellieRunning, nellieTaskId } from '$stores/nellie';
+import { quantRunning, quantTaskId } from '$stores/quantification';
+import { trackTaskId } from '$stores/tracking';
+import { videoTaskId } from '$stores/video';
+import { sabetagalTaskId } from '$stores/sabetagal';
+import { activeTaskId } from '$stores/progress';
 import { ENGINE_RESTARTED_NOTICE, watchEngineRestart } from './engineRestart';
 
 const info = (state: EngineInfo['state'], base_url = ''): EngineInfo => ({
@@ -43,8 +50,23 @@ describe('watchEngineRestart', () => {
 		setEngineForTest(info('Ready', 'http://127.0.0.1:5000'));
 		sessionId.set('abc');
 		conditions.set([{ name: 'ctrl' } as never]);
+		segRunning.set(true);
+		segTaskId.set('s1');
+		segNellieRunning.set(true);
+		nellieRunning.set(true);
+		nellieTaskId.set('n1');
+		quantRunning.set(true);
+		quantTaskId.set('q1');
+		trackTaskId.set('t1');
+		videoTaskId.set('v1');
+		sabetagalTaskId.set('b1');
+		activeTaskId.set('a1');
 		setEngineForTest(info('Starting'));
 		setEngineForTest(info('Ready', 'http://127.0.0.1:5001'));
+		expect([get(segRunning), get(segNellieRunning), get(nellieRunning), get(quantRunning)]).toEqual([false, false, false, false]);
+		for (const s of [segTaskId, nellieTaskId, quantTaskId, trackTaskId, videoTaskId, sabetagalTaskId, activeTaskId]) {
+			expect(get(s)).toBeNull();
+		}
 		expect(get(sessionId)).toBeNull();
 		expect(get(conditions)).toEqual([]);
 		expect(gotoMock).toHaveBeenCalledWith('/experiment');

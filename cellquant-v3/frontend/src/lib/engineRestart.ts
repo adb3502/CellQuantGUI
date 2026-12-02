@@ -23,6 +23,13 @@ import {
 	setProjectAccess
 } from '$stores/experiment';
 import { showToast } from '$stores/toast';
+import { resetSegState } from '$stores/segmentation';
+import { resetNellieState } from '$stores/nellie';
+import { quantRunning, quantTaskId } from '$stores/quantification';
+import { trackTaskId } from '$stores/tracking';
+import { videoTaskId } from '$stores/video';
+import { sabetagalTaskId } from '$stores/sabetagal';
+import { activeTaskId } from '$stores/progress';
 
 export const ENGINE_RESTARTED_NOTICE =
 	'The analysis engine restarted. Open your folder again to continue.';
@@ -37,6 +44,11 @@ function forgetOpenFolder(): void {
 	excludedUndoStack.set([]);
 	excludedReasons.set(new Map());
 	setProjectAccess({});
+	// Jobs that were running died with the engine: unstick their pages.
+	resetSegState();
+	resetNellieState();
+	quantRunning.set(false);
+	for (const id of [quantTaskId, trackTaskId, videoTaskId, sabetagalTaskId, activeTaskId]) id.set(null);
 }
 
 /** Start watching; returns a function that stops. */
