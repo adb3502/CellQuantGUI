@@ -64,7 +64,7 @@
 					tileUrlFunction(tileCoord: number[]) {
 						const z = tileCoord[0];
 						const col = tileCoord[1];
-						const row = -(tileCoord[2] + 1);
+						const row = tileCoord[2];
 						if (row < 0 || col < 0) return '';
 						return maskTileUrl(sessionId, condition, baseName, z, col, row);
 					},
