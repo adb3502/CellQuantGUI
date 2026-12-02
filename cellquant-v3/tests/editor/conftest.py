@@ -1,0 +1,151 @@
+"""Shared fixtures for the ROI editor engine tests."""
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+import tifffile
+from fastapi.testclient import TestClient
+
+from cellquant.api.app import create_app
+from cellquant.api.dependencies import get_session_manager
+from cellquant.auth import current, database
+from cellquant.editor import pyramid
+
+API = "/api/v1"
+ME = "bob"
+CHILD = Path(__file__).resolve().parents[1] / "desktop" / "project_holder_child.py"
+SRC = Path(__file__).resolve().parents[2] / "src"
+CONDITIONS = ("c1", "c2")
+BASES = ("A1", "A2")
+CHANNELS = ("DAPI", "GFP")
+SHAPE = (200, 300)  # height, width
+
+
+def make_mask(shape=SHAPE) -> np.ndarray:
+    """Deterministic cell mask: three rectangles labelled 1..3."""
+    m = np.zeros(shape, np.int32)
+    m[10:40, 10:50] = 1
+    m[60:100, 120:170] = 2
+    m[150:190, 200:280] = 3
+    return m
+
+
+def make_images(folder: Path) -> None:
+    """Two conditions x two image sets x two u16 channels, A1 with a saved mask."""
+    rng = np.random.default_rng(7)
+    for cond in CONDITIONS:
+        (folder / cond).mkdir(parents=True)
+        for base in BASES:
+            for ch in CHANNELS:
+                img = rng.integers(0, 4000, SHAPE).astype(np.uint16)
+                tifffile.imwrite(folder / cond / f"{base}_{ch}.tif", img)
+    out = output_of(folder)
+    for cond in CONDITIONS:
+        masks = out / "masks" / cond
+        masks.mkdir(parents=True)
+        np.save(masks / "A1_masks.npy", make_mask())
+
+
+def output_of(folder: Path) -> Path:
+    return folder.parent / f"{folder.name}_output"
+
+
+def snapshot(folder: Path) -> dict:
+    """Every file and folder under ``folder`` with its size and mtime."""
+    out = {}
+    for p in sorted(folder.rglob("*")):
+        st = p.stat()
+        out[str(p.relative_to(folder))] = (p.is_dir(), st.st_size, st.st_mtime_ns)
+    return out
+
+
+def open_project(client, folder: Path) -> str:
+    """Scan ``folder`` and fix the nuclear channel: c1 has one, c2 does not."""
+    r = client.post(f"{API}/experiments/scan", json={"path": str(folder)})
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    session = get_session_manager().find_session(sid)
+    session.conditions["c1"]["nuclear_suffix"] = "DAPI"
+    session.conditions["c2"]["nuclear_suffix"] = None
+    return sid
+
+
+def get_prepare(client, sid, cond, base, kind="cell") -> dict:
+    r = client.get(f"{API}/editor/{sid}/prepare",
+                   params={"condition": cond, "base_name": base, "kind": kind})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def prepare_raw(client, sid, cond, base, kind="cell"):
+    return client.get(f"{API}/editor/{sid}/prepare",
+                      params={"condition": cond, "base_name": base, "kind": kind})
+
+
+@pytest.fixture
+def engine_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
+    monkeypatch.setenv("CELLQUANT_CACHE_DIR", str(tmp_path / "local cache"))
+    for var in ("CELLQUANT_DB", "JWT_SECRET", "CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS",
+                "CELLQUANT_LAUNCH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    database._WAL_ENABLED.clear()
+    current.set_current_login(ME)
+    with TestClient(create_app()) as c:
+        yield c
+        pyramid.wait_idle()
+    get_session_manager().release_all_locks()
+    current.set_current_login(None)
+
+
+@pytest.fixture
+def tiny_files(tmp_path):
+    folder = tmp_path / "Saini Lab" / "plate 1"
+    make_images(folder)
+    return folder
+
+
+@pytest.fixture
+def tiny_project(engine_client, tiny_files):
+    """(client, session_id, output_dir) of a scanned, writable tiny project."""
+    sid = open_project(engine_client, tiny_files)
+    yield engine_client, sid, output_of(tiny_files)
+
+
+@pytest.fixture
+def holder():
+    """Start another process holding a project's output folder: ``holder(out, "alice")``.
+
+    Call it before scanning, or the scan holds the folder first.
+    """
+    procs = []
+
+    def start(output_dir: Path, login: str = "alice"):
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
+        proc = subprocess.Popen(
+            [sys.executable, str(CHILD), str(output_dir), login, "60"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        procs.append(proc)
+        ready = threading.Event()
+
+        def watch():
+            for line in proc.stdout:
+                if line.strip() == "ready":
+                    ready.set()
+
+        threading.Thread(target=watch, daemon=True).start()
+        assert ready.wait(20), "child never took the project lock"
+        return proc
+
+    yield start
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(10)
+        proc.stdout.close()
+        proc.stderr.close()

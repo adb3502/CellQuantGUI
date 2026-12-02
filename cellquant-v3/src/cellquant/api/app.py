@@ -12,6 +12,7 @@ from cellquant.api.launch_token import install_launch_token
 from cellquant.api.read_only import install_read_only_guard
 from cellquant.api.middleware import setup_middleware
 from cellquant.api.routers import (
+    editor,
     experiments,
     export,
     images,
@@ -29,10 +30,27 @@ from cellquant.api.routers import (
 from cellquant.api.routers import auth, admin, projects
 
 
+def _start_pyramid_prune() -> None:
+    """Trim the editor's pyramid cache once, off the startup path."""
+    import os
+    import threading
+
+    from cellquant.editor.pyramid import prune_pyramid_cache
+
+    try:
+        cap = int(float(os.environ.get("CELLQUANT_PYRAMID_CACHE_GB", "20")) * 1_000_000_000)
+    except ValueError:
+        cap = 20 * 1_000_000_000
+    threading.Thread(
+        target=prune_pyramid_cache, args=(cap,), daemon=True, name="pyramid-prune"
+    ).start()
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     from cellquant.auth.database import init_db
     await init_db()
+    _start_pyramid_prune()
     yield
 
 
@@ -63,6 +81,7 @@ def create_app() -> FastAPI:
     app.include_router(projects.router, prefix=prefix)
     app.include_router(experiments.router, prefix=prefix)
     app.include_router(images.router, prefix=prefix)
+    app.include_router(editor.router, prefix=prefix)
     app.include_router(segmentation.router, prefix=prefix)
     app.include_router(tracking.router, prefix=prefix)
     app.include_router(video.router, prefix=prefix)

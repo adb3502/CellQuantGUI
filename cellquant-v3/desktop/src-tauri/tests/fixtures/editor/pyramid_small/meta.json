@@ -1,0 +1,1 @@
+{"version": 1, "width": 1300, "height": 700, "dtype": "u16", "tile": 512, "levels": [{"width": 1300, "height": 700, "cols": 3, "rows": 2}, {"width": 650, "height": 350, "cols": 2, "rows": 1}, {"width": 325, "height": 175, "cols": 1, "rows": 1}], "display_min": 136.0, "display_max": 3260.0, "source": "ramp"}

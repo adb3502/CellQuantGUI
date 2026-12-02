@@ -97,3 +97,24 @@ def cache_dir() -> Path:
         local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(local) / "CellQuant" / "cache"
     return Path.home() / ".cache" / "cellquant"
+
+
+def _cache_subdir(name: str) -> Path:
+    path = cache_dir() / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def pyramid_cache_dir() -> Path:
+    """Tiled image pyramids for the ROI editor, created if missing."""
+    return _cache_subdir("pyramids")
+
+
+def staged_dir() -> Path:
+    """Edited masks waiting to be written to a project, created if missing."""
+    return _cache_subdir("editor-staged")
+
+
+def tracked_cache_dir() -> Path:
+    """Tracked time-lapse masks written out for the editor, created if missing."""
+    return _cache_subdir("tracked")

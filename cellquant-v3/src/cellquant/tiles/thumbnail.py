@@ -7,13 +7,11 @@ import numpy as np
 from PIL import Image
 
 
-def imagej_auto_contrast(img: np.ndarray) -> np.ndarray:
-    """
-    ImageJ-style auto brightness/contrast.
+def imagej_auto_limits(img: np.ndarray) -> tuple[float, float]:
+    """The (low, high) intensities ImageJ's "Auto" button would pick.
 
-    Uses 0.35% saturation on each side — same algorithm as
-    ImageJ's "Auto" button in Brightness/Contrast dialog.
-    Returns uint8 ready for display.
+    0.35% saturation on each side. For a flat image the percentiles collapse,
+    so the full min/max range is used; if that is flat too, low == high.
     """
     img_float = img.astype(np.float64)
 
@@ -22,10 +20,22 @@ def imagej_auto_contrast(img: np.ndarray) -> np.ndarray:
     if p_high <= p_low:
         p_low = img_float.min()
         p_high = img_float.max()
+    return float(p_low), float(p_high)
+
+
+def imagej_auto_contrast(img: np.ndarray) -> np.ndarray:
+    """
+    ImageJ-style auto brightness/contrast.
+
+    Uses 0.35% saturation on each side — same algorithm as
+    ImageJ's "Auto" button in Brightness/Contrast dialog.
+    Returns uint8 ready for display.
+    """
+    p_low, p_high = imagej_auto_limits(img)
     if p_high <= p_low:
         return np.zeros(img.shape, dtype=np.uint8)
 
-    normalized = (img_float - p_low) / (p_high - p_low)
+    normalized = (img.astype(np.float64) - p_low) / (p_high - p_low)
     return (np.clip(normalized, 0.0, 1.0) * 255).astype(np.uint8)
 
 
