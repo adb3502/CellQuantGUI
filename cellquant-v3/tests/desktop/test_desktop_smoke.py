@@ -1,0 +1,488 @@
+"""End-to-end smoke test of the desktop app: the real Tauri shell, its Python engine, the real UI.
+
+Slow (`pytest -m slow tests/desktop/test_desktop_smoke.py`). It launches the *debug build* of the shell,
+so build that first (this embeds the frontend, which a plain `cargo build` does not):
+
+    cd desktop && npm run tauri build -- --debug --no-bundle      # -> src-tauri\\target\\debug\\CellQuant.exe
+
+and it needs no other CellQuant window open (the app is single-instance).
+
+Everything the app writes goes to a temp directory: the shell is pointed at it through CELLQUANT_DATA_DIR,
+CELLQUANT_LOG_DIR and CELLQUANT_CACHE_DIR, the WebView2 profile through WEBVIEW2_USER_DATA_FOLDER, and the
+engine is the development interpreter (CELLQUANT_DEV_PYTHON / CELLQUANT_DEV_SRC), so nothing under
+%ProgramData%\\CellQuant or %LOCALAPPDATA%\\CellQuant is touched. The UI is driven over the Chrome DevTools
+Protocol that WebView2 exposes with --remote-debugging-port (a minimal client on `websockets`, no Playwright).
+The datasets the tests analyse are always copies in the temp directory.
+"""
+import ctypes
+import importlib.util
+import itertools
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from ctypes import wintypes
+from pathlib import Path
+
+import pytest
+
+PROJECT = Path(__file__).resolve().parents[2]
+EXE = PROJECT / "desktop" / "src-tauri" / "target" / "debug" / "CellQuant.exe"
+MODELS = PROJECT / "dist" / "models"
+BUILD = r"cd desktop && npm run tauri build -- --debug --no-bundle  (builds the frontend and src-tauri\target\debug\CellQuant.exe)"
+
+try:
+    import psutil
+    from websockets.sync.client import connect as ws_connect
+except ImportError as missing:  # the reference venv has both
+    psutil = ws_connect = None
+    DRIVER_MISSING = f"needs {missing.name} (pip install psutil websockets)"
+else:
+    DRIVER_MISSING = None
+
+
+def _stale() -> str | None:
+    newest = max(
+        [p.stat().st_mtime for p in (PROJECT / "desktop" / "src-tauri" / "src").glob("*.rs")]
+        + [(PROJECT / "desktop" / "src-tauri" / "tauri.conf.json").stat().st_mtime]
+    )
+    return f"{EXE.name} is older than the shell sources: rebuild: {BUILD}" if EXE.stat().st_mtime < newest else None
+
+
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(sys.platform != "win32", reason="the desktop app is Windows-only"),
+    pytest.mark.skipif(DRIVER_MISSING is not None, reason=DRIVER_MISSING or ""),
+    pytest.mark.skipif(not EXE.exists(), reason=f"build the debug app first: {BUILD}"),
+]
+
+ADMIN = {"username": "smoke-admin", "email": "smoke@example.com", "password": "smoke-pass-123"}
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _window_titles(pid: int) -> list[str]:
+    """Titles of the visible top-level windows of a process."""
+    user32 = ctypes.windll.user32
+    titles = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            titles.append(buf.value)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return titles
+
+
+class Page:
+    """A page in the app's webview, driven over the DevTools protocol."""
+
+    def __init__(self, ws_url: str):
+        self.ws = ws_connect(ws_url, max_size=None)
+        self._ids = itertools.count(1)
+        self.events: list[dict] = []
+        for domain in ("Runtime.enable", "Page.enable", "Log.enable", "Network.enable"):
+            self.call(domain)
+
+    def call(self, method: str, **params):
+        ident = next(self._ids)
+        self.ws.send(json.dumps({"id": ident, "method": method, "params": params}))
+        while True:
+            message = json.loads(self.ws.recv(timeout=60))
+            if message.get("id") == ident:
+                if "error" in message:
+                    raise RuntimeError(f"{method}: {message['error']}")
+                return message["result"]
+            self.events.append(message)
+
+    def pump(self, seconds: float):
+        """Collect events for a while."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                self.events.append(json.loads(self.ws.recv(timeout=max(0.05, end - time.monotonic()))))
+            except TimeoutError:
+                return
+
+    def eval(self, expression: str):
+        # Not Python's eval(): sends a JS expression, written in this test file, to the app's own
+        # webview (Runtime.evaluate) to read or drive the UI under test.
+        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in result:
+            raise RuntimeError(f"{expression[:80]}: {result['exceptionDetails'].get('exception', {}).get('description')}")
+        return result["result"].get("value")
+
+    def wait_for(self, expression: str, what: str, timeout: float = 60):
+        """Poll a JS expression until it is truthy; returns its value."""
+        end = time.monotonic() + timeout
+        value = None
+        while time.monotonic() < end:
+            try:
+                value = self.eval(expression)
+            except RuntimeError:
+                value = None  # the page is between documents
+            if value:
+                return value
+            time.sleep(0.25)
+        raise AssertionError(f"timed out after {timeout:.0f} s waiting for {what}; page text: {self.text()[:300]!r}")
+
+    def text(self) -> str:
+        try:
+            return self.eval("document.body ? document.body.innerText : ''") or ""
+        except RuntimeError:
+            return ""
+
+    def fill(self, selector: str, value: str):
+        """Type into an input the way Svelte's bind:value hears it."""
+        self.eval(
+            "(() => { const el = document.querySelector(%s); if (!el) throw new Error('no ' + %s);"
+            " Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, %s);"
+            " el.dispatchEvent(new Event('input', {bubbles: true})); })()"
+            % (json.dumps(selector), json.dumps(selector), json.dumps(value))
+        )
+
+    def click_text(self, selector: str, text: str):
+        """Click the first enabled element matching `selector` whose text starts with `text`."""
+        self.eval(
+            "(() => { const el = [...document.querySelectorAll(%s)].find(e => e.innerText.trim().startsWith(%s) && !e.disabled);"
+            " if (!el) throw new Error('no enabled ' + %s + ' with ' + %s); el.click(); })()"
+            % tuple(json.dumps(x) for x in (selector, text, selector, text))
+        )
+
+    def responses(self, pattern: str) -> list[tuple[int, str]]:
+        """(status, url) of every response seen so far whose URL matches the regular expression."""
+        return [(e["params"]["response"]["status"], e["params"]["response"]["url"])
+                for e in self.events
+                if e.get("method") == "Network.responseReceived" and re.search(pattern, e["params"]["response"]["url"])]
+
+    def wait_for_responses(self, pattern: str, what: str, timeout: float = 60) -> list[tuple[int, str]]:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.pump(0.5)
+            found = self.responses(pattern)
+            if found:
+                return found
+            if time.monotonic() > end:
+                break
+        raise AssertionError(f"no engine response for {what} (/{pattern}/) within {timeout:.0f} s")
+
+    def console_errors(self) -> list[str]:
+        """console.error calls, uncaught exceptions and error-level log entries seen so far."""
+        errors = []
+        for event in self.events:
+            kind, params = event.get("method"), event.get("params", {})
+            if kind == "Runtime.consoleAPICalled" and params.get("type") == "error":
+                errors.append(" ".join(str(a.get("value", a.get("description", ""))) for a in params["args"]))
+            elif kind == "Runtime.exceptionThrown":
+                errors.append(params["exceptionDetails"].get("exception", {}).get("description", "exception"))
+            elif kind == "Log.entryAdded" and params["entry"].get("level") == "error":
+                errors.append(f"{params['entry'].get('url', '')}: {params['entry'].get('text', '')}")
+        return errors
+
+
+class App:
+    """A launched debug CellQuant with everything it writes under `root`."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.data, self.logs, self.cache = root / "data", root / "logs", root / "cache"
+        self.port = _free_port()
+        env = dict(
+            os.environ,
+            CELLQUANT_DATA_DIR=str(self.data),
+            CELLQUANT_LOG_DIR=str(self.logs),
+            CELLQUANT_CACHE_DIR=str(self.cache),
+            CELLQUANT_DEV_PYTHON=sys.executable,
+            CELLQUANT_DEV_SRC=str(PROJECT / "src"),
+            WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),
+            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
+        )
+        for inherited in ("CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS", "CELLQUANT_LAUNCH_TOKEN", "JWT_SECRET"):
+            env.pop(inherited, None)
+        # No inherited pipes: the webview's helper processes outlive the app for a moment and would
+        # keep a pytest-capturing parent's pipes open.
+        self.proc = subprocess.Popen([str(EXE)], env=env, cwd=root, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._seen: dict[int, "psutil.Process"] = {}
+        self.root_proc = psutil.Process(self.proc.pid)
+        self.page = Page(self._page_url())
+
+    def _page_url(self, timeout: float = 60) -> str:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise AssertionError(f"CellQuant.exe exited with {self.proc.returncode} while starting")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=1) as resp:
+                    pages = [t for t in json.load(resp) if t["type"] == "page"]
+            except OSError:
+                pages = []
+            if pages:
+                return pages[0]["webSocketDebuggerUrl"]
+            time.sleep(0.3)
+        raise AssertionError("the webview never offered a debugging page")
+
+    def engine_processes(self) -> list:
+        """Everything the app started other than itself (the engine, and its own children)."""
+        try:
+            children = self.root_proc.children(recursive=True)
+        except psutil.NoSuchProcess:
+            return []
+        self._seen.update((c.pid, c) for c in children)
+        return children
+
+    def close(self):
+        """Kill the whole tree, whatever state it is in."""
+        self.engine_processes()
+        victims = list(self._seen.values()) + [self.root_proc]
+        for proc in victims:
+            try:
+                proc.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(victims, timeout=10)
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory):
+    if _stale():
+        pytest.skip(_stale())
+    # tasklist, not psutil.process_iter: enumerating every process through psutil can take minutes on a busy machine
+    listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CellQuant.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=30).stdout
+    running = re.findall(r'"CellQuant\.exe","(\d+)"', listing, re.IGNORECASE)
+    if running:
+        pytest.skip(f"CellQuant.exe is already running (pid {running}); the app is single-instance")
+    root = tmp_path_factory.mktemp("cq smoke")  # a path with a space, as on real machines
+    models = root / "data" / "models"
+    if (MODELS / "cpsam").exists():
+        # The dev engine looks for model weights in <data dir>\models; a junction shares the built ones
+        # without copying 1.2 GB. Removed with os.rmdir, which unlinks a junction and never recurses.
+        models.parent.mkdir(parents=True)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(models), str(MODELS)], check=True, capture_output=True)
+    launched = App(root)
+    try:
+        yield launched
+    finally:
+        launched.close()
+        if models.exists():
+            os.rmdir(models)
+
+
+# ── first run ──────────────────────────────────────────────────────
+
+
+def test_window_is_titled_cellquant(app):
+    app.page.wait_for("document.readyState === 'complete' && location.protocol !== 'about:'", "the app page")
+    assert "CellQuant" in _window_titles(app.proc.pid)
+    assert app.page.eval("document.title").startswith("CellQuant")
+    assert app.page.eval("location.origin") == "http://tauri.localhost"  # the embedded frontend, not a dev server
+
+
+def test_first_run_offers_admin_setup(app):
+    app.page.wait_for("document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
+                      "the admin-setup form (needs the engine to come up)", timeout=90)
+    for field in ("username", "email", "password", "confirm"):
+        assert app.page.eval(f"!!document.querySelector('input#{field}')"), field
+
+
+def test_creating_the_admin_lands_in_the_app(app):
+    page = app.page
+    page.fill("input#username", ADMIN["username"])
+    page.fill("input#email", ADMIN["email"])
+    page.fill("input#password", ADMIN["password"])
+    page.fill("input#confirm", ADMIN["password"])
+    page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the submit button")
+    page.click_text("button.login-btn[type=submit]", "Create account")
+    page.wait_for("location.pathname !== '/login'", "leaving the login page", timeout=30)
+    shell = page.wait_for("document.querySelector('header, nav, aside') ? location.pathname : ''", "the app shell")
+    assert shell.startswith("/experiment")
+    assert ADMIN["username"] in page.text()
+    assert page.console_errors() == []
+
+
+def test_engine_log_is_written_under_the_log_dir(app):
+    logs = sorted(app.logs.glob("engine-*.log"))
+    assert logs, f"no engine log in {app.logs}: {list(app.logs.glob('*'))}"
+    assert re.fullmatch(r"engine-\d{8}\.log", logs[-1].name)
+    assert logs[-1].stat().st_size > 0
+    assert (app.data / "cellquant.db").is_file()  # the engine used the temp data dir, not %ProgramData%
+
+
+# ── a real project: analysis, mask editor, export ─────────────────
+# These run the engine's Cellpose on the GPU for a minute or two, on a *copy* of two images of a test dataset.
+# They need CELLQUANT_TEST_DATASET (a folder of condition subfolders of TIFFs; `<repo>/test dataset` is
+# used if it exists), the built models (dist/models) and CUDA, and skip otherwise.
+#
+# Downloads, observed by hand with the default WebView2 profile (no behaviour override): the CSV/Excel buttons
+# make a blob download that WebView2 saves silently, with no Save-As prompt, to the user's Downloads folder
+# (numbered if the name exists), so the file is produced but the app shows nothing about where it went. The
+# export test below overrides the destination (Page.setDownloadBehavior) so it never writes to Downloads.
+
+CHANNEL_SUFFIX = re.compile(r"_w\d+(?=\.tiff?$)", re.IGNORECASE)
+
+
+def _dataset() -> Path | None:
+    configured = os.environ.get("CELLQUANT_TEST_DATASET")
+    for candidate in ([Path(configured)] if configured else []) + [PROJECT.parent / "test dataset"]:
+        if candidate.is_dir() and any(d.is_dir() and any(d.glob("*.tif*")) for d in candidate.iterdir()):
+            return candidate
+    return None
+
+
+def _live_skip_reason() -> str | None:
+    if _dataset() is None:
+        return "set CELLQUANT_TEST_DATASET to a folder of condition subfolders of TIFFs (it is copied, never used in place)"
+    if not (MODELS / "cpsam").exists():
+        return "the Cellpose model weights are not built (dist/models; scripts/build-engine.ps1)"
+    probe = subprocess.run([sys.executable, "-c", "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 3)"],
+                           capture_output=True, timeout=120)
+    return None if probe.returncode == 0 else "the analysis needs a CUDA GPU"
+
+
+def copy_subset(source: Path, destination: Path, conditions: int = 2) -> int:
+    """Copy one image set (all its channels) of each of the first `conditions` condition folders."""
+    copied = 0
+    for folder in sorted(d for d in source.iterdir() if d.is_dir() and any(d.glob("*.tif*")))[:conditions]:
+        files = sorted(folder.glob("*.tif*"))
+        first = CHANNEL_SUFFIX.sub("", files[0].name)
+        (destination / folder.name).mkdir(parents=True)
+        for f in files:
+            if CHANNEL_SUFFIX.sub("", f.name) == first:
+                shutil.copy2(f, destination / folder.name / f.name)
+        copied += 1
+    return copied
+
+
+class Project:
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.output = folder.parent / f"{folder.name}_output"  # where the app puts a scan's output by default
+
+    def exported_csvs(self) -> list[Path]:
+        return sorted((self.output / "exports").glob("ctcf_results_*.csv"))
+
+
+@pytest.fixture(scope="module")
+def project(app):
+    """Two images copied to the temp dir, scanned and analysed through the UI."""
+    reason = _live_skip_reason()
+    if reason:
+        pytest.skip(reason)
+    page = app.page
+    folder = app.root / "my data" / "test dataset"  # a copy, in a path with spaces
+    assert copy_subset(_dataset(), folder) == 2
+
+    page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
+    box = "input[placeholder^='Select experiment folder']"
+    page.wait_for(f"document.querySelector({json.dumps(box)})", "the experiment page")
+    page.fill(box, str(folder))
+    page.eval(f"document.querySelector({json.dumps(box)}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}}))")
+    page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
+
+    page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
+                  "the Run Analysis button")
+    page.click_text("button", "Run Analysis")
+    page.wait_for("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Run Analysis').length > 1",
+                  "the confirmation dialog")
+    page.click_text("button", "Run Analysis")  # the dialog comes first in the DOM, the page button stays behind it
+    page.wait_for("/\\d+ outliers flagged/.test(document.body.innerText)", "segmentation and quantification to finish",
+                  timeout=600)
+    return Project(folder)
+
+
+def test_analysis_runs_on_a_copy_of_the_dataset(app, project):
+    assert not re.search(r"failed|traceback", app.page.text(), re.IGNORECASE)
+    masks = [m for m in (project.output / "masks").glob("*/*_masks.npy") if not m.name.endswith("_nuclear_masks.npy")]
+    assert len(masks) == 2  # one per image set (the nuclear masks beside them are a preview by-product)
+    assert (project.output / "results" / "ctcf_results.parquet").is_file()
+    assert app.page.console_errors() == []
+
+
+def test_editor_shows_the_image_and_its_mask_overlay(app, project):
+    page = app.page
+    page.events.clear()
+    page.eval("document.querySelector('a[href=\"/editor\"]').click()")
+    page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
+    page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
+              " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    page.wait_for("document.querySelector('button.thumb-card')", "the image thumbnails")
+    page.click_text("button.thumb-card", "")
+    images = page.wait_for_responses(r"/images/.+/tile/\d+/\d+_\d+\.png", "image tiles")
+    masks = page.wait_for_responses(r"/masks/.+/tile/\d+/\d+_\d+\.png", "mask tiles")
+    page.pump(2)  # let the rest of the visible tiles arrive
+    tiles = page.responses(r"/(images|masks)/.+/tile/\d+/\d+_\d+\.png")
+    assert images and masks and all(status == 200 for status, _ in tiles), tiles
+    cells = page.wait_for("(document.querySelector('.mask-info')?.innerText.match(/(\\d+) cells/) || [])[1]", "the cell count")
+    assert int(cells) > 0
+    assert page.eval("document.querySelector('.image-viewer canvas')?.width") > 0
+    assert page.console_errors() == []
+
+
+def test_results_export_downloads_a_file(app, project, tmp_path):
+    page = app.page
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    page.call("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    page.eval("document.querySelector('a[href=\"/results\"]').click()")
+    page.wait_for("document.body.innerText.includes('TOTAL CELLS')", "the results page")
+    page.events.clear()
+    page.click_text("button", "CSV")
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not any(f.suffix == ".csv" and f.stat().st_size for f in downloads.glob("*")):
+        page.pump(0.5)
+    saved = [f for f in downloads.glob("*") if f.suffix == ".csv"]
+    assert len(saved) == 1, f"the webview saved {[f.name for f in downloads.glob('*')]}"
+    exported = project.exported_csvs()
+    assert exported, "the engine wrote no export"
+    assert saved[0].read_bytes() == exported[-1].read_bytes()  # the download is the engine's file, untouched
+    header = saved[0].read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert {"Condition", "ImageSet", "CellID", "Area"} <= set(header)
+    assert page.console_errors() == []
+
+
+def test_baseline_capture_runs_against_the_desktop_engine(app, project, tmp_path, capsys):
+    """scripts/baseline.py talks to a real, token-gated engine, and its capture passes its own identity check.
+
+    This only exercises the tooling; a capture from this engine is not the Docker reference.
+    """
+    spec = importlib.util.spec_from_file_location("baseline_tool", PROJECT / "scripts" / "baseline.py")
+    baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(baseline)
+    engine = json.loads(app.page.eval("window.__TAURI_INTERNALS__.invoke('engine_info').then(JSON.stringify)"))
+    assert engine["state"] == "Ready"
+    folder, out = tmp_path / "capture data" / "subset", tmp_path / "capture"
+    assert copy_subset(_dataset(), folder) == 2
+    assert baseline.main(["capture", "--url", engine["base_url"], "--launch-token", engine["token"],
+                          "--user", ADMIN["username"], "--password", ADMIN["password"],
+                          "--folder", str(folder), "--out", str(out)]) == 0
+    assert len(list(out.glob("masks/*/*.npy"))) == 2 and (out / "results.parquet").is_file()
+    assert json.loads((out / "params.json").read_text(encoding="utf-8"))["engine_version"]
+    capsys.readouterr()
+    assert baseline.main(["compare", "--baseline", str(out), "--images", str(folder), "--check", "identity"]) == 0
+    assert json.loads(capsys.readouterr().out)["identity"]["passed"] is True
+
+
+def test_killing_the_app_takes_the_engine_with_it(app):
+    engine = [p for p in app.engine_processes() if p.name().lower().startswith("python")]
+    assert engine, f"no engine process under CellQuant.exe: {app.engine_processes()}"
+    app.root_proc.kill()  # only the shell: the engine must follow by itself
+    gone, alive = psutil.wait_procs(engine, timeout=3)
+    assert not alive, f"engine still running 3 s after the app was killed: {alive}"
+    assert len(gone) == len(engine)
