@@ -80,8 +80,20 @@ pub const JOURNAL_EVENT: &str = "editor://journal";
 const MAX_HEADER: usize = 64 << 10;
 /// Longest record read.
 const MAX_RECORD: usize = 256 << 20;
-/// Largest journal read.
+/// Largest journal read, whatever the image (see [`max_journal_bytes`]).
 const MAX_JOURNAL: u64 = 1 << 30;
+/// The largest label a journal may carry (`i32::MAX`, the widest type
+/// segmentation writes; a journal is never the first to make a larger id).
+pub const MAX_LABEL: u32 = i32::MAX as u32;
+/// Most records a journal may hold.
+pub const MAX_RECORDS: usize = 1 << 20;
+/// A journal may change at most this many times the image's tile area in all
+/// (`tiles x 512^2 x 256`: 256 rewrites of the whole image). Replay touches
+/// every one of those pixels, so this bounds its work; memory is bounded per
+/// record (no tile twice, so one record decodes at most the image's tile area).
+pub const MAX_REWRITES: u64 = 256;
+/// The longest login tag before it is shortened ([`login_tag`]).
+const MAX_TAG: usize = 64;
 /// Longest copy name in a base-copy record.
 const MAX_NAME: usize = 255;
 
@@ -124,16 +136,39 @@ pub enum Record {
 /// The login as a file-name part: `[a-z0-9_-]` as is, every other byte as
 /// `%XX`. Distinct logins give distinct tags even on a case-insensitive file
 /// system, and a tag has no `.`.
+///
+/// A tag longer than 64 characters (a long or non-ASCII login) is shortened
+/// to its first escaped characters, `~`, and 16 hex digits of a hash of the
+/// whole login, so the journal's path stays well inside the Windows limits.
+/// `~` is never in an unshortened tag, so the two kinds cannot collide.
+///
+/// Logins are compared exactly, as the auth layer does (`username = ?` with
+/// SQLite's default binary collation: `Bob` and `bob` are two accounts).
 pub fn login_tag(login: &str) -> String {
-    let mut tag = String::with_capacity(login.len());
-    for b in login.bytes() {
-        if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-' {
-            tag.push(b as char);
-        } else {
-            tag.push_str(&format!("%{b:02X}"));
-        }
+    let parts: Vec<String> = login
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-' {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let full: String = parts.concat();
+    if full.len() <= MAX_TAG {
+        return full;
     }
-    tag
+    let mut tag = String::new();
+    for part in &parts {
+        if tag.len() + part.len() > MAX_TAG - 17 {
+            break;
+        }
+        tag.push_str(part);
+    }
+    // FNV-1a, 64 bits: stable across builds and platforms.
+    let hash = login.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{tag}~{hash:016x}")
 }
 
 /// This login's journal for the `journal_path` `prepare` named
@@ -308,15 +343,36 @@ pub enum End {
     /// A record that is not valid, with more bytes after it: damage, not an
     /// unfinished write. Reading stopped there.
     Corrupt(String),
+    /// The journal holds more than any editing session can make
+    /// ([`MAX_RECORDS`], [`MAX_REWRITES`]): it is not replayed at all.
+    TooLarge(String),
+}
+
+/// The largest journal file read for a `width`x`height` image: 64 MB plus
+/// 4 MB per tile, at most 1 GB. Its records are held in memory while it is
+/// replayed, so this bounds what recovery reads.
+pub fn max_journal_bytes(width: u32, height: u32) -> u64 {
+    let tiles = width.div_ceil(TILE) as u64 * height.div_ceil(TILE) as u64;
+    ((64u64 << 20) + tiles.saturating_mul(4 << 20)).min(MAX_JOURNAL)
 }
 
 /// The records of a journal (from `start`, after its header) for a
 /// `width`×`height` mask, each with its framed bytes, up to the first record
 /// that is short, fails its checksum or is not valid.
+///
+/// Nothing is decoded here: run counts are summed, so a record's pixels are
+/// known before any of them is allocated. A journal over [`MAX_RECORDS`] or
+/// over [`MAX_REWRITES`] times the image's tile area ends [`End::TooLarge`].
 pub fn parse_records(bytes: &[u8], start: usize, width: u32, height: u32) -> (Vec<(Record, Vec<u8>)>, End) {
     let mut out = Vec::new();
     let mut at = start;
+    let tiles = width.div_ceil(TILE) as u64 * height.div_ceil(TILE) as u64;
+    let budget = tiles * (TILE as u64 * TILE as u64) * MAX_REWRITES;
+    let mut pixels = 0u64;
     while at < bytes.len() {
+        if out.len() == MAX_RECORDS {
+            return (Vec::new(), End::TooLarge(format!("it holds more than {MAX_RECORDS} records")));
+        }
         let rest = &bytes[at..];
         if rest.len() < 8 {
             return (out, End::Torn);
@@ -332,7 +388,16 @@ pub fn parse_records(bytes: &[u8], start: usize, width: u32, height: u32) -> (Ve
             return (out, if last { End::Torn } else { End::Corrupt("a record's checksum is wrong".into()) });
         }
         match decode_payload(payload, width, height) {
-            Ok(r) => out.push((r, rest[..8 + len].to_vec())),
+            Ok(r) => {
+                if let Record::Edit { diffs, .. } = &r {
+                    pixels += diffs.iter().map(|d| d.w as u64 * d.h as u64).sum::<u64>();
+                    if pixels > budget {
+                        let why = format!("it changes more pixels than {MAX_REWRITES} rewrites of the whole image");
+                        return (Vec::new(), End::TooLarge(why));
+                    }
+                }
+                out.push((r, rest[..8 + len].to_vec()))
+            }
             Err(why) => return (out, End::Corrupt(why)),
         }
         at += 8 + len;
@@ -349,11 +414,12 @@ fn decode_payload(payload: &[u8], width: u32, height: u32) -> Result<Record, Str
         1..=3 => {
             let kind = [EditKind::Apply, EditKind::Undo, EditKind::Redo][op as usize - 1];
             let n = c.u32().ok_or_else(|| bad("too short"))? as usize;
-            // Each diff takes at least 24 bytes: no allocation beyond the record.
-            if n == 0 || n > c.left() / 24 {
+            let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
+            // Each diff takes at least 24 bytes (no allocation beyond the
+            // record) and has a tile of its own (at most every tile once).
+            if n == 0 || n > c.left() / 24 || n as u64 > cols as u64 * rows as u64 {
                 return Err(bad("wrong number of tile diffs"));
             }
-            let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
             let mut diffs = Vec::with_capacity(n);
             for _ in 0..n {
                 let (tx, ty) = (c.u32().ok_or_else(|| bad("too short"))?, c.u32().ok_or_else(|| bad("too short"))?);
@@ -373,6 +439,12 @@ fn decode_payload(payload: &[u8], width: u32, height: u32) -> Result<Record, Str
                 let old = runs(&mut c, pixels).ok_or_else(|| bad("wrong pixel runs"))?;
                 let new = runs(&mut c, pixels).ok_or_else(|| bad("wrong pixel runs"))?;
                 diffs.push(TileDiff { tx, ty, x, y, w, h, old, new });
+            }
+            let mut seen: Vec<(u32, u32)> = diffs.iter().map(|d| (d.tx, d.ty)).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            if seen.len() != diffs.len() {
+                return Err(bad("the same tile twice"));
             }
             Record::Edit { edit_id, kind, diffs }
         }
@@ -400,7 +472,8 @@ fn decode_payload(payload: &[u8], width: u32, height: u32) -> Result<Record, Str
     Ok(record)
 }
 
-/// `[u32 n]` runs covering exactly `pixels` values, each count at least 1.
+/// `[u32 n]` runs covering exactly `pixels` values, each count at least 1
+/// and each label at most [`MAX_LABEL`].
 fn runs(c: &mut Cursor<'_>, pixels: u64) -> Option<Vec<(u32, u32)>> {
     let n = c.u32()? as usize;
     if n == 0 || n > c.left() / 8 || n as u64 > pixels {
@@ -410,7 +483,7 @@ fn runs(c: &mut Cursor<'_>, pixels: u64) -> Option<Vec<(u32, u32)>> {
     let mut total = 0u64;
     for _ in 0..n {
         let (v, count) = (c.u32()?, c.u32()?);
-        if count == 0 {
+        if count == 0 || v > MAX_LABEL {
             return None;
         }
         total += count as u64;
@@ -789,7 +862,7 @@ enum Unreadable {
 /// The bytes of the journal at `path`, `None` if there is none. Never
 /// follows a link or reparse point, and refuses a file with other names
 /// (a hard link) or larger than [`MAX_JOURNAL`].
-fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
+fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -816,12 +889,12 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
         return Err(Unreadable::Link);
     }
     let size = ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64;
-    if size > MAX_JOURNAL {
-        return Err(Unreadable::Other(format!("it is larger than {} MB", MAX_JOURNAL >> 20)));
+    if size > limit {
+        return Err(Unreadable::Other(format!("it is larger than {} MB", limit >> 20)));
     }
     let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_JOURNAL + 1).read_to_end(&mut bytes).map_err(|e| Unreadable::Other(e.to_string()))?;
-    if bytes.len() as u64 > MAX_JOURNAL {
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| Unreadable::Other(e.to_string()))?;
+    if bytes.len() as u64 > limit {
         return Err(Unreadable::Other("it grew while being read".into()));
     }
     Ok(Some(bytes))
@@ -897,7 +970,7 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         Err(e) => notices.push(format!("An edit journal for this image {why}, and it could not be set aside: {e}.")),
     };
 
-    let bytes = match read_file(&path) {
+    let bytes = match read_file(&path, max_journal_bytes(width, height)) {
         Ok(None) => {
             out.journal = Some(fresh(mask_fp));
             return finish(out, notices);
@@ -916,8 +989,17 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     };
     let (header, start) = match parse_header(&bytes) {
         Ok(h) if h.0.width == width && h.0.height == height && h.0.kind == kind && h.0.login == p.login => h,
+        Ok((h, _)) if h.login != p.login => {
+            // Only when two logins share a tag (a hash collision): theirs, left alone.
+            notices.push(format!(
+                "The edit journal {} belongs to {}; it was left alone, and edits to this image are not protected against a crash.",
+                path.display(),
+                shown(&h.login)
+            ));
+            return finish(out, notices);
+        }
         Ok(_) => {
-            aside(&mut notices, "belongs to another image or login");
+            aside(&mut notices, "belongs to another image");
             out.journal = Some(fresh(mask_fp));
             return finish(out, notices);
         }
@@ -928,6 +1010,11 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         }
     };
     let (records, end) = parse_records(&bytes, start, width, height);
+    if let End::TooLarge(why) = &end {
+        aside(&mut notices, &format!("cannot be recovered: {why}"));
+        out.journal = Some(fresh(mask_fp));
+        return finish(out, notices);
+    }
     let corrupt = match &end {
         End::Corrupt(why) => Some(why.clone()),
         _ => None,
@@ -1206,5 +1293,13 @@ mod tests {
         assert_eq!(login_tag("a.b\\c"), "a%2Eb%5Cc");
         let p = journal_file(Path::new(r"C:\p q\.edits\A1_masks.npy.cqj"), "Saini Lab");
         assert_eq!(p, Path::new(r"C:\p q\.edits\A1_masks.npy.%53aini%20%4Cab.cqj"));
+        // Long logins are shortened, stay distinct, and never look like an unshortened tag.
+        let long = "\u{d6}".repeat(40);
+        let (a, b) = (login_tag(&long), login_tag(&format!("{long}x")));
+        assert!(a.len() <= 64 && b.len() <= 64 && a != b, "{a} {b}");
+        assert!(a.contains('~') && !a.contains('.'));
+        assert_eq!(login_tag(&long), a, "stable");
+        assert_eq!(login_tag(&"a".repeat(64)), "a".repeat(64));
+        assert!(login_tag(&"a".repeat(65)).contains('~'));
     }
 }

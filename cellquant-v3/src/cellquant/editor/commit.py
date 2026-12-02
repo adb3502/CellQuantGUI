@@ -138,6 +138,13 @@ def _check_npy(tmp: Path, target: Path) -> None:
             raise HTTPException(400, "The temporary mask file has another shape than the mask")
 
 
+def _clear_renders(session, condition: str, base_name: str) -> None:
+    try:
+        shutil.rmtree(session.cache_root / "renders" / condition / base_name, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        logger.exception("clearing the render cache of %s/%s failed", condition, base_name)
+
+
 def commit_mask(session, condition: str, base_name: str, kind: str, tmp_name: str,
                 base_fingerprint: MaskFingerprint | None, force: bool, login: str) -> CommitResponse:
     """Replace the mask with the editor's temp file. Raises :class:`Conflict`
@@ -165,6 +172,10 @@ def commit_mask(session, condition: str, base_name: str, kind: str, tmp_name: st
         except Exception as exc:  # noqa: BLE001
             logger.exception("cannot mark %s/%s as edited", condition, base_name)
             raise HTTPException(503, f"{STATE_UNWRITABLE} ({exc})")
+        # Renders are derived, so clearing them early is harmless; doing it
+        # before the replace too means an engine that stops right after the
+        # replace (the editor then adopts its own file) leaves no stale render.
+        _clear_renders(session, condition, base_name)
         try:
             state.replace_retrying(tmp, target, REPLACE_RETRY_SECONDS, before=unchanged)
         except BaseException as exc:
@@ -194,9 +205,6 @@ def commit_mask(session, condition: str, base_name: str, kind: str, tmp_name: st
             session.video_masks.setdefault(condition, {})[base_name] = labels
     except Exception:  # noqa: BLE001
         logger.exception("reloading the committed mask %s failed", target)
-    try:
-        shutil.rmtree(session.cache_root / "renders" / condition / base_name, ignore_errors=True)
-    except Exception:  # noqa: BLE001
-        logger.exception("clearing the render cache of %s/%s failed", condition, base_name)
+    _clear_renders(session, condition, base_name)  # again: one made from the old mask meanwhile
 
     return CommitResponse(fingerprint=committed, n_cells=n_cells, saved_at=state.now_iso())

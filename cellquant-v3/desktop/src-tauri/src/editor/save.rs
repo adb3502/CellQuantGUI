@@ -708,7 +708,7 @@ impl EditorHost {
                 // replace happened: the temp file is gone and the mask is it.
                 // Taking that as committed avoids a later 409 for our own write.
                 Err(EditorError::EngineUnavailable(_))
-                    if written.is_some() && !tmp.exists() && super::labels::fingerprint_of(&mask)? == written =>
+                    if written.is_some() && !tmp.exists() && super::labels::fingerprint_of(&mask).ok().flatten() == written =>
                 {
                     Committed { fingerprint: written.unwrap(), n_cells: 0, saved_at: chrono::Utc::now().to_rfc3339() }
                 }

@@ -82,7 +82,7 @@ def _read(path: Path, repair: bool = False) -> EditorState:
     deadline = time.monotonic() + SHARE_RETRY_SECONDS
     while True:
         try:
-            text = path.read_text(encoding="utf-8")
+            data = path.read_bytes()
             break
         except FileNotFoundError:
             return EditorState()
@@ -93,7 +93,9 @@ def _read(path: Path, repair: bool = False) -> EditorState:
         except OSError as exc:
             raise StateUnreadable(f"{path} cannot be read: {exc}") from exc
     try:
-        raw = json.loads(text)
+        # Not UTF-8 (a torn or foreign write) is as corrupt as invalid JSON:
+        # UnicodeDecodeError is a ValueError.
+        raw = json.loads(data.decode("utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("not a JSON object")
     except ValueError as exc:

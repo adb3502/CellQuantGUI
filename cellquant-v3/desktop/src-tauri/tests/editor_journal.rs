@@ -14,7 +14,8 @@ use cellquant_desktop_lib::editor::base_copy::sweep_orphans;
 use cellquant_desktop_lib::editor::engine_api::{CommitRequest, Committed, EngineApi, Fingerprint, Prepared};
 use cellquant_desktop_lib::editor::history::TileDiff;
 use cellquant_desktop_lib::editor::journal::{
-    encode_header, encode_record, journal_file, parse_header, parse_records, EditKind, End, Header, Journal, Record,
+    encode_edit, encode_header, encode_record, journal_file, parse_header, parse_records, EditKind, End, Header, Journal,
+    Record, MAX_LABEL, MAX_REWRITES,
 };
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
 use cellquant_desktop_lib::editor::ops::EditOp;
@@ -115,6 +116,8 @@ struct Engine {
     staged: PathBuf,
     size: (u32, u32),
     editable: bool,
+    /// A view-only answer that still names a journal (the engine never does).
+    journal_when_view_only: bool,
     login: Mutex<String>,
     commit: Mutex<Option<Arc<CommitFn>>>,
     commits: AtomicUsize,
@@ -135,7 +138,7 @@ impl EngineApi for Engine {
             mask_exists: self.mask.exists(),
             mask_fingerprint: fingerprint_of(&self.mask).unwrap(),
             // As the engine names it: only when editable.
-            journal_path: self.editable.then(|| prepare_journal_path(&self.mask)),
+            journal_path: (self.editable || self.journal_when_view_only).then(|| prepare_journal_path(&self.mask)),
             roiset_path: None,
             fiji_image_path: None,
             staged_dir: self.staged.clone(),
@@ -231,6 +234,7 @@ impl Dataset {
             staged: self.staged.clone(),
             size: self.size,
             editable,
+            journal_when_view_only: false,
             login: Mutex::new(LOGIN.into()),
             commit: Mutex::default(),
             commits: AtomicUsize::new(0),
@@ -1075,4 +1079,160 @@ fn a_store_whose_journal_cannot_be_written_says_so_once() {
     app.host.save(app.handle).unwrap();
     assert_eq!(on_disk(&ds.mask), model_without([1, 2]));
     assert_eq!(app.last_save_state().as_deref(), Some("saved"));
+}
+
+// ── bounds on what a journal can make the app decode ─────
+
+/// A journal body (after its header) of `records` for the 1100x600 dataset.
+fn parsed(records: &[Vec<u8>]) -> End {
+    let header = encode_header(&Header {
+        version: 1,
+        fingerprint: None,
+        width: 1100,
+        height: 600,
+        kind: MaskKind::Cell,
+        login: LOGIN.into(),
+        created: "2026-12-02T10:00:00+01:00".into(),
+    });
+    let bytes = [header, records.concat()].concat();
+    let (_, start) = parse_header(&bytes).unwrap();
+    parse_records(&bytes, start, 1100, 600).1
+}
+
+fn diff(tx: u32, ty: u32, w: u16, h: u16, old: Vec<(u32, u32)>, new: Vec<(u32, u32)>) -> TileDiff {
+    TileDiff { tx, ty, x: 0, y: 0, w, h, old, new }
+}
+
+/// Each crafted record is a few dozen bytes that would decode to gigabytes,
+/// or names what is not there: each fails while parsing, from the counts
+/// alone, before any pixel is allocated (and the test stays fast).
+#[test]
+fn a_small_record_cannot_declare_a_huge_decode() {
+    let full = |w: u16, h: u16| vec![(0u32, w as u32 * h as u32)];
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "huge declared w x h",
+            encode_edit(1, EditKind::Apply, &[diff(0, 0, 65535, 65535, full(65535, 65535), full(65535, 65535))]),
+            "a rectangle outside its tile",
+        ),
+        (
+            "the same tile twice",
+            encode_edit(1, EditKind::Apply, &vec![diff(1, 0, 512, 512, full(512, 512), full(512, 512)); 2]),
+            "the same tile twice",
+        ),
+        (
+            "more diffs than tiles",
+            encode_edit(1, EditKind::Apply, &vec![diff(0, 0, 1, 1, full(1, 1), full(1, 1)); 7]),
+            "wrong number of tile diffs",
+        ),
+        (
+            "runs longer than w x h",
+            encode_edit(1, EditKind::Apply, &[diff(0, 0, 4, 4, vec![(0, 17)], full(4, 4))]),
+            "wrong pixel runs",
+        ),
+        (
+            "runs shorter than w x h",
+            encode_edit(1, EditKind::Apply, &[diff(0, 0, 4, 4, full(4, 4), vec![(0, 15)])]),
+            "wrong pixel runs",
+        ),
+        (
+            "a tile outside the grid",
+            encode_edit(1, EditKind::Apply, &[diff(3, 0, 4, 4, full(4, 4), full(4, 4))]),
+            "a tile outside the image",
+        ),
+        (
+            "a label past the largest",
+            encode_edit(1, EditKind::Apply, &[diff(0, 0, 4, 4, full(4, 4), vec![(MAX_LABEL + 1, 16)])]),
+            "wrong pixel runs",
+        ),
+    ];
+    let ok = encode_edit(1, EditKind::Apply, &[diff(0, 0, 4, 4, full(4, 4), vec![(MAX_LABEL, 16)])]);
+    for (what, record, why) in cases {
+        assert!(record.len() < 400, "{what}: a small record ({} bytes)", record.len());
+        // With a valid record after it, so the failure is damage, not a torn tail.
+        match parsed(&[record, ok.clone()]) {
+            End::Corrupt(e) => assert!(e.contains(why), "{what}: {e}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    assert_eq!(parsed(&[ok]), End::Clean, "the largest label is accepted");
+}
+
+/// Valid records, each a whole tile, past `MAX_REWRITES` rewrites of the
+/// image: the journal is refused before replay and kept aside.
+#[test]
+fn a_journal_past_the_decode_bound_is_kept_aside_unreplayed() {
+    let ds = Dataset::new("cq journal decode bound ", &many_cells());
+    let tile = |tx| diff(tx, 1, 512, 88, vec![(0, 512 * 88)], vec![(0, 512 * 88)]);
+    // Six tiles of 512 x 512 (the last row is 88 high, so whole-row tiles
+    // are smaller): records of the bottom row, enough to pass the bound.
+    let per_record: u64 = 2 * 512 * 88;
+    let bound = 6 * 512 * 512 * MAX_REWRITES;
+    let n = (bound / per_record + 2) as usize;
+    let record = encode_edit(1, EditKind::Apply, &[tile(0), tile(1)]);
+    let records = vec![record; n];
+    match parsed(&records) {
+        End::TooLarge(why) => assert!(why.contains("rewrites of the whole image"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let header = encode_header(&Header {
+        version: 1,
+        fingerprint: fingerprint_of(&ds.mask).unwrap(),
+        width: 1100,
+        height: 600,
+        kind: MaskKind::Cell,
+        login: LOGIN.into(),
+        created: "2026-12-02T10:00:00+01:00".into(),
+    });
+    std::fs::create_dir_all(ds.edits_dir()).unwrap();
+    let bytes = [header, records.concat()].concat();
+    std::fs::write(ds.journal(), &bytes).unwrap();
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 0);
+    let notice = app.info.journal_notice.clone().unwrap();
+    assert!(notice.contains("cannot be recovered") && notice.contains(".orphaned-"), "{notice}");
+    assert_eq!(std::fs::read(ds.edits_dir().join(&ds.orphaned()[0])).unwrap(), bytes, "kept as it was");
+    assert_eq!(app.labels(), many_cells());
+}
+
+// ── view-only stores and shared logins ───────────────────
+
+#[test]
+fn a_view_only_store_never_creates_replays_or_deletes_a_journal() {
+    let (ds, full) = crashed_with_twenty("cq journal view only ");
+    for named in [false, true] {
+        // The project is open in another window (the lock): view-only. `named`:
+        // even if prepare named a journal anyway.
+        let engine = ds.engine(false);
+        let engine = Arc::new(Engine { journal_when_view_only: named, ..Arc::try_unwrap(engine).ok().unwrap() });
+        let app = ds.launch_with(engine, false);
+        assert_eq!((app.info.recovered_edits, app.info.journal_notice.clone()), (0, None), "named={named}");
+        assert_eq!(app.labels(), many_cells(), "nothing replayed");
+        assert!(app.host.store(app.handle).unwrap().journal().is_none());
+        assert!(app.host.edit(app.handle, &EditOp::Delete { ids: vec![25] }).is_err());
+        app.host.close(app.handle).unwrap();
+        drop(app);
+        assert_eq!(std::fs::read(ds.journal()).unwrap(), full, "named={named}: untouched");
+        assert_eq!(ds.edits_files(), vec![ds.journal().file_name().unwrap().to_string_lossy().into_owned()]);
+    }
+    // The owner still recovers it.
+    assert_eq!(ds.launch(false).info.recovered_edits, 20);
+}
+
+#[test]
+fn a_journal_of_another_login_under_our_name_is_left_alone() {
+    // Only a hash collision of two long logins could do this: theirs is not ours to touch.
+    let (ds, full) = crashed_with_twenty("cq journal tag clash ");
+    let (header, start) = parse_header(&full).unwrap();
+    let theirs = [encode_header(&Header { login: "someone else".into(), ..header }), full[start..].to_vec()].concat();
+    std::fs::write(ds.journal(), &theirs).unwrap();
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 0);
+    let notice = app.info.journal_notice.clone().unwrap();
+    assert!(notice.contains("belongs to someone else; it was left alone"), "{notice}");
+    assert!(app.host.store(app.handle).unwrap().journal().is_none());
+    app.delete(25);
+    drop(app);
+    assert_eq!(std::fs::read(ds.journal()).unwrap(), theirs);
+    assert!(ds.orphaned().is_empty());
 }
