@@ -7,6 +7,8 @@ export default defineConfig({
 	logLevel: 'error',
 	// Resolve Svelte's client runtime so components can be mounted in jsdom.
 	resolve: { conditions: ['browser'] },
+	// Binary fixtures shared with the Rust tests (imported with `?inline`).
+	assetsInclude: ['**/*.bin'],
 	test: {
 		environment: 'jsdom',
 		// Component styles are irrelevant to behaviour tests (and a +page.svelte style module cannot be loaded by id).

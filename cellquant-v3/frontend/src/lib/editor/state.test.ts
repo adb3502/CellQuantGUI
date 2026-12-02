@@ -1,0 +1,198 @@
+import { get } from 'svelte/store';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { pickExactMock } = vi.hoisted(() => ({ pickExactMock: vi.fn() }));
+vi.mock('./core', () => ({ pickExact: pickExactMock }));
+
+import type { OpenInfo, Tile } from './protocol';
+import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
+import { hashColor } from './display';
+import {
+	addIndexPairs,
+	clearSelection,
+	editBlockedReason,
+	editor,
+	idToIndex,
+	indexToId,
+	pickAt,
+	pickCoarse,
+	refreshIndexState,
+	select,
+	selectMany,
+	setCells,
+	setIndexSink,
+	setOpened,
+	tileCache
+} from './state';
+import { tileKey } from './tilecache';
+
+function info(over: Partial<OpenInfo> = {}): OpenInfo {
+	return {
+		handle: 7,
+		width: 1300,
+		height: 700,
+		tile: 512,
+		levels: 3,
+		channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 100 }],
+		editable: true,
+		view_only_reason: null,
+		available_kinds: ['cell'],
+		kind: 'cell',
+		preview: false,
+		cells_ready: false,
+		recovered_edits: 0,
+		journal_notice: null,
+		...over
+	};
+}
+
+/** A label tile filled with one dense index (apron included). */
+function labelTile(level: number, tx: number, ty: number, w: number, h: number, index: number): Tile {
+	return { layer: 0, level, tx, ty, w, h, apron: 1, data: new Uint32Array((w + 2) * (h + 2)).fill(index) };
+}
+
+describe('editor state', () => {
+	beforeEach(() => {
+		pickExactMock.mockReset();
+		setIndexSink(null);
+		setOpened(info());
+	});
+
+	it('opening resets selection, maps and the view-only reason', () => {
+		addIndexPairs([[1, 70_000]]);
+		select(70_000, false);
+		setOpened(info({ editable: false, view_only_reason: 'the output folder cannot be written' }));
+		const s = get(editor);
+		expect(s.selection.size).toBe(0);
+		expect(idToIndex.size).toBe(0);
+		expect(s.viewOnly).toBe('the output folder cannot be written');
+		expect(s.cellsReady).toBe(false);
+		// A preview is not "view only": it becomes a full store when opened.
+		setOpened(info({ editable: false, preview: true, view_only_reason: null }));
+		expect(get(editor).viewOnly).toBeNull();
+	});
+
+	it('index pairs fill both maps', () => {
+		addIndexPairs([
+			[1, 70_000],
+			[2, 4_000_000_000]
+		]);
+		expect(indexToId[1]).toBe(70_000);
+		expect(indexToId[2]).toBe(4_000_000_000);
+		expect(idToIndex.get(4_000_000_000)).toBe(2);
+	});
+
+	it('select, shift-add and clear', () => {
+		const sink = { setIndexState: vi.fn() };
+		setIndexSink(sink);
+		addIndexPairs([
+			[1, 11],
+			[2, 22],
+			[3, 33]
+		]);
+		select(11, false);
+		expect([...get(editor).selection]).toEqual([11]);
+		select(22, false);
+		expect([...get(editor).selection]).toEqual([22]);
+		select(33, true);
+		expect([...get(editor).selection].sort()).toEqual([22, 33]);
+		select(0, true); // shift-click on background keeps the selection
+		expect(get(editor).selection.size).toBe(2);
+		select(0, false); // a plain click on background clears it
+		expect(get(editor).selection.size).toBe(0);
+		selectMany([11, 22]);
+		expect([...get(editor).selection].sort()).toEqual([11, 22]);
+		selectMany([33], true);
+		expect(get(editor).selection.size).toBe(3);
+		clearSelection();
+		expect(get(editor).selection.size).toBe(0);
+
+		// The renderer heard about the selected flag of each changed cell.
+		const last = sink.setIndexState.mock.calls.at(-1)!;
+		const [indices, rgba] = last as [Uint32Array, Uint8Array];
+		expect([...indices].sort()).toEqual([1, 2, 3]);
+		for (let k = 0; k < indices.length; k++) expect(rgba[k * 4 + 3] & FLAG_SELECTED).toBe(0);
+	});
+
+	it('pickAt reads a cached level-0 label tile without asking Rust', async () => {
+		addIndexPairs([[5, 4_000_000_000]]);
+		tileCache.put(tileKey(0, 0, 1, 0), labelTile(0, 1, 0, 512, 512, 5));
+		expect(await pickAt(600, 10)).toBe(4_000_000_000);
+		expect(pickExactMock).not.toHaveBeenCalled();
+	});
+
+	it('pickAt uses pickExact when only a coarse tile is cached', async () => {
+		tileCache.put(tileKey(0, 1, 0, 0), labelTile(1, 0, 0, 512, 350, 0)); // the coarse tile says 0
+		pickExactMock.mockResolvedValue(42);
+		expect(pickCoarse(100, 100)).toBe(0);
+		expect(await pickAt(100, 100)).toBe(42);
+		expect(pickExactMock).toHaveBeenCalledWith(7, 100, 100);
+	});
+
+	it('pickAt outside the image is background', async () => {
+		expect(await pickAt(-1, 5)).toBe(0);
+		expect(await pickAt(1300, 5)).toBe(0);
+		expect(pickExactMock).not.toHaveBeenCalled();
+	});
+
+	it('pickCoarse uses the displayed level, else the nearest coarser cached tile', () => {
+		addIndexPairs([
+			[1, 11],
+			[2, 22]
+		]);
+		editor.update((s) => ({ ...s, viewport: { cx: 650, cy: 350, zoom: 0.3, width: 800, height: 600 } })); // level 1
+		tileCache.put(tileKey(0, 2, 0, 0), labelTile(2, 0, 0, 325, 175, 2));
+		expect(pickCoarse(700, 400)).toBe(22); // only level 2 is cached
+		tileCache.put(tileKey(0, 1, 1, 0), labelTile(1, 1, 0, 138, 350, 1));
+		expect(pickCoarse(1100, 400)).toBe(11); // level 1, tile (1,0): x 1024..
+		expect(pickCoarse(700, 400)).toBe(22); // level 1 tile (0,0) missing: level 2 again
+	});
+
+	it('onlyFlagged dims every unflagged index and nothing else', () => {
+		addIndexPairs([
+			[1, 11],
+			[2, 22],
+			[3, 33]
+		]);
+		select(33, false);
+		editor.update((s) => ({ ...s, flags: new Set([22]), onlyFlagged: false }));
+		const plain = refreshIndexState();
+		const flagsOf = (r: { indices: Uint32Array; rgba: Uint8Array }) =>
+			new Map([...r.indices].map((idx, k) => [idx, r.rgba[k * 4 + 3]]));
+		expect(flagsOf(plain)).toEqual(
+			new Map([
+				[1, 0],
+				[2, FLAG_FLAGGED],
+				[3, FLAG_SELECTED]
+			])
+		);
+
+		editor.update((s) => ({ ...s, onlyFlagged: true }));
+		const dimmed = refreshIndexState();
+		expect(flagsOf(dimmed)).toEqual(
+			new Map([
+				[1, FLAG_DIMMED],
+				[2, FLAG_FLAGGED],
+				[3, FLAG_SELECTED | FLAG_DIMMED]
+			])
+		);
+		// Colours are the ids' hash colours either way.
+		for (let k = 0; k < dimmed.indices.length; k++) {
+			const id = indexToId[dimmed.indices[k]];
+			expect([...dimmed.rgba.subarray(k * 4, k * 4 + 3)]).toEqual(hashColor(id));
+			expect([...plain.rgba.subarray(k * 4, k * 4 + 3)]).toEqual(hashColor(id));
+		}
+	});
+});
+
+describe('editBlockedReason', () => {
+	it('is "Indexing cells…" during the scan, the error after a failed one, and null when ready', () => {
+		setOpened(info());
+		expect(editBlockedReason(get(editor))).toBe('Indexing cells…');
+		setCells({ ready: false, max_id: 0, cells: [], error: { kind: 'Conflict', message: 'the mask file changed on disk' } });
+		expect(editBlockedReason(get(editor))).toBe('Could not index the cells: the mask file changed on disk');
+		setCells({ ready: true, max_id: 5, cells: [{ id: 5, index: 1, area: 3, bbox: [0, 0, 2, 2] }], error: null });
+		expect(editBlockedReason(get(editor))).toBeNull();
+		expect(indexToId[1]).toBe(5);
+	});
+});

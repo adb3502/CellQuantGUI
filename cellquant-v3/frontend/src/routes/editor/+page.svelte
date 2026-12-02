@@ -8,13 +8,14 @@
 	import {
 		getMaskStats, launchNapari,
 		undoMaskEdit, dilateCells, erodeCells, smoothMasks,
-		fillHoles, cleanSmall, getImageMetadata
+		fillHoles, cleanSmall
 	} from '$api/client';
 	import { isDesktop } from '$api/base';
 	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
-	import ImageViewer from '$components/viewer/ImageViewer.svelte';
-	import MaskOverlay from '$components/viewer/MaskOverlay.svelte';
 	import ThumbnailGrid from '$components/viewer/ThumbnailGrid.svelte';
+	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
+	import EditorToolbar from '$components/editor/EditorToolbar.svelte';
+	import ChannelPanel from '$components/editor/ChannelPanel.svelte';
 
 	let showMasks = $state(true);
 	let selectedImage = $state<string | null>(null);
@@ -22,23 +23,15 @@
 	let operationPending = $state(false);
 	let ijViewer = $state<any>(null);
 
-	// Desktop: the app's own viewer. ImageJ.JS is a third-party origin and is never
-	// given an engine URL (those carry the launch token).
+	// Desktop: the app's own editor (Rust core + WebGL canvas). ImageJ.JS is a third-party
+	// origin and is never given an engine URL (those carry the launch token).
 	const desktop = isDesktop();
-	let olMap = $state<any>(null);
-	let imageSize = $state<{ width: number; height: number } | null>(null);
-	let maskRefresh = $state(0);
+	let canvasRef = $state<EditorCanvas | null>(null);
 
+	// Another condition has its own image sets: the old choice does not carry over.
 	$effect(() => {
-		const sid = $sessionId, cond = $selectedCondition, img = selectedImage, ch = selectedChannel;
-		olMap = null;
-		imageSize = null;
-		if (!desktop || !sid || !cond || !img) return;
-		let stale = false;
-		getImageMetadata(sid, cond, img, ch)
-			.then((m) => { if (!stale) imageSize = { width: m.width, height: m.height }; })
-			.catch(() => {});
-		return () => { stale = true; };
+		void $selectedCondition;
+		selectedImage = null;
 	});
 
 	let currentCondition = $derived($conditions.find((c) => c.name === $selectedCondition));
@@ -60,7 +53,7 @@
 		if (!$sessionId || !$selectedCondition) return;
 		selectedImage = baseName;
 		selectedChannel = getFirstChannel(baseName);
-		loadMaskStats();
+		if (!desktop) loadMaskStats();
 	}
 
 	async function loadMaskStats() {
@@ -73,7 +66,6 @@
 	}
 
 	function handleMaskChanged() {
-		maskRefresh++;
 		loadMaskStats();
 	}
 
@@ -137,6 +129,7 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (desktop) return; // the desktop editor owns its keys (lib/editor/keys.ts)
 		if (e.ctrlKey && e.key === 'z') {
 			e.preventDefault();
 			if ($projectAccess.readOnly) return;
@@ -148,7 +141,8 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="page-editor">
-	<!-- Toolbar -->
+	{#if !desktop}
+	<!-- Toolbar (browser: ImageJ.JS) -->
 	<div class="editor-toolbar">
 		<!-- Undo -->
 		<button class="tool-btn font-ui" onclick={handleUndo} title={$projectAccess.readOnly ? 'Read-only project' : "Undo (Ctrl+Z)"} disabled={!selectedImage || $projectAccess.readOnly}>
@@ -188,6 +182,7 @@
 			<div class="mask-info font-mono">{maskStats.n_cells} cells</div>
 		{/if}
 	</div>
+	{/if}
 
 	<!-- Main content: sidebar + viewer -->
 	<div class="editor-content">
@@ -218,34 +213,32 @@
 			{/if}
 		</div>
 
-		<!-- ImageJ.JS Viewer -->
-		<div class="editor-viewer">
-			{#if selectedImage && $sessionId && $selectedCondition && desktop}
-				<p class="desktop-notice font-ui">The built-in ROI editor is being rebuilt; whole-image tools are available here for now.</p>
-				{#if imageSize}
-					{#key `${$selectedCondition}/${selectedImage}/${selectedChannel}`}
-						<ImageViewer
+		{#if desktop}
+			<div class="editor-main">
+				<EditorToolbar onAction={(a) => canvasRef?.runAction(a)} />
+				<div class="editor-stage">
+					{#if selectedImage && $sessionId && $selectedCondition}
+						<EditorCanvas
+							bind:this={canvasRef}
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							baseName={selectedImage}
-							channel={selectedChannel}
-							width={imageSize.width}
-							height={imageSize.height}
-							onMapReady={(m) => (olMap = m)}
 						/>
-					{/key}
-					<MaskOverlay
-						map={olMap}
-						sessionId={$sessionId}
-						condition={$selectedCondition}
-						baseName={selectedImage}
-						width={imageSize.width}
-						height={imageSize.height}
-						visible={showMasks}
-						refreshKey={maskRefresh}
-					/>
-				{/if}
-			{:else if selectedImage && $sessionId && $selectedCondition}
+					{:else}
+						<div class="placeholder font-ui">
+							<PenTool size={48} strokeWidth={1} />
+							<p>Select a condition and image to begin editing</p>
+						</div>
+					{/if}
+				</div>
+			</div>
+			<div class="channel-sidebar">
+				<ChannelPanel />
+			</div>
+		{:else}
+		<!-- ImageJ.JS Viewer -->
+		<div class="editor-viewer">
+			{#if selectedImage && $sessionId && $selectedCondition}
 				<ImageJViewer
 					bind:this={ijViewer}
 					sessionId={$sessionId}
@@ -259,18 +252,40 @@
 				<div class="placeholder font-ui">
 					<PenTool size={48} strokeWidth={1} />
 					<p>Select a condition and image to begin editing</p>
-					{#if !desktop}<p class="hint">ImageJ.JS provides full editing tools: ROI, brush, wand, etc.</p>{/if}
+					<p class="hint">ImageJ.JS provides full editing tools: ROI, brush, wand, etc.</p>
 				</div>
 			{/if}
 		</div>
+		{/if}
 	</div>
 </div>
 
 <style>
-	.desktop-notice {
-		margin: 0 0 6px;
-		font-size: 12px;
-		color: var(--text-muted);
+	.editor-main {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.editor-stage {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		background: var(--bg-sunken);
+	}
+
+	.editor-stage > .placeholder {
+		margin: auto;
+	}
+
+	.channel-sidebar {
+		width: 220px;
+		flex-shrink: 0;
+		overflow-y: auto;
+		background: var(--bg-elevated);
+		border-left: 1px solid var(--border);
 	}
 
 	.page-editor {

@@ -317,8 +317,8 @@ def test_first_run_offers_admin_setup(app):
         assert app.page.eval(f"!!document.querySelector('input#{field}')"), field
 
 
-def test_creating_the_admin_lands_in_the_app(app):
-    page = app.page
+def _create_admin(page):
+    """Fill in and submit the first-run administrator form."""
     page.fill("input#username", ADMIN["username"])
     page.fill("input#email", ADMIN["email"])
     page.fill("input#password", ADMIN["password"])
@@ -326,6 +326,11 @@ def test_creating_the_admin_lands_in_the_app(app):
     page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the submit button")
     page.click_text("button.login-btn[type=submit]", "Create account")
     page.wait_for("location.pathname !== '/login'", "leaving the login page", timeout=30)
+
+
+def test_creating_the_admin_lands_in_the_app(app):
+    page = app.page
+    _create_admin(page)
     shell = page.wait_for("document.querySelector('header, nav, aside') ? location.pathname : ''", "the app shell")
     assert shell.startswith("/experiment")
     assert ADMIN["username"] in page.text()
@@ -401,6 +406,12 @@ def project(app):
     if reason:
         pytest.skip(reason)
     page = app.page
+    # Run on its own (-k), nothing has signed in yet: do the first-run setup here.
+    page.wait_for("document.querySelector('a[href=\"/experiment\"]')"
+                  " || document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
+                  "the app or its first-run setup", timeout=90)
+    if not page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
+        _create_admin(page)
     folder = app.root / "my data" / "test dataset"  # a copy, in a path with spaces
     assert copy_subset(_dataset(), folder) == 2
 
@@ -431,23 +442,118 @@ def test_analysis_runs_on_a_copy_of_the_dataset(app, project):
     assert app.page.console_errors() == []
 
 
-def test_editor_shows_the_image_and_its_mask_overlay(app, project):
+def _press(page, key: str, code: str, alt: bool = False):
+    """A key press as the editor hears it (its shortcuts listen on the window)."""
+    page.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: %s, code: %s, altKey: %s, bubbles: true}))"
+              % (json.dumps(key), json.dumps(code), "true" if alt else "false"))
+
+
+def _capture(page):
+    """The canvas as drawn (window.__cqEditor.capture(): RGBA, row 0 at the top) -> (h, w, 4) uint8."""
+    import base64
+
+    import numpy as np
+
+    raw = json.loads(page.eval(
+        "(() => { const c = window.__cqEditor.capture(); const b = c.rgba; let s = '';"
+        " for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));"
+        " return JSON.stringify({w: c.width, h: c.height, data: btoa(s)}); })()"))
+    return np.frombuffer(base64.b64decode(raw["data"]), np.uint8).reshape(raw["h"], raw["w"], 4)
+
+
+def _image_crop(page, capture):
+    """The part of a capture inside the image rectangle, one device pixel in from each edge, and the image
+    column and row under each of its pixel centres."""
+    import math
+
+    import numpy as np
+
+    view = page.eval("window.__cqEditor.viewport()")
+    info = page.eval("window.__cqEditor.info()")
+    to_x = lambda x: (x - view["cx"]) * view["zoom"] + view["width"] / 2
+    to_y = lambda y: (y - view["cy"]) * view["zoom"] + view["height"] / 2
+    x0, x1 = math.ceil(to_x(0)) + 1, math.floor(to_x(info["width"])) - 1
+    y0, y1 = math.ceil(to_y(0)) + 1, math.floor(to_y(info["height"])) - 1
+    assert 0 <= x0 < x1 <= capture.shape[1] and 0 <= y0 < y1 <= capture.shape[0], (view, info, capture.shape)
+    cols = np.floor(view["cx"] + (np.arange(x0, x1) + 0.5 - view["width"] / 2) / view["zoom"]).astype(int)
+    rows = np.floor(view["cy"] + (np.arange(y0, y1) + 0.5 - view["height"] / 2) / view["zoom"]).astype(int)
+    return capture[y0:y1, x0:x1, :3].astype(float), cols, rows
+
+
+def _visible_channels(page) -> list:
+    return page.eval("[...document.querySelectorAll('.channel-panel input[type=checkbox]')].map(c => c.checked)")
+
+
+def test_editor_canvas_is_upright(app, project):
+    """The WebGL canvas draws the image and its labels the right way up (not flipped, not shuffled), picks
+    the label under a point exactly, and the scan of the cells finishes."""
+    import numpy as np
+    import tifffile
+    from scipy import ndimage as ndi
+    from skimage.transform import resize
+
     page = app.page
     page.events.clear()
+    page.eval("localStorage.setItem('cq.perf', '1')")
     page.eval("document.querySelector('a[href=\"/editor\"]').click()")
     page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
-    page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
-              " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    condition = page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
+                          " s.dispatchEvent(new Event('change', {bubbles: true})); return s.value; })()")
     page.wait_for("document.querySelector('button.thumb-card')", "the image thumbnails")
+    base = page.eval("document.querySelector('button.thumb-card .thumb-label').innerText.trim()")
     page.click_text("button.thumb-card", "")
-    images = page.wait_for_responses(r"/images/.+/tile/\d+/\d+_\d+\.png", "image tiles")
-    masks = page.wait_for_responses(r"/masks/.+/tile/\d+/\d+_\d+\.png", "mask tiles")
-    page.pump(2)  # let the rest of the visible tiles arrive
-    tiles = page.responses(r"/(images|masks)/.+/tile/\d+/\d+_\d+\.png")
-    assert images and masks and all(status == 200 for status, _ in tiles), tiles
-    cells = page.wait_for("(document.querySelector('.mask-info')?.innerText.match(/(\\d+) cells/) || [])[1]", "the cell count")
-    assert int(cells) > 0
-    assert page.eval("document.querySelector('.image-viewer canvas')?.width") > 0
+    page.wait_for("window.__cqPerf && window.__cqPerf.marks.some(m => m.name === 'tiles-complete')",
+                  "every visible tile at fit", timeout=120)
+    info = page.eval("window.__cqEditor.info()")
+    renderer = page.eval("window.__cqEditor.rendererName()")
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+
+    channel = info["channels"][0]["name"]
+    sources = sorted((project.folder / condition).glob(f"{base}*{channel}*.tif*"))
+    assert len(sources) == 1, (condition, base, channel, sources)
+    image = tifffile.imread(sources[0]).astype(float)
+    labels = np.load(project.output / "masks" / condition / f"{base}_masks.npy")
+    assert image.shape == labels.shape == (info["height"], info["width"])
+    assert labels.max() > 0, "the analysis found no cells to draw"
+
+    # Image: masks hidden, channel 0 only.
+    _press(page, "h", "KeyH")
+    for i in range(1, len(info["channels"])):
+        _press(page, str(i + 1), f"Digit{i + 1}", alt=True)
+    assert _visible_channels(page) == [True] + [False] * (len(info["channels"]) - 1)
+    crop, _, _ = _image_crop(page, _capture(page))
+    lum = crop.mean(axis=2)
+    small = resize(image, lum.shape, anti_aliasing=True, preserve_range=True)
+    r = lambda a, b: float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
+    r_up, r_v, r_h = r(lum, small), r(lum, small[::-1]), r(lum, small[:, ::-1])
+    assert r_up > 0.5 and r_up - max(r_v, r_h) > 0.3, (r_up, r_v, r_h, renderer)
+
+    # Labels: masks filled, every channel hidden.
+    _press(page, "h", "KeyH")
+    for _ in range(3):
+        if page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == "fill":
+            break
+        _press(page, "o", "KeyO")
+    assert page.eval("document.querySelector('[data-mask-mode]').dataset.maskMode") == "fill"
+    _press(page, "1", "Digit1", alt=True)
+    assert not any(_visible_channels(page))
+    crop, cols, rows = _image_crop(page, _capture(page))
+    filled = crop.max(axis=2) > 20
+    cells = labels > 0
+    at_view = lambda a: a[np.ix_(rows, cols)]  # the label image as the view maps it, pixel by pixel
+    iou = lambda a, b: float((a & b).sum() / max(1, (a | b).sum()))
+    iou_up = iou(filled, at_view(cells))
+    iou_flipped = max(iou(filled, at_view(cells[::-1])), iou(filled, at_view(cells[:, ::-1])))
+    assert iou_up >= 0.9 and iou_up >= iou_flipped + 0.2, (iou_up, iou_flipped, renderer)
+
+    # Picking: the innermost pixel of the largest cell, through the canvas, is that cell's id.
+    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    target = int(ids[counts.argmax()])
+    y, x = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(labels == target).argmax(), labels.shape))
+    view = page.eval("window.__cqEditor.viewport()")
+    sx = (x + 0.5 - view["cx"]) * view["zoom"] + view["width"] / 2
+    sy = (y + 0.5 - view["cy"]) * view["zoom"] + view["height"] / 2
+    assert page.eval(f"window.__cqEditor.pick({sx}, {sy})") == int(labels[y, x]) == target
     assert page.console_errors() == []
 
 

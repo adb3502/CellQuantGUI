@@ -1,0 +1,76 @@
+/**
+ * Measurement hooks for the CDP perf and smoke harnesses. Active only when
+ * `localStorage['cq.perf'] === '1'`; otherwise every function is a no-op.
+ *
+ * - `window.__cqPerf.frames`: `performance.now()` of every drawn frame.
+ * - `window.__cqPerf.marks`: `{name, ms}`. For an input mark, `ms` is the
+ *   time from `markInput(name)` to the next drawn frame; for
+ *   `tiles-complete`, `ms` is the `performance.now()` when it happened.
+ * - `window.__cqEditor`: drive and read the canvas (see {@link EditorHooks}).
+ */
+import type { OpenInfo } from './protocol';
+import type { Viewport } from './viewport';
+
+export interface PerfRecord {
+	frames: number[];
+	marks: { name: string; ms: number }[];
+}
+
+export interface EditorHooks {
+	/** The label id at screen point (device pixels), exact. */
+	pick(sx: number, sy: number): Promise<number>;
+	capture(): { width: number; height: number; rgba: Uint8Array };
+	viewport(): Viewport | null;
+	setViewport(v: Partial<Viewport>): void;
+	info(): OpenInfo | null;
+	rendererName(): string;
+}
+
+type PerfWindow = Window & { __cqPerf?: PerfRecord; __cqEditor?: EditorHooks };
+
+export function perfEnabled(): boolean {
+	try {
+		return typeof window !== 'undefined' && window.localStorage.getItem('cq.perf') === '1';
+	} catch {
+		return false;
+	}
+}
+
+function record(): PerfRecord | null {
+	if (!perfEnabled()) return null;
+	const w = window as PerfWindow;
+	w.__cqPerf ??= { frames: [], marks: [] };
+	return w.__cqPerf;
+}
+
+const pending: { name: string; t: number }[] = [];
+
+/** An input happened; the next drawn frame closes the mark. */
+export function markInput(name: string): void {
+	if (!record()) return;
+	pending.push({ name, t: performance.now() });
+}
+
+/** A frame was drawn. */
+export function markFrame(): void {
+	const r = record();
+	if (!r) return;
+	const now = performance.now();
+	r.frames.push(now);
+	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: now - p.t });
+}
+
+/** Every visible tile at the target level has been drawn for the current image. */
+export function markTilesComplete(): void {
+	record()?.marks.push({ name: 'tiles-complete', ms: performance.now() });
+}
+
+/** Expose the canvas to the harness; returns the uninstaller. */
+export function installEditorHooks(hooks: EditorHooks): () => void {
+	if (!record()) return () => {};
+	const w = window as PerfWindow;
+	w.__cqEditor = hooks;
+	return () => {
+		if (w.__cqEditor === hooks) delete w.__cqEditor;
+	};
+}
