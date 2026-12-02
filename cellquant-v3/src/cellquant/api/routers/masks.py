@@ -315,106 +315,48 @@ async def add_cell_flood(session_id: str, condition: str, base_name: str, req: A
 @router.put("/{session_id}/{condition}/{base_name}/dilate", response_model=MaskEditResponse)
 async def dilate_cells(session_id: str, condition: str, base_name: str, req: DilateCellsRequest):
     """Dilate selected cells."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import dilate_masks
-    import numpy as np
-
-    if req.cell_ids:
-        # Dilate only selected cells: extract subset, dilate, merge back
-        subset = np.where(np.isin(masks, req.cell_ids), masks, 0)
-        dilated_subset = dilate_masks(subset, iterations=req.iterations)
-        new_masks = masks.copy()
-        expanded = (dilated_subset > 0) & (masks == 0)
-        new_masks[expanded] = dilated_subset[expanded]
-    else:
-        new_masks = dilate_masks(masks, iterations=req.iterations)
-
-    _save_masks(session, condition, base_name, new_masks, "dilate")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
+    return _run_op(session_id, condition, base_name, "dilate", req.cell_ids,
+                   iterations=req.iterations)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/erode", response_model=MaskEditResponse)
 async def erode_cells(session_id: str, condition: str, base_name: str, req: ErodeCellsRequest):
     """Erode selected cells."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import erode_masks
-    import numpy as np
-
-    if req.cell_ids:
-        subset = np.where(np.isin(masks, req.cell_ids), masks, 0)
-        eroded_subset = erode_masks(subset, iterations=req.iterations)
-        new_masks = masks.copy()
-        for cid in req.cell_ids:
-            was_cell = masks == cid
-            still_cell = eroded_subset == cid
-            new_masks[was_cell & ~still_cell] = 0
-    else:
-        new_masks = erode_masks(masks, iterations=req.iterations)
-
-    _save_masks(session, condition, base_name, new_masks, "erode")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
+    return _run_op(session_id, condition, base_name, "erode", req.cell_ids,
+                   iterations=req.iterations)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/smooth", response_model=MaskEditResponse)
 async def smooth_masks(session_id: str, condition: str, base_name: str, req: SmoothRequest):
     """Smooth cell boundaries."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import smooth_boundaries
-    import numpy as np
-
-    if req.cell_ids:
-        subset = np.where(np.isin(masks, req.cell_ids), masks, 0)
-        smoothed = smooth_boundaries(subset, sigma=req.sigma)
-        new_masks = masks.copy()
-        for cid in req.cell_ids:
-            new_masks[masks == cid] = 0
-        new_masks[smoothed > 0] = smoothed[smoothed > 0]
-    else:
-        new_masks = smooth_boundaries(masks, sigma=req.sigma)
-
-    _save_masks(session, condition, base_name, new_masks, "smooth")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
+    return _run_op(session_id, condition, base_name, "smooth", req.cell_ids or [],
+                   sigma=req.sigma)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/fill-holes", response_model=MaskEditResponse)
 async def fill_holes_endpoint(session_id: str, condition: str, base_name: str, req: FillHolesRequest):
     """Fill holes within cells."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import fill_holes
-    import numpy as np
-
-    new_masks = fill_holes(masks, max_hole_size=req.max_hole_size)
-    _save_masks(session, condition, base_name, new_masks, "fill_holes")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
+    return _run_op(session_id, condition, base_name, "fill_holes", [],
+                   max_hole_size=req.max_hole_size)
 
 
 @router.put("/{session_id}/{condition}/{base_name}/clean-small", response_model=MaskEditResponse)
 async def clean_small(session_id: str, condition: str, base_name: str, req: CleanSmallRequest):
     """Remove cells smaller than min_size."""
+    return _run_op(session_id, condition, base_name, "clean_small", [],
+                   min_size=req.min_size)
+
+
+def _run_op(session_id: str, condition: str, base_name: str, op: str,
+            cell_ids: list, **params) -> MaskEditResponse:
+    """Apply an ``editor.ops`` operation to the session mask and save it."""
+    import numpy as np
+    from cellquant.editor.ops import apply_op
+
     session = get_session(session_id)
     masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import clean_small_objects
-    import numpy as np
-
-    new_masks = clean_small_objects(masks, min_size=req.min_size)
-    _save_masks(session, condition, base_name, new_masks, "clean_small")
+    new_masks = apply_op(masks, op, cell_ids, **params)
+    _save_masks(session, condition, base_name, new_masks, op)
 
     n_cells = len(np.unique(new_masks)) - 1
     return MaskEditResponse(success=True, n_cells=n_cells)
