@@ -308,7 +308,10 @@ overwritten:
 - quantification: the QC filters actually applied and their values (including
   the area-filter factor), how many cells each filter removed in each image,
   the background method, the markers, the channels corrected for mitochondria
-  and the model that found the nuclei.
+  and the model that found the nuclei; and, for **every** image it processed,
+  how many cells were segmented, how many passed QC and how many are in the
+  results table. An image whose cells were all removed by QC is listed with
+  0 measured, so it can be told apart from an image that was never quantified.
 
 It is a plain text file; any text editor can open it.
 

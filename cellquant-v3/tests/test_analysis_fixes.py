@@ -626,3 +626,116 @@ def test_the_nuclei_pass_uses_the_gpu_choice_sent(dataset, monkeypatch, use_gpu)
     assert submitted["gpu"] is use_gpu  # waits for the GPU lock only when it will use the GPU
     submitted["fn"](syn.new_task("quantification"), syn.fake_queue(), session, submitted["quant_params"])
     assert [e["use_gpu"] for e in syn.FakeEngine.created] == [use_gpu]
+
+
+# ── Per-image "was quantified" record ──
+
+
+def _only_edge_cell(masks):
+    """ctrl/img 01 keeps only its edge-touching cell 8: border removal rejects every cell."""
+    import numpy as np
+
+    m = masks["ctrl"]["img 01"]
+    masks["ctrl"]["img 01"] = np.where(m == 8, m, 0)
+    return masks
+
+
+def test_every_processed_image_is_listed_with_its_counts(dataset):
+    conditions, out = dataset
+    syn.run_quant(conditions, out, _request(), _only_edge_cell(syn.all_masks()))
+    (run,) = _runs(out)
+    assert run["images"] == {
+        "ctrl/img 01": {"quantified": True, "n_segmented": 1, "n_after_qc": 0, "n_measured": 0},
+        "ctrl/img 02": {"quantified": True, "n_segmented": 10, "n_after_qc": 10, "n_measured": 10},
+        "drug/img 01": {"quantified": True, "n_segmented": 10, "n_after_qc": 9, "n_measured": 9},
+    }
+
+
+def test_was_quantified_tells_no_cell_passed_qc_from_never_quantified(dataset):
+    from cellquant.tasks.run_record import was_quantified
+
+    conditions, out = dataset
+    assert was_quantified(out, "ctrl", "img 01") is None  # nothing run yet
+    syn.run_quant(conditions, out, _request(), _only_edge_cell(syn.all_masks()))
+    (run,) = _runs(out)
+    rejected_all = was_quantified(out, "ctrl", "img 01")
+    assert rejected_all == {"quantified": True, "n_measured": 0, "run_timestamp": run["at"]}
+    assert was_quantified(out, "drug", "img 01")["n_measured"] == 9
+    assert was_quantified(out, "ctrl", "img 99") is None  # never quantified
+    # accepts a session too
+    from types import SimpleNamespace
+    assert was_quantified(SimpleNamespace(directory=out), "drug", "img 01")["quantified"]
+
+
+def test_was_quantified_reads_the_latest_run_covering_the_image(dataset):
+    from cellquant.tasks.run_record import was_quantified
+
+    conditions, out = dataset
+    syn.run_quant(conditions, out, _request(), _only_edge_cell(syn.all_masks()))
+    syn.run_quant(conditions, out, _request(remove_border_objects=False), _only_edge_cell(syn.all_masks()))
+    assert was_quantified(out, "ctrl", "img 01")["n_measured"] == 1
+    # a later run that did not cover the image leaves its last answer standing
+    only_drug = {"drug": syn.all_masks()["drug"]}
+    syn.run_quant(conditions, out, _request(), only_drug)
+    assert was_quantified(out, "ctrl", "img 01")["n_measured"] == 1
+
+
+def test_an_image_without_its_marker_images_is_not_quantified(dataset):
+    from cellquant.tasks.run_record import was_quantified
+
+    conditions, out = dataset
+    for chans in conditions["ctrl"]["image_sets"].values():
+        chans.pop("w2"), chans.pop("w3")
+    syn.run_quant(conditions, out, _request())
+    assert was_quantified(out, "ctrl", "img 01") == {
+        "quantified": False, "n_measured": 0, "run_timestamp": _runs(out)[-1]["at"]}
+
+
+def test_jc1_removals_count_in_n_measured(tmp_path, monkeypatch):
+    from cellquant.tasks.run_record import was_quantified
+
+    conditions, masks = _jc1_experiment(tmp_path / "jc1 data")
+    out = tmp_path / "jc1 data_output"
+    body = {**syn.LEGACY_QUANT_PAGE_REQUEST, "marker_suffixes": ["red", "green"],
+            "marker_names": ["Red", "Green"], "manual_background_value": 100.0,
+            "jc1": {"red_marker": "Red", "green_marker": "Green", "min_area": 50, "require_positive": True}}
+    syn.run_quant(conditions, out, body, masks)
+    (run,) = _runs(out)
+    assert run["images"]["jc1 cond/well A1"] == {
+        "quantified": True, "n_segmented": 5, "n_after_qc": 5, "n_measured": 2}
+    assert was_quantified(out, "jc1 cond", "well A1")["n_measured"] == 2
+
+
+@pytest.mark.parametrize("content", ["", "{", '{"runs": [{"kind": "quantif', "[]", '{"runs": 3}',
+                                     '{"runs": [{"kind": "quantification", "images": {"a/b": 5}}]}'])
+def test_was_quantified_never_raises_on_a_bad_file(tmp_path, content):
+    from cellquant.tasks.run_record import RUN_RECORD_FILE, was_quantified
+
+    path = tmp_path / "out put" / "results" / RUN_RECORD_FILE
+    path.parent.mkdir(parents=True)
+    path.write_text(content, encoding="utf-8")
+    assert was_quantified(tmp_path / "out put", "a", "b") is None
+
+
+def test_appends_from_two_processes_are_all_kept(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    from cellquant.tasks.run_record import RUN_RECORD_FILE
+
+    out = tmp_path / "shared out"
+    script = (
+        "import sys\n"
+        "from cellquant.tasks.run_record import append_run\n"
+        "for i in range(25):\n"
+        "    append_run(sys.argv[1], {'kind': 'quantification', 'writer': sys.argv[2], 'i': i,"
+        " 'images': {}})\n"
+    )
+    import os
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    procs = [subprocess.Popen([sys.executable, "-c", script, str(out), w], env=env) for w in ("A", "B")]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0]
+    runs = json.loads((out / "results" / RUN_RECORD_FILE).read_text(encoding="utf-8"))["runs"]
+    assert sorted((r["writer"], r["i"]) for r in runs) == sorted((w, i) for w in "AB" for i in range(25))
+    assert not list((out / "results").glob("*.tmp")) and not (out / "results" / (RUN_RECORD_FILE + ".lock")).exists()

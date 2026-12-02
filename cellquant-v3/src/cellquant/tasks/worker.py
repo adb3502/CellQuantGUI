@@ -451,7 +451,9 @@ def run_quantification_task(
                  "qc_request": dict(qc_raw) if isinstance(qc_raw, dict) else None,
                  "qc_removed": {},
                  "mitochondrial_markers": list(mitochondrial_markers),
-                 "nuclei_for_mito_correction": None}
+                 "nuclei_for_mito_correction": None,
+                 # every image processed: quantified, n_segmented, n_after_qc, n_measured
+                 "images": {}}
 
     # ── Nuclear engine for mito correction ───────────────────────────────
     # If any mitochondrial markers are flagged, run a second Cellpose pass
@@ -563,6 +565,15 @@ def run_quantification_task(
                 }
             else:
                 filtered_masks = masks
+            # Every processed image is recorded, so "no cell passed QC" (n_measured 0)
+            # can be told apart from "never quantified". n_measured is filled in at the end.
+            image_record = {
+                "quantified": True,
+                "n_segmented": int(len(morphology.labels)),
+                "n_after_qc": int(rej_counts.get("total_kept", 0)) if qc_enabled else int(len(morphology.labels)),
+                "n_measured": 0,
+            }
+            run_entry["images"][f"{cond_name}/{base_name}"] = image_record
 
             if not np.any(filtered_masks > 0):
                 print(
@@ -591,6 +602,7 @@ def run_quantification_task(
                     marker_images[name] = img
 
             if not marker_images:
+                image_record["quantified"] = False  # no marker image found: nothing measured
                 processed += 1
                 continue
 
@@ -685,7 +697,7 @@ def run_quantification_task(
 
     if nuclear_engine is not None:
         nuclear_engine.clear_gpu_memory()
-    run_record.append_run(session.directory, run_entry)
+    run_entry["cancelled"] = task.status == "cancelled"
 
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)
@@ -703,6 +715,11 @@ def run_quantification_task(
             combined = add_jc1_ratio_column(combined, jc1_cfg)
             jc1_removed = n_before_jc1 - len(combined)
 
+        # rows each image has in the final table (after any JC-1 removal)
+        for (cond, base), n in combined.groupby(["Condition", "ImageSet"]).size().items():
+            run_entry["images"][f"{cond}/{base}"]["n_measured"] = int(n)
+        run_record.append_run(session.directory, run_entry)
+
         session.results_df = combined
         session.save_results()
         n_outliers = 0
@@ -719,6 +736,7 @@ def run_quantification_task(
             result["jc1_removed"] = jc1_removed  # cells left out of the table for the ratio
         return result
 
+    run_record.append_run(session.directory, run_entry)
     return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
 
 
