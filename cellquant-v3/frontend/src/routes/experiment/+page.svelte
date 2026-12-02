@@ -575,7 +575,7 @@
 									<th class="font-ui td-color" title="LUT color for preview">LUT</th>
 									<th class="font-ui" title="Use for Cellpose segmentation">Seg</th>
 									<th class="font-ui" title="Include in quantification">Quant</th>
-									<th class="font-ui" title="Mitochondrial marker (subtract nuclear)">Mito</th>
+									<th class="font-ui" title="Mitochondrial marker: subtract its signal inside the nucleus (nuclei found by Cellpose-SAM on the nuclear channel)">Mito</th>
 									<!-- "Nuc" / "Cyto" region columns are hidden: no part of the analysis has ever
 									     read them (see docs/analysis-changes-2026-12.md). The saved fields are kept. -->
 								</tr>

@@ -2,7 +2,8 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { Microscope, Play, Square, RotateCcw, ChevronLeft, ChevronRight, ChevronDown, FolderOpen, Calculator, Info, Settings2, Activity } from 'lucide-svelte';
-	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus } from '$api/client';
+	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus, listCustomModels } from '$api/client';
+	import { modelOptions as buildModelOptions, modelLabel as describeModel, customModelPath, type CustomModel } from './models';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
 	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantChannels as quantRequestChannels } from '../quantification/request';
@@ -129,13 +130,17 @@
 		}
 	});
 
-	const modelOptions = [
-		{ value: 'cpsam', label: 'Cellpose-SAM' },
-		{ value: 'cyto3', label: 'Cyto3' },
-		{ value: 'cyto2', label: 'Cyto2' },
-		{ value: 'nuclei', label: 'Nuclei' },
-		{ value: 'tissuenet_cp3', label: 'TissueNet' }
-	];
+	// Only models that really load: Cellpose-SAM and the lab's fine-tuned models.
+	// A saved legacy name (Cyto3, Nuclei...) is shown as "Cellpose-SAM (was: Cyto3)".
+	let customModels = $state<CustomModel[]>([]);
+	onMount(async () => {
+		try {
+			customModels = (await listCustomModels()).models ?? [];
+		} catch {
+			customModels = [];
+		}
+	});
+	let modelOptions = $derived(buildModelOptions($segParams.model_type, customModels));
 
 	function connectWebSocket() {
 		if (!$sessionId || socket) return;
@@ -232,9 +237,7 @@
 	let quantChannels = $derived(
 		$channelRoles.filter(r => r.quantify && !r.excluded)
 	);
-	let modelLabel = $derived(
-		modelOptions.find(o => o.value === $segParams.model_type)?.label ?? $segParams.model_type
-	);
+	let modelLabel = $derived(describeModel($segParams.model_type, customModels));
 	let condChOverrideSummary = $derived(
 		Object.entries($conditionOverrides)
 			.filter(([, ov]) => ov.segmentation_suffixes && ov.segmentation_suffixes.length > 0)
@@ -365,6 +368,8 @@
 			const { batch_size: _unusedBatchSize, ...params } = $segParams;
 			const { task_id } = await runSegmentation($sessionId, {
 				...params,
+				// A fine-tuned model is loaded from its file; null for Cellpose-SAM.
+				custom_model_path: customModelPath(params.model_type, customModels),
 				skip_existing: skipExisting,
 				segmentation_suffixes: userSegSuffixes.length > 0 ? userSegSuffixes : null,
 				condition_overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
@@ -1001,11 +1006,11 @@
 													model_type: v || undefined
 												}};
 											}}>
-											<option value="">Global ({$segParams.model_type})</option>
-											<option value="cpsam">Cellpose-SAM</option>
-											<option value="cyto3">Cyto3</option>
-											<option value="cyto2">Cyto2</option>
-											<option value="nuclei">Nuclei</option>
+											<option value="">Global ({modelLabel})</option>
+											<!-- fine-tuned models only load as the global model -->
+											{#each buildModelOptions($conditionOverrides[condName]?.model_type, customModels, { includeCustom: false }) as opt}
+												<option value={opt.value}>{opt.label}</option>
+											{/each}
 										</select>
 										<label class="field-label font-ui" title="Gaussian pre-blur sigma — fills in hollow/ring-shaped nuclei (0 = off)">Pre-blur σ</label>
 										<input type="number" class="field-input field-sm font-mono" step="0.5" min="0"
@@ -1208,6 +1213,7 @@
 									<button class="style-btn font-ui" class:active={previewMode === 'cells'}
 										onclick={() => previewMode = 'cells'}>Cells</button>
 									<button class="style-btn font-ui" class:active={previewMode === 'nuclei'}
+										title="Nuclei found by Cellpose-SAM on the nuclear channel"
 										onclick={() => previewMode = 'nuclei'}>Nuclei</button>
 								</span>
 							{/if}

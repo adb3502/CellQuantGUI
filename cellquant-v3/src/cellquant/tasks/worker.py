@@ -31,6 +31,10 @@ def run_segmentation_task(
     _param_fields = {f.name for f in dataclasses.fields(SegmentationParams)}
     params = SegmentationParams(**{k: v for k, v in seg_params.items() if k in _param_fields})
     custom_model_path = seg_params.get("custom_model_path")
+    from cellquant.core.segmentation.model_names import describe, model_actually_used, record_models_used
+    model_info = model_actually_used(params.model_type, custom_model_path)
+    models_used = {"model": model_info, "per_condition": {}}
+    print(f"[CellQuant] Segmentation {describe(model_info)}")
     print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
         model_type=params.model_type,
@@ -67,7 +71,10 @@ def run_segmentation_task(
             use_gpu=params.use_gpu,
             batch_size=params.batch_size,
         )
-        print(f"[CellQuant] Nuclear engine initialized for preview (model=nuclei)")
+        nuclei_info = model_actually_used("nuclei")
+        models_used["nucleus_preview"] = {**nuclei_info, "applied_to": "nuclear channel"}
+        print(f"[CellQuant] Nucleus preview: {nuclei_info['label']} on the nuclear channel "
+              f"({describe(nuclei_info)})")
 
     for cond_name, cond_data in session.conditions.items():
         if task.status == "cancelled":
@@ -95,6 +102,10 @@ def run_segmentation_task(
                 batch_size=params.batch_size,
             )
         active_engine = engine_cache[cond_model]
+        cond_info = model_info if cond_model == params.model_type else model_actually_used(cond_model)
+        models_used["per_condition"][cond_name] = cond_info["label"]
+        if cond_model != params.model_type:
+            print(f"[CellQuant] {cond_name}: {describe(cond_info)}")
 
         # User-selected segmentation channels (per-condition or global)
         seg_suffixes = cond_overrides.get("segmentation_suffixes") or seg_params.get("segmentation_suffixes")
@@ -175,7 +186,7 @@ def run_segmentation_task(
                     )
                 print(f"[CellQuant]   -> pre-smoothed with sigma={cond_pre_smooth}")
 
-            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model={cond_model})...")
+            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model: {cond_info['label']})...")
             result = active_engine.segment_single(
                 seg_input,
                 diameter=cond_diameter,
@@ -283,7 +294,9 @@ def run_segmentation_task(
         eng.clear_gpu_memory()
     if nuclear_seg_engine:
         nuclear_seg_engine.clear_gpu_memory()
-    return {"total_cells": total_cells, "images_processed": processed}
+    record_models_used(session.directory, "segmentation", models_used)
+    return {"total_cells": total_cells, "images_processed": processed,
+            "model_used": model_info["label"]}
 
 
 # QC filters: request value field -> the field saying whether its box is ticked.
@@ -447,10 +460,14 @@ def run_quantification_task(
                     torch.cuda.empty_cache()
             except Exception:
                 pass
+        from cellquant.core.segmentation.model_names import describe, model_actually_used, record_models_used
+        nuclei_info = model_actually_used("nuclei")
         print(
-            f"[CellQuant] Initializing nuclear engine for mito correction "
-            f"(model=nuclei, gpu={use_gpu}, nuclear_channel={nuclear_suffix_global})"
+            f"[CellQuant] Finding nuclei for mito correction: {nuclei_info['label']} on the nuclear "
+            f"channel {nuclear_suffix_global} (gpu={use_gpu}; {describe(nuclei_info)})"
         )
+        record_models_used(session.directory, "nuclei_for_mito_correction",
+                           {**nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"})
         nuclear_engine = CellposeEngine(model_type="nuclei", use_gpu=use_gpu)
     elif mitochondrial_markers:
         print("[CellQuant] Warning: mitochondrial markers flagged but no nuclear channel configured — skipping nuclear subtraction")
@@ -1168,6 +1185,8 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
             if engine is None:
                 from cellquant.core.segmentation.cellpose_engine import CellposeEngine
                 engine = CellposeEngine(model_type=video_params.get("model_type", "cpsam"))
+                from cellquant.core.segmentation.model_names import describe, model_actually_used
+                print(f"Video segmentation {describe(model_actually_used(video_params.get('model_type', 'cpsam')))}")
             result = engine.segment_single(
                 normalize_image(projection),
                 diameter=video_params.get("diameter", 30.0),
@@ -1261,6 +1280,9 @@ def run_sabetagal_task(task, queue, session, sabetagal_params: dict) -> dict:
             gray = 255.0 - np.asarray(rgb, dtype=np.float64).mean(axis=-1)
             engine = CellposeEngine(
                 model_type=sabetagal_params.get("model_type", "cyto3"))
+            from cellquant.core.segmentation.model_names import describe, model_actually_used
+            print(f"{base_name}: segmentation "
+                  f"{describe(model_actually_used(sabetagal_params.get('model_type', 'cyto3')))}")
             result = engine.segment_single(
                 normalize_image(gray),
                 diameter=sabetagal_params.get("diameter", 30.0),

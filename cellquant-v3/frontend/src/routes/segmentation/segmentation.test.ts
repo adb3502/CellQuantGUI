@@ -31,6 +31,9 @@ vi.mock('$api/client', async (orig) => ({
 	getMaskStatus: getMaskStatusMock,
 	runSegmentation: runSegMock,
 	runQuantification: runQuantMock,
+	listCustomModels: vi.fn().mockResolvedValue({
+		models: [{ name: 'senescent_v2', path: 'C:\\Saini Lab\\models\\senescent_v2\\model', n_training_images: 12 }]
+	}),
 	getSegmentationStatus: vi.fn().mockResolvedValue({ status: 'running' })
 }));
 
@@ -195,6 +198,25 @@ describe('segmentation page', () => {
 		expect(body).toMatchObject(quantChannels(roles));
 		expect(body.mitochondrial_markers).toEqual(['TOM20', 'w4']);
 		expect(body.qc_filters).toEqual(qcFilterRequest(DEFAULT_QC_SETTINGS));
+	});
+
+	it('the model picker offers only models that load and shows an old saved model as Cellpose-SAM', async () => {
+		segParams.update((p) => ({ ...p, model_type: 'cyto3' }));
+		const body = await runAndConfirm();
+		const select = target.querySelector('select') as HTMLSelectElement;
+		const labels = [...select.options].map((o) => o.textContent?.trim());
+		segParams.update((p) => ({ ...p, model_type: 'cpsam' }));
+		expect(labels).toEqual(['Cellpose-SAM', 'senescent_v2 (fine-tuned)', 'Cellpose-SAM (was: Cyto3)']);
+		expect(select.value).toBe('cyto3');
+		expect(body.model_type).toBe('cyto3'); // runs unchanged
+		expect(body.custom_model_path).toBeNull();
+	});
+
+	it('a fine-tuned model is sent with its model file', async () => {
+		segParams.update((p) => ({ ...p, model_type: 'senescent_v2' }));
+		const body = await runAndConfirm();
+		segParams.update((p) => ({ ...p, model_type: 'cpsam' }));
+		expect(body.custom_model_path).toBe('C:\\Saini Lab\\models\\senescent_v2\\model');
 	});
 
 	it('leaves the run button enabled for a writable project', () => {

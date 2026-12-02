@@ -274,3 +274,74 @@ def test_a_folder_is_refused_with_a_clear_message(tmp_path, monkeypatch):
     assert len(resp["warnings"]) == 2
     for w in resp["warnings"]:
         assert "is a folder" in w and "image file" in w and str(folder) in w
+
+
+# ── Defect 5: say which model really ran (legacy names load Cellpose-SAM) ──
+
+
+def test_legacy_model_names_are_reported_as_cellpose_sam():
+    from cellquant.core.segmentation.model_names import model_actually_used
+
+    for name, shown in [("cyto3", "Cyto3"), ("cyto2", "Cyto2"), ("nuclei", "Nuclei"), ("tissuenet_cp3", "TissueNet")]:
+        info = model_actually_used(name)
+        assert info["used"] == "cpsam" and info["substituted"]
+        assert info["label"] == f"Cellpose-SAM (was: {shown})"
+    assert model_actually_used("cpsam") == {
+        "requested": "cpsam", "used": "cpsam", "label": "Cellpose-SAM", "substituted": False}
+
+
+def test_fine_tuned_models_are_reported_by_name_or_as_missing(tmp_path):
+    from cellquant.core.segmentation.model_names import model_actually_used
+
+    weights = tmp_path / "my models" / "senescent_v2" / "model"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"weights")
+    info = model_actually_used("senescent_v2", str(weights))
+    assert info["label"] == "senescent_v2 (fine-tuned)" and not info["substituted"]
+    gone = model_actually_used("senescent_v2", str(tmp_path / "gone" / "model"))
+    assert gone["used"] == "cpsam" and gone["substituted"]
+
+
+def test_a_saved_cyto3_setting_runs_unchanged_and_says_cellpose_sam(dataset, monkeypatch, capsys):
+    import json
+
+    import numpy as np
+
+    from tests.test_analysis_regression import REFERENCE
+
+    conditions, out = dataset
+    session, result = syn.run_seg(monkeypatch, conditions, out, {**syn.LEGACY_SEG_REQUEST, "model_type": "cyto3"})
+    # run unchanged: the engine is still asked for the saved name, masks as before
+    assert syn.FakeEngine.created[0]["model_type"] == "cyto3"
+    expected = np.load(REFERENCE / "seg_default.npz")
+    np.testing.assert_array_equal(np.load(session.get_mask_path("ctrl", "img 01")), expected["ctrl/img 01/cells"])
+    # and honest everywhere it is reported
+    assert result["model_used"] == "Cellpose-SAM (was: Cyto3)"
+    log = capsys.readouterr().out
+    assert "Cellpose-SAM (was: Cyto3)" in log and "not in the installed Cellpose" in log
+    assert "Nucleus preview: Cellpose-SAM (was: Nuclei) on the nuclear channel" in log
+    meta = json.loads((out / "results" / "models_used.json").read_text(encoding="utf-8"))
+    seg = meta["segmentation"]
+    assert seg["model"]["used"] == "cpsam" and seg["model"]["requested"] == "cyto3"
+    assert seg["per_condition"] == {"ctrl": "Cellpose-SAM (was: Cyto3)", "drug": "Cellpose-SAM (was: Cyto3)"}
+    assert seg["nucleus_preview"]["label"] == "Cellpose-SAM (was: Nuclei)"
+
+
+def test_the_mito_nuclei_pass_is_labelled_as_cellpose_sam(dataset, monkeypatch, capsys):
+    import json
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    monkeypatch.setattr(ce, "CellposeEngine", syn.FakeEngine)
+    conditions, out = dataset
+    plain = syn.run_quant(conditions, out, _request())
+    corrected = syn.run_quant(conditions, out, {**_request(), "mitochondrial_markers": ["Green"]})
+    log = capsys.readouterr().out
+    assert "Finding nuclei for mito correction: Cellpose-SAM (was: Nuclei) on the nuclear channel w1" in log
+    meta = json.loads((out / "results" / "models_used.json").read_text(encoding="utf-8"))
+    assert meta["nuclei_for_mito_correction"]["used"] == "cpsam"
+    # the correction itself is unchanged: green loses its in-nucleus signal, red is untouched
+    a, b = (d.set_index(["Condition", "ImageSet", "CellID"]) for d in (plain, corrected))
+    assert (b.Green_CTCF <= a.Green_CTCF).all()
+    assert (b.Green_CTCF < a.Green_CTCF).sum() == len(a) - 3  # cell 6 (no nucleus) in each image stays
+    assert (b.Red_CTCF == a.Red_CTCF).all()
