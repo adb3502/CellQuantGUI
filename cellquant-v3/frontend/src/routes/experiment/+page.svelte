@@ -1,12 +1,30 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
-	import {
-		FolderOpen, Save, ChevronRight, ChevronDown,
-		Eye, EyeOff, ChevronLeft, ChevronRightIcon, X, XCircle, Undo2,
-		Palette
-	} from 'lucide-svelte';
-	import { scanExperiment, configureChannels, setOutputPath, renderUrl, browseFolder, saveChannelRoles, loadChannelRoles } from '$api/client';
-	import type { ChannelRole, ConditionInfo } from '$api/types';
+	import { onMount, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { ArrowRight, FolderOpen, RefreshCw, X } from 'lucide-svelte';
+	import { scanExperiment, configureChannels, setOutputPath, renderUrl, browseFolder, saveChannelRoles, loadChannelRoles, getImageMetadata } from '$api/client';
+	import type { ChannelRole, ImageMetadata } from '$api/types';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { addRecent, recents, removeRecent } from '$lib/shell/recents';
+	import { projectName } from '$lib/shell/project';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Banner from '$lib/ui/Banner.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import ExplainButton from '$lib/ui/ExplainButton.svelte';
+	import FilesPanel from '$lib/components/experiment/FilesPanel.svelte';
+	import ImageSetsPanel from '$lib/components/experiment/ImageSetsPanel.svelte';
+	import PreviewPanel from '$lib/components/experiment/PreviewPanel.svelte';
+	import ChannelsPanel from '$lib/components/experiment/ChannelsPanel.svelte';
+	import ChannelInspector from '$lib/components/experiment/ChannelInspector.svelte';
+	import DetectionPanel from '$lib/components/experiment/DetectionPanel.svelte';
+	import '$lib/components/studio/studio.css';
 	import { DEFAULT_CHANNEL_COLORS } from '$api/types';
 	import { sessionId } from '$stores/session';
 	import {
@@ -23,8 +41,8 @@
 	let scanning = $state(false);
 	let error = $state('');
 
-	// Expandable conditions
-	let expandedConditions = $state<Set<string>>(new Set());
+	// The channel the Inspector shows
+	let selectedChannel = $state(0);
 
 	// Channel roles — synced with store
 	let channels = $state<ChannelRole[]>($channelRoles);
@@ -292,20 +310,12 @@
 
 			// Auto-save channel config
 			await saveChannelConfig();
+			addRecent(folderPath);
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Scan failed';
 		} finally {
 			scanning = false;
 			$scanInProgress = false;
-		}
-	}
-
-	function toggleConditionExpand(name: string) {
-		expandedConditions = new Set(expandedConditions);
-		if (expandedConditions.has(name)) {
-			expandedConditions.delete(name);
-		} else {
-			expandedConditions.add(name);
 		}
 	}
 
@@ -398,919 +408,349 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented) return;
+		// ← / → step the preview, except where they move a caret or a table/tree row.
+		const t = e.target as Element | null;
+		if (t?.closest?.('input, textarea, select, [contenteditable="true"], [role=grid], [role=tree], [role=tablist], [role=dialog]')) return;
 		if (e.key === 'ArrowLeft') prevPreview();
 		else if (e.key === 'ArrowRight') nextPreview();
 	}
+
+	// ── Studio Panels: the panels' inputs ──
+
+	const folderName = $derived(projectName($experimentPath ?? folderPath) ?? '');
+	const excludedChannelSet = $derived(new Set(channels.filter((c) => c.excluded).map((c) => c.suffix)));
+	const visibleChannels = $derived(
+		currentPreview
+			? currentPreview.channels.filter(
+					(ch) => !excludedChannelSet.has(ch) && !$excludedTiffs.has(`${currentPreview.condition}/${currentPreview.baseName}/${ch}`)
+				)
+			: []
+	);
+	const currentKey = $derived(currentPreview ? `${currentPreview.condition}/${currentPreview.baseName}` : null);
+
+	/** Show an image set (and a channel) in the preview, from the tree or the table. */
+	function showSet(condition: string, base: string, channel?: string) {
+		const i = previewItems.findIndex((it) => it.condition === condition && it.baseName === base);
+		if (i >= 0) previewIndex = i;
+		if (channel) previewChannel = channel;
+	}
+
+	// The Inspector's image facts (bit depth, size) for the selected channel of the image on show.
+	let channelMeta = $state<ImageMetadata | null>(null);
+	$effect(() => {
+		const sid = $sessionId;
+		const item = currentPreview;
+		const suffix = channels[selectedChannel]?.suffix;
+		channelMeta = null;
+		if (!sid || !item || !suffix || !item.channels.includes(suffix)) return;
+		let stale = false;
+		getImageMetadata(sid, item.condition, item.baseName, suffix)
+			.then((m) => !stale && (channelMeta = m))
+			.catch(() => {});
+		return () => (stale = true);
+	});
+
+	$effect(() => {
+		if (selectedChannel >= channels.length) selectedChannel = Math.max(0, channels.length - 1);
+	});
+
+	const hasProject = $derived($conditions.length > 0);
+	const pageState = $derived<'ready' | 'loading' | 'empty' | 'error'>(
+		scanning ? 'loading' : hasProject ? 'ready' : error ? 'error' : 'empty'
+	);
+
+	function openRecent(path: string) {
+		folderPath = path;
+		void handleScan();
+	}
+
+	useContextBar(contextBar);
+
+	onMount(() =>
+		registerCommands([
+			{ id: 'file.open-folder', title: 'Open experiment folder…', group: 'File', run: () => openFolderPicker('experiment') },
+			{ id: 'setup.rescan', title: 'Rescan folder', group: 'File', run: () => handleScan(), enabled: () => !!folderPath.trim() && !scanning },
+			{
+				id: 'setup.save-config',
+				title: 'Save channel configuration',
+				group: 'File',
+				run: () => handleSaveConfig(),
+				enabled: () => !!folderPath && !$projectAccess.readOnly && channels.length > 0
+			},
+			{ id: 'run.main', title: 'Next: Segment', group: 'Analyze', run: () => void goto('/segmentation'), enabled: () => hasProject }
+		])
+	);
+
+	useControls({
+		'experiment.folder': {
+			get: () => folderPath,
+			set: (v) => {
+				folderPath = String(v ?? '');
+				void handleScan();
+			},
+			activate: () => openFolderPicker('experiment')
+		},
+		'experiment.channel_table': {
+			get: () => channels.map((c) => ({ ...c })),
+			set: (v) => {
+				if (!Array.isArray(v)) return;
+				channels = v as ChannelRole[];
+				void saveChannelConfig();
+			}
+		}
+	});
 </script>
+
+{#snippet contextBar()}
+	<span class="cq-ctx-label">Folder</span>
+	<span class="cq-anchor folder" data-cq-control="experiment.folder">
+		<input
+			type="text"
+			class="cq-field-input mono"
+			aria-label="Experiment folder"
+			placeholder="Select experiment folder…"
+			bind:value={folderPath}
+			onkeydown={(e) => e.key === 'Enter' && handleScan()}
+		/>
+	</span>
+	<Button onclick={() => openFolderPicker('experiment')} disabled={scanning}>Browse…</Button>
+	<ExplainButton target={{ kind: 'parameter', id: 'experiment.folder', label: 'Experiment folder' }} />
+	{#if hasProject}
+		<span class="cq-ctx-sep" data-fold></span>
+		<span class="cq-ctx-group" data-fold>
+			<span class="cq-ctx-label">Output</span>
+			<input
+				type="text"
+				class="cq-field-input mono output"
+				aria-label="Output folder"
+				placeholder="Output folder…"
+				bind:value={outPath}
+				disabled={$projectAccess.readOnly}
+				title={$projectAccess.readOnly ? 'Read-only project' : outPath}
+				onchange={() => applyOutputPath(outPath)}
+			/>
+			<Button
+				onclick={() => openFolderPicker('output')}
+				disabled={$projectAccess.readOnly}
+				title={$projectAccess.readOnly ? 'Read-only project' : undefined}>Browse…</Button
+			>
+		</span>
+		<span data-fold><Button icon={RefreshCw} onclick={handleScan} disabled={scanning || !folderPath.trim()}>Rescan</Button></span>
+	{/if}
+	<span class="cq-ctx-grow"></span>
+	<Button variant="primary" icon={ArrowRight} keys="Shift+2" disabled={!hasProject} onclick={() => goto('/segmentation')}>
+		Next: Segment
+	</Button>
+{/snippet}
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="page-experiment">
-	<!-- ── Two columns ── -->
-	<div class="two-col">
-		<!-- LEFT: Experiment + Output + Stats + Conditions -->
-		<div class="col-left">
-			<section class="panel paths-panel">
-				<label class="path-label font-ui">Experiment Folder</label>
-				<div class="path-row">
-					<div class="input-group">
-						<FolderOpen size={16} class="input-icon" />
-						<input type="text" bind:value={folderPath}
-							placeholder="Select experiment folder..."
-							class="folder-input font-ui"
-							onkeydown={(e) => e.key === 'Enter' && handleScan()} />
-					</div>
-					<button class="btn btn-secondary font-ui" onclick={() => openFolderPicker('experiment')} disabled={scanning}>
-						Browse
-					</button>
-				</div>
-				{#if error}
-					<p class="error-text font-ui">{error}</p>
-				{/if}
-				{#if $conditions.length > 0}
-					<label class="path-label font-ui">Output Directory</label>
-					<div class="path-row">
-						<div class="input-group">
-							<Save size={16} class="input-icon" />
-							<input type="text" bind:value={outPath}
-								placeholder="Output directory..."
-								class="folder-input font-ui"
-								disabled={$projectAccess.readOnly}
-								title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-								onchange={() => applyOutputPath(outPath)} />
-						</div>
-						<button
-							class="btn btn-secondary font-ui"
-							onclick={() => openFolderPicker('output')}
-							disabled={$projectAccess.readOnly}
-							title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-						>
-							Browse
-						</button>
-					</div>
-				{/if}
-			</section>
+<Workspace id="setup">
+	<WorkspaceDock id="setup" sides={['files', 'right']} data-testid="setup-dock">
+		<DockColumn id="files" size={250} min={180} max={420} collapsible label="Files">
+			<FilesPanel
+				{folderName}
+				conditions={$conditions}
+				excludedConditions={$excludedConditions}
+				excludedTiffs={$excludedTiffs}
+				excludedChannels={excludedChannelSet}
+				canUndo={$excludedUndoStack.length > 0}
+				onToggleCondition={toggleConditionExclude}
+				onExcludeSet={(c, b) => {
+					const item = allPreviewItems.find((it) => it.condition === c && it.baseName === b);
+					if (item) excludeImageSet(c, b, item.channels);
+				}}
+				onExcludeTiff={excludeTiff}
+				onUndo={handleUndo}
+				onShow={showSet}
+			/>
+		</DockColumn>
+		<DockColumn id="centre" fill label="Image sets and preview">
+			<DockStack id="centre">
+				<ImageSetsPanel
+					conditions={$conditions}
+					{channels}
+					excludedConditions={$excludedConditions}
+					excludedTiffs={$excludedTiffs}
+					current={currentKey}
+					onShow={(c, b) => showSet(c, b)}
+					children={pageState === 'ready' ? undefined : states}
+					banner={$detection?.data_type || error ? dataBanner : undefined}
+				/>
+				<PreviewPanel
+					conditionNames={previewConditionNames}
+					current={currentPreview}
+					index={previewIndex}
+					count={previewItems.length}
+					{channels}
+					{visibleChannels}
+					channel={previewChannel}
+					src={previewSrc}
+					lut={lutEnabled}
+					canUndo={$excludedUndoStack.length > 0}
+					onCondition={jumpToCondition}
+					onChannel={(ch) => (previewChannel = ch)}
+					onPrev={prevPreview}
+					onNext={nextPreview}
+					onToggleLut={() => (lutEnabled = !lutEnabled)}
+					onExcludeChannel={handleExcludeChannel}
+					onExcludeAll={handleExcludeAll}
+					onUndo={handleUndo}
+				/>
+				<ChannelsPanel
+					bind:channels
+					selected={selectedChannel}
+					readOnly={$projectAccess.readOnly}
+					canSave={!!folderPath}
+					message={configSaveMessage}
+					warnings={channelWarnings}
+					onchange={saveChannelConfig}
+					onselect={(i) => (selectedChannel = i)}
+					onsave={handleSaveConfig}
+				/>
+			</DockStack>
+		</DockColumn>
+		<DockColumn id="right" size={280} min={220} max={440} collapsible label="Inspector and detection">
+			<DockStack id="right">
+				<ChannelInspector bind:channels index={selectedChannel} meta={channelMeta} onchange={saveChannelConfig} />
+				<DetectionPanel
+					conditions={$conditions}
+					detection={$detection}
+					{channels}
+					excludedConditions={$excludedConditions}
+					excludedTiffs={$excludedTiffs}
+					activeSets={$activeImageCount}
+					totalSets={$totalImages}
+					activeTiffs={$activeTiffCount.active}
+					totalTiffs={$activeTiffCount.total}
+					output={$outputPath}
+				/>
+			</DockStack>
+		</DockColumn>
+	</WorkspaceDock>
+</Workspace>
 
-			{#if $conditions.length > 0}
-
-				<!-- What kind of data did we find? Without this the user cannot
-				     tell a 120-frame recording from a single image, and picking
-				     the wrong page returns a number computed from one frame. -->
-				{#if $detection && $detection.data_type}
-					{@const dt = $detection.data_type}
-					{@const frames = $detection.n_frames_typical ?? 1}
-					<section
-						class="panel datatype-banner"
-						class:dt-timelapse={dt === 'timelapse'}
-						class:dt-mixed={$detection.mixed_data_types}
-					>
-						<div class="dt-row">
-							<span class="dt-badge font-ui">
-								{#if dt === 'timelapse'}TIME-LAPSE
-								{:else if dt === 'zstack'}Z-STACK
-								{:else}IMAGES{/if}
-							</span>
-							<span class="dt-text font-ui">
-								{#if dt === 'timelapse'}
-									{frames} frames per recording &middot; {$detection.n_image_sets} videos
-								{:else if dt === 'zstack'}
-									{frames} z-slices &middot; {$detection.n_image_sets} stacks
-								{:else}
-									{$detection.n_image_sets} single images
-								{/if}
-								{#if $detection.acquisition_channel}
-									&middot; {$detection.acquisition_channel.replace('Channel Name:', '').replace(/;$/, '').trim()}
-								{/if}
-							</span>
-						</div>
-
-						{#if $detection.mixed_data_types}
-							<p class="dt-warn font-ui">
-								This folder mixes data types. Check each condition before running
-								an analysis &mdash; the routing below applies to the majority.
-							</p>
-						{/if}
-
-						{#if dt === 'timelapse'}
-							<p class="dt-help font-ui">
-								Segmentation and Quantification read a single frame, so they will
-								refuse these files. Use <a href="/video">Video Analytics</a> to get
-								per-cell traces across all {frames} frames.
-							</p>
-						{:else}
-							<p class="dt-help font-ui">
-								Continue to <a href="/segmentation">Segmentation</a>.
-							</p>
-						{/if}
-					</section>
-				{/if}
-
-				<!-- Summary Table -->
-				{#if $detection}
-					{@const activeChannels = channels.filter(c => !c.excluded).length}
-					{@const excludedChSuffixes = new Set(channels.filter(c => c.excluded).map(c => c.suffix))}
-					<section class="panel summary-panel">
-						<h2 class="section-header">Summary</h2>
-						<table class="summary-table">
-							<thead>
-								<tr>
-									<th class="font-ui">Condition</th>
-									<th class="font-ui r">Sets</th>
-									<th class="font-ui r">TIFFs</th>
-									<th class="font-ui r">Status</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each $conditions as cond}
-									{@const condExcluded = $excludedConditions.has(cond.name)}
-									{@const activeSets = condExcluded ? 0 : cond.image_sets.filter(s => {
-										const chs = Object.keys(s.channels);
-										return chs.some(ch => !excludedChSuffixes.has(ch) && !$excludedTiffs.has(`${cond.name}/${s.base_name}/${ch}`));
-									}).length}
-									{@const activeTiffsCond = condExcluded ? 0 : cond.image_sets.reduce((sum, s) => {
-										return sum + Object.keys(s.channels).filter(ch =>
-											!excludedChSuffixes.has(ch) && !$excludedTiffs.has(`${cond.name}/${s.base_name}/${ch}`)
-										).length;
-									}, 0)}
-									{@const totalTiffsCond = cond.n_image_sets * channels.length}
-									<tr class:summary-excluded={condExcluded}>
-										<td class="font-ui">{cond.name}</td>
-										<td class="font-mono r">{activeSets}/{cond.n_image_sets}</td>
-										<td class="font-mono r">{activeTiffsCond}/{totalTiffsCond}</td>
-										<td class="font-ui r summary-status">{condExcluded ? 'Excluded' : activeTiffsCond < totalTiffsCond ? 'Partial' : 'Active'}</td>
-									</tr>
-								{/each}
-							</tbody>
-							<tfoot>
-								<tr>
-									<td class="font-ui ft">Total</td>
-									<td class="font-mono r ft">{$activeImageCount}/{$totalImages}</td>
-									<td class="font-mono r ft">{$activeTiffCount.active}/{$activeTiffCount.total}</td>
-									<td class="font-mono r ft">{activeChannels}/{channels.length} ch</td>
-								</tr>
-							</tfoot>
-						</table>
-					</section>
-				{/if}
-
-				<!-- Channel Configuration -->
-				{#if channels.length > 0}
-					<section class="panel">
-						<div class="section-header-row">
-							<h2 class="section-header">Channel Configuration</h2>
-							<button class="btn btn-secondary btn-sm font-ui" onclick={handleSaveConfig} disabled={!folderPath || $projectAccess.readOnly} title={$projectAccess.readOnly ? 'Read-only project' : undefined}>
-								<Save size={13} /> Save Config
-							</button>
-						</div>
-						{#if configSaveMessage}
-							<div class="config-save-msg font-ui">{configSaveMessage}</div>
-						{/if}
-						<table class="channel-table">
-							<thead>
-								<tr>
-									<th class="td-eye"></th>
-									<th class="font-ui">Suffix</th>
-									<th class="font-ui">Role</th>
-									<th class="font-ui">Name</th>
-									<th class="font-ui td-color" title="LUT color for preview">LUT</th>
-									<th class="font-ui" title="Use for Cellpose segmentation">Seg</th>
-									<th class="font-ui" title="Include in quantification">Quant</th>
-									<th class="font-ui" title="Mitochondrial marker: subtract its background-corrected signal inside the nucleus (nuclei found by Cellpose-SAM on the nuclear channel); the amount is in the NuclearSignal column">Mito</th>
-									<!-- "Nuc" / "Cyto" region columns are hidden: no part of the analysis has ever
-									     read them (see docs/analysis-changes-2026-12.md). The saved fields are kept. -->
-								</tr>
-							</thead>
-							<tbody>
-								{#each channels as ch, i}
-									<tr class:ch-excluded={ch.excluded}>
-										<td class="td-eye">
-											<button class="icon-btn" onclick={() => { channels[i].excluded = !channels[i].excluded; saveChannelConfig(); }}
-												title={ch.excluded ? 'Include channel' : 'Exclude channel'}>
-												{#if ch.excluded}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
-											</button>
-										</td>
-										<td>
-											<input type="text" class="ch-suffix-input font-mono" bind:value={channels[i].suffix} onchange={saveChannelConfig} />
-										</td>
-										<td>
-											<select class="ch-select font-ui" bind:value={channels[i].role} onchange={saveChannelConfig}>
-												<option value="nuclear">Nuclear</option>
-												<option value="whole_cell">Whole Cell</option>
-												<option value="marker">Marker</option>
-											</select>
-										</td>
-										<td>
-											<input type="text" class="ch-name font-ui" bind:value={channels[i].name} onchange={saveChannelConfig} />
-										</td>
-										<td class="td-color">
-											<input type="color" class="ch-color-picker"
-												bind:value={channels[i].color}
-												onchange={saveChannelConfig}
-												title={channels[i].color} />
-										</td>
-										<td class="td-check">
-											<input type="checkbox" bind:checked={channels[i].useForSegmentation} onchange={saveChannelConfig} />
-										</td>
-										<td class="td-check">
-											<input type="checkbox" bind:checked={channels[i].quantify} onchange={saveChannelConfig} />
-										</td>
-										<td class="td-check">
-											<input type="checkbox" bind:checked={channels[i].isMitochondrial}
-												disabled={ch.role !== 'marker'} onchange={saveChannelConfig} />
-										</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					{#if channelWarnings.length > 0}
-							<div class="channel-warnings">
-								{#each channelWarnings as warn}
-									<p class="channel-warn font-ui">{warn}</p>
-								{/each}
-							</div>
-						{/if}
-					</section>
-				{/if}
-
-				<!-- Conditions -->
-				<section class="panel panel-grow">
-					<h2 class="section-header">Conditions</h2>
-					<div class="cond-list">
-						{#each $conditions as cond}
-							{@const excluded = $excludedConditions.has(cond.name)}
-							{@const expanded = expandedConditions.has(cond.name)}
-							<div class="cond-row" class:excluded>
-								<div class="cond-header">
-									<button class="icon-btn" onclick={() => toggleConditionExclude(cond.name)}
-										title={excluded ? 'Include' : 'Exclude'}>
-										{#if excluded}<EyeOff size={14} />{:else}<Eye size={14} />{/if}
-									</button>
-									<button class="cond-expand" onclick={() => toggleConditionExpand(cond.name)}>
-										{#if expanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-									</button>
-									<span class="cond-name font-ui">{cond.name}</span>
-									<span class="cond-meta font-mono">{cond.n_image_sets} sets</span>
-									<span class="cond-path font-mono" title={cond.path}>{cond.path}</span>
-								</div>
-								{#if expanded}
-									<div class="cond-detail">
-										{#each cond.image_sets as imgSet}
-											<div class="imgset-row font-mono">
-												<span class="imgset-name">{imgSet.base_name}</span>
-												<span class="imgset-channels">{Object.keys(imgSet.channels).join(', ')}</span>
-											</div>
-										{/each}
-									</div>
-								{/if}
-							</div>
+{#snippet states()}
+	{#if pageState === 'loading' || pageState === 'error'}
+		<PanelState
+			state={pageState}
+			skeleton="rows"
+			error={error ? `The folder could not be scanned: ${error}` : undefined}
+			onretry={folderPath.trim() ? handleScan : undefined}
+		>
+			{#snippet children()}{/snippet}
+		</PanelState>
+	{:else}
+		<div class="cq-empty" data-testid="setup-empty">
+			<h3>No experiment open</h3>
+			<p>Choose a folder of TIFFs. Each sub-folder becomes a condition.</p>
+			<Button variant="primary" icon={FolderOpen} onclick={() => openFolderPicker('experiment')}>Open folder…</Button>
+			{#if $recents.length > 0}
+				<div class="recents" data-testid="setup-recents">
+					<div class="cq-section">Recent experiments</div>
+					<ul>
+						{#each $recents as r (r.path)}
+							<li>
+								<button type="button" class="recent" onclick={() => openRecent(r.path)} title={r.path}>
+									<FolderOpen size={12} aria-hidden="true" /><span class="name">{r.name}</span><span class="path">{r.path}</span>
+								</button>
+								<IconButton label="Remove {r.name} from the list" icon={X} size={11} onclick={() => removeRecent(r.path)} />
+							</li>
 						{/each}
-					</div>
-				</section>
+					</ul>
+				</div>
 			{/if}
 		</div>
+	{/if}
+{/snippet}
 
-		<!-- RIGHT: Preview only -->
-		<div class="col-right">
-			<section class="panel">
-				<div class="preview-header">
-					<h2 class="section-header">Preview</h2>
-					<button class="lut-toggle" class:active={lutEnabled}
-						onclick={() => (lutEnabled = !lutEnabled)}
-						title={lutEnabled ? 'Disable false-color LUT' : 'Enable false-color LUT'}>
-						<Palette size={14} />
-						<span class="font-ui">{lutEnabled ? 'LUT' : 'Gray'}</span>
-					</button>
-				</div>
-				{#if previewItems.length > 0 && currentPreview}
-					<!-- Condition tabs -->
-					<div class="preview-tabs cond-tabs">
-						{#each previewConditionNames as cName}
-							<button class="preview-tab font-ui" class:active={currentPreview.condition === cName}
-								onclick={() => jumpToCondition(cName)}>
-								{cName}
-							</button>
-						{/each}
-					</div>
-					<!-- Channel tabs (hide excluded channels + excluded TIFFs) -->
-					<div class="preview-tabs">
-						{#each currentPreview.channels.filter(ch => !channels.find(c => c.suffix === ch)?.excluded && !$excludedTiffs.has(`${currentPreview.condition}/${currentPreview.baseName}/${ch}`)) as ch}
-							{@const chConfig = channels.find(c => c.suffix === ch)}
-							<button class="preview-tab font-mono" class:active={previewChannel === ch}
-								onclick={() => (previewChannel = ch)}>
-								{chConfig ? `${chConfig.name} (${ch})` : ch}
-							</button>
-						{/each}
-					</div>
-					<div class="preview-frame">
-						{#if previewSrc}
-							{#key previewSrc}
-								<img src={previewSrc} alt="{currentPreview.condition}/{currentPreview.baseName}/{previewChannel}" class="preview-img" />
-							{/key}
-						{/if}
-					</div>
-					<div class="preview-nav">
-						<button class="icon-btn" onclick={prevPreview} disabled={previewIndex === 0}>
-							<ChevronLeft size={18} />
-						</button>
-						<span class="preview-label font-ui">
-							{currentPreview.condition} / {currentPreview.baseName}
-							<span class="preview-count font-mono">({previewIndex + 1}/{previewItems.length})</span>
-						</span>
-						<button class="icon-btn" onclick={nextPreview} disabled={previewIndex >= previewItems.length - 1}>
-							<ChevronRightIcon size={18} />
-						</button>
-						<span class="preview-actions">
-							<button class="btn-exclude" onclick={handleExcludeChannel} title="Exclude this channel only">
-								<X size={14} />
-							</button>
-							<button class="btn-exclude" onclick={handleExcludeAll} title="Exclude all channels for this image">
-								<XCircle size={14} />
-							</button>
-							{#if $excludedUndoStack.length > 0}
-								<button class="btn-undo" onclick={handleUndo} title="Undo last exclusion">
-									<Undo2 size={13} />
-								</button>
-							{/if}
-						</span>
-					</div>
-				{:else}
-					<div class="preview-empty font-ui">
-						Scan a folder to preview images
-					</div>
+{#snippet dataBanner()}
+	{#if error}
+		<Banner tone="bad"><span class="error-text">{error}</span></Banner>
+	{/if}
+	{#if $detection?.data_type}
+		{@const dt = $detection.data_type}
+		{@const frames = $detection.n_frames_typical ?? 1}
+		<Banner tone={dt === 'timelapse' || $detection.mixed_data_types ? 'warn' : 'info'} data-testid="setup-data-type">
+			{#if dt === 'timelapse'}
+				Time-lapse: {frames} frames per recording, {$detection.n_image_sets} videos. Segmentation and Quantification read a
+				single frame and will refuse these files; use Video to get per-cell traces across all {frames} frames.
+			{:else if dt === 'zstack'}
+				Z-stack: {frames} z-slices, {$detection.n_image_sets} stacks.
+			{:else}
+				Images: {$detection.n_image_sets} single images{#if $detection.acquisition_channel}, {$detection.acquisition_channel
+						.replace('Channel Name:', '')
+						.replace(/;$/, '')
+						.trim()}{/if}.
+			{/if}
+			{#if $detection.mixed_data_types}
+				This folder mixes data types. Check each condition before running an analysis.
+			{/if}
+			{#snippet action()}
+				{#if dt === 'timelapse'}
+					<Button onclick={() => goto('/video')}>Open Video</Button>
 				{/if}
-			</section>
-		</div>
-	</div>
-</div>
+			{/snippet}
+		</Banner>
+	{/if}
+{/snippet}
 
 <style>
-	.section-header-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		margin-bottom: 8px;
+	.folder {
+		flex: 0 1 420px;
+		min-width: 160px;
 	}
-
-	.section-header-row .section-header {
-		margin-bottom: 0;
-	}
-
-	.btn-sm {
-		padding: 4px 10px;
-		font-size: 12px;
-		display: flex;
-		align-items: center;
-		gap: 5px;
-	}
-
-	.config-save-msg {
-		font-size: 12px;
-		color: var(--success, #22c55e);
-		margin-bottom: 8px;
-		padding: 6px 10px;
-		background: color-mix(in srgb, var(--success, #22c55e) 10%, transparent);
-		border-radius: var(--radius-sm);
-		border: 1px solid color-mix(in srgb, var(--success, #22c55e) 30%, transparent);
-	}
-
-	.page-experiment {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		height: 100%;
-		min-height: 0;
-	}
-
-	.panel {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		padding: 12px 14px;
-		box-shadow: var(--shadow-card);
-		transition: var(--transition-theme);
-	}
-	:global(.dark) .panel { box-shadow: none; }
-
-	.col-right .panel {
-		padding: 12px 16px;
-		display: flex;
-		flex-direction: column;
-		min-height: 0;
-	}
-
-	/* ── Paths panel ── */
-	.paths-panel {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-	.path-label {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text);
-		margin-top: 4px;
-	}
-	.path-label:first-child {
-		margin-top: 0;
-	}
-	.path-row {
-		display: flex;
-		gap: 10px;
-		align-items: stretch;
-	}
-	.input-group {
-		flex: 1;
-		position: relative;
-		display: flex;
-		align-items: center;
-	}
-	.input-group :global(.input-icon) {
-		position: absolute;
-		left: 12px;
-		color: var(--text-muted);
-		pointer-events: none;
-	}
-	.folder-input {
+	.folder input {
 		width: 100%;
-		padding: 8px 12px 8px 36px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 13px;
 	}
-	.folder-input:focus {
-		border-color: var(--accent);
-		outline: none;
-		box-shadow: 0 0 0 3px var(--accent-soft);
+	.output {
+		width: 220px;
 	}
-
-	/* ── Buttons ── */
-	.btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 8px 16px;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		border: none;
-		white-space: nowrap;
-	}
-	.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-	.btn-secondary {
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-	.btn-secondary:hover:not(:disabled) {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.icon-btn {
-		background: none;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		padding: 4px;
-		display: inline-flex;
-		align-items: center;
-		border-radius: var(--radius-sm);
-	}
-	.icon-btn:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
-	.icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-
-	.error-text {
-		color: var(--error);
-		font-size: 12px;
-		margin-top: 6px;
-	}
-
-	/* ── Two-column layout ── */
-	.two-col {
-		display: grid;
-		grid-template-columns: 55fr 45fr;
-		gap: 10px;
-		align-items: stretch;
-		flex: 1;
-		min-height: 0;
-	}
-	.col-left, .col-right {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		min-height: 0;
-		overflow-y: auto;
-	}
-	.col-right .panel {
-		flex: 1;
-		min-height: 0;
-	}
-
-	/* Conditions panel fills remaining left-column height */
-	.panel-grow {
-		flex: 1;
-		min-height: 160px;
-		display: flex;
-		flex-direction: column;
-	}
-
-	/* ── Summary table ── */
-	.summary-table {
+	.recents {
 		width: 100%;
-		border-collapse: collapse;
-		font-size: 13px;
+		max-width: 640px;
 	}
-	.summary-table thead th {
-		text-align: left;
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		padding: 5px 10px;
-		border-bottom: 1px solid var(--border);
-	}
-	.summary-table tbody td {
-		padding: 5px 10px;
-		border-bottom: 1px solid var(--border);
-	}
-	.summary-table tfoot td {
-		padding: 5px 10px;
-		font-weight: 600;
-	}
-	.summary-table .r { text-align: right; }
-	.summary-table .ft { border-top: 2px solid var(--border); }
-	.summary-excluded { opacity: 0.35; }
-	.summary-status { font-size: 12px; }
-
-	/* ── Conditions list ── */
-	.cond-list {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
-	}
-	.cond-row {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-	.cond-row.excluded { opacity: 0.4; }
-	.cond-row.excluded .cond-name { text-decoration: line-through; }
-
-	.cond-header {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 6px 10px;
-		background: var(--bg-elevated);
-	}
-	.cond-header:hover { background: var(--accent-soft); }
-
-	.cond-expand {
-		background: none;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
+	.recents ul {
+		margin: 0;
 		padding: 0;
+		list-style: none;
+	}
+	.recents li {
 		display: flex;
+		align-items: center;
+		gap: var(--cq-s2);
+		border-bottom: 1px solid var(--cq-line-2);
 	}
-	.cond-expand:hover { color: var(--accent); }
-
-	.cond-name {
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		min-width: 50px;
+	.recent {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		height: var(--cq-h-row);
+		padding: 0 var(--cq-s4);
+		border: 0;
+		background: none;
+		color: var(--cq-ink);
+		font: inherit;
+		text-align: left;
+		cursor: default;
 	}
-	.cond-meta {
-		font-size: 11px;
-		color: var(--text-muted);
+	.recent:hover {
+		background: var(--cq-p2);
+	}
+	.recent:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
+	}
+	.recent .path {
 		margin-left: auto;
-		white-space: nowrap;
-	}
-	.cond-path {
-		font-size: 10px;
-		color: var(--text-muted);
-		max-width: 180px;
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		margin-left: 6px;
 	}
-
-	.cond-detail {
-		border-top: 1px solid var(--border);
-		background: var(--bg);
-		padding: 6px 10px 6px 40px;
-	}
-	.imgset-row {
-		display: flex;
-		justify-content: space-between;
-		padding: 3px 0;
-		font-size: 11px;
-		color: var(--text-muted);
-	}
-	.imgset-row:not(:last-child) {
-		border-bottom: 1px dotted var(--border);
-	}
-
-	/* ── Channel config table ── */
-	.channel-table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 12px;
-	}
-	.channel-table thead th {
-		text-align: left;
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		padding: 5px 8px;
-		border-bottom: 1px solid var(--border);
-	}
-	.channel-table tbody td {
-		padding: 5px 8px;
-		border-bottom: 1px solid var(--border);
-		vertical-align: middle;
-	}
-	.ch-suffix-input {
-		width: 100%;
-		padding: 4px 8px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--accent);
-		font-size: 12px;
-		font-weight: 600;
-	}
-	.ch-suffix-input:focus {
-		border-color: var(--accent);
-		outline: none;
-	}
-	.ch-select {
-		width: 100%;
-		padding: 4px 8px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 12px;
-	}
-	.ch-name {
-		width: 100%;
-		padding: 4px 8px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 12px;
-	}
-	.ch-select:focus, .ch-name:focus {
-		border-color: var(--accent);
-		outline: none;
-	}
-	.td-eye {
-		width: 30px;
-		text-align: center;
-	}
-	.ch-excluded {
-		opacity: 0.35;
-	}
-
-	.channel-warnings {
-		margin-top: 8px;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.channel-warn {
-		font-size: 11px;
-		color: #e8a830;
-		margin: 0;
-		padding: 6px 10px;
-		background: rgba(232, 168, 48, 0.08);
-		border-left: 3px solid #e8a830;
-		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-	}
-	.td-color {
-		width: 36px;
-		text-align: center;
-	}
-	.ch-color-picker {
-		-webkit-appearance: none;
-		appearance: none;
-		width: 24px;
-		height: 24px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 0;
-		cursor: pointer;
-		background: none;
-	}
-	.ch-color-picker::-webkit-color-swatch-wrapper {
-		padding: 1px;
-	}
-	.ch-color-picker::-webkit-color-swatch {
-		border: none;
-		border-radius: 2px;
-	}
-	.ch-color-picker::-moz-color-swatch {
-		border: none;
-		border-radius: 2px;
-	}
-
-	.td-check {
-		text-align: center;
-		width: 40px;
-	}
-	.td-check input[type="checkbox"] {
-		accent-color: var(--accent);
-		cursor: pointer;
-		width: 15px;
-		height: 15px;
-	}
-
-	/* ── Preview ── */
-	.preview-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-	.preview-header :global(.section-header) {
-		margin-bottom: 0 !important;
-		padding-bottom: 0 !important;
-	}
-	.lut-toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		padding: 4px 10px;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--border);
-		background: var(--bg);
-		color: var(--text-muted);
-		font-size: 11px;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-	.lut-toggle:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-	.lut-toggle.active {
-		background: var(--accent-soft);
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.preview-tabs {
-		display: flex;
-		gap: 1px;
-		margin-bottom: 6px;
-		border-bottom: 1px solid var(--border);
-	}
-	.cond-tabs {
-		margin-bottom: 2px;
-	}
-	.cond-tabs .preview-tab {
-		font-size: 12px;
-		font-weight: 600;
-	}
-	.preview-tab {
-		background: none;
-		border: none;
-		padding: 6px 12px;
-		font-size: 11px;
-		color: var(--text-muted);
-		cursor: pointer;
-		border-bottom: 2px solid transparent;
-		transition: all var(--transition-fast);
-	}
-	.preview-tab:hover { color: var(--text); }
-	.preview-tab.active {
-		color: var(--accent);
-		border-bottom-color: var(--accent);
-		font-weight: 600;
-	}
-
-	.preview-frame {
-		background: #000;
-		border-radius: var(--radius-md);
-		overflow: hidden;
-		flex: 1;
-		min-height: 0;
-		position: relative;
-	}
-	.preview-img {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-	}
-
-	.preview-nav {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 10px;
-		margin-top: 8px;
-	}
-	.preview-label {
-		font-size: 12px;
-		color: var(--text);
-		text-align: center;
-	}
-	.preview-count {
-		color: var(--text-muted);
-		font-size: 11px;
-	}
-
-	.preview-actions {
-		display: flex;
-		gap: 4px;
-		margin-left: auto;
-	}
-	.btn-exclude {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 26px;
-		height: 26px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--bg);
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-	.btn-exclude:hover {
-		border-color: var(--error);
-		color: var(--error);
-		background: rgba(192, 57, 43, 0.08);
-	}
-	.btn-undo {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 26px;
-		height: 26px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--bg);
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-	.btn-undo:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.preview-empty {
-		background: var(--bg);
-		border: 1px dashed var(--border);
-		border-radius: var(--radius-md);
-		padding: 40px 20px;
-		text-align: center;
-		font-size: 13px;
-		color: var(--text-muted);
-	}
-
-	.datatype-banner {
-		border-left: 3px solid var(--border, #444);
-		margin-bottom: 1rem;
-	}
-	.datatype-banner.dt-timelapse { border-left-color: #4a9eff; }
-	.datatype-banner.dt-mixed { border-left-color: #e0a33e; }
-	.dt-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
-	.dt-badge {
-		font-size: 0.7rem;
-		letter-spacing: 0.08em;
-		padding: 0.15rem 0.5rem;
-		border: 1px solid currentColor;
-		border-radius: 3px;
-		opacity: 0.85;
-	}
-	.dt-timelapse .dt-badge { color: #4a9eff; }
-	.dt-mixed .dt-badge { color: #e0a33e; }
-	.dt-text { font-size: 0.85rem; opacity: 0.9; }
-	.dt-help, .dt-warn {
-		font-size: 0.8rem;
-		margin: 0.5rem 0 0;
-		opacity: 0.75;
-		line-height: 1.5;
-	}
-	.dt-warn { color: #e0a33e; opacity: 0.95; }
-	.dt-help a { color: #4a9eff; }
 </style>

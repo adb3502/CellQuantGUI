@@ -1,0 +1,222 @@
+/*
+ * Dense pieces the migrated workspaces share (mockup direction C, `.s` rules):
+ * context-bar fields and labels, a small static table, form rows and section heads.
+ * Imported by each migrated route; everything is tokens.
+ */
+
+/* ── context bar ─────────────────────────────────────────────── */
+.cq-ctx-label {
+	color: var(--cq-faint-aa);
+	white-space: nowrap;
+}
+.cq-ctx-group {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--cq-s4);
+	min-width: 0;
+}
+.cq-ctx-sep {
+	flex: none;
+	width: 1px;
+	height: 16px;
+	background: var(--cq-line);
+}
+.cq-ctx-grow {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.cq-field-input {
+	height: var(--cq-h-control);
+	min-width: 0;
+	padding: 0 7px;
+	border: 1px solid var(--cq-line);
+	border-radius: var(--cq-r-sm);
+	background: var(--cq-p0);
+	color: var(--cq-ink);
+	font: inherit;
+}
+.cq-field-input.mono {
+	font-family: var(--cq-font-mono);
+	font-size: var(--cq-fs-mono);
+}
+.cq-field-input::placeholder {
+	color: var(--cq-faint);
+}
+.cq-field-input:focus-visible {
+	outline: 2px solid var(--cq-sel);
+	outline-offset: -1px;
+}
+.cq-field-input:disabled {
+	color: var(--cq-faint);
+}
+
+/* ── a small static table (a few rows with controls in them) ── */
+.cq-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--cq-fs-base);
+}
+.cq-table th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	height: var(--cq-h-th);
+	padding: 0 6px;
+	background: var(--cq-p1);
+	border-bottom: 1px solid var(--cq-line);
+	color: var(--cq-faint-aa);
+	font-weight: 500;
+	text-align: left;
+	white-space: nowrap;
+	user-select: none;
+}
+.cq-table td {
+	height: var(--cq-h-row);
+	padding: 0 6px;
+	border-bottom: 1px solid var(--cq-line-2);
+	white-space: nowrap;
+}
+.cq-table .n {
+	font-family: var(--cq-font-mono);
+	font-size: var(--cq-fs-mono);
+	text-align: right;
+}
+.cq-table .c {
+	text-align: center;
+}
+.cq-table tr.sel td {
+	background: var(--cq-sel-soft);
+}
+.cq-table tr.muted td {
+	color: var(--cq-faint);
+}
+.cq-table tbody tr:hover td {
+	background: color-mix(in srgb, var(--cq-p2) 60%, transparent);
+}
+.cq-table tr.sel:hover td {
+	background: var(--cq-sel-soft);
+}
+.cq-table input[type='text'],
+.cq-table select {
+	width: 100%;
+	height: 19px;
+	padding: 0 5px;
+	border: 1px solid transparent;
+	border-radius: var(--cq-r-xs);
+	background: transparent;
+	color: var(--cq-ink);
+	font: inherit;
+	color-scheme: dark;
+}
+.cq-table input[type='text']:hover,
+.cq-table select:hover {
+	border-color: var(--cq-line);
+}
+.cq-table input[type='text']:focus-visible,
+.cq-table select:focus-visible {
+	border-color: var(--cq-sel);
+	background: var(--cq-p0);
+	outline: none;
+}
+.cq-table input[type='checkbox'] {
+	accent-color: var(--cq-accent);
+	margin: 0;
+	vertical-align: middle;
+}
+.cq-table input[type='color'] {
+	width: 22px;
+	height: 15px;
+	padding: 0;
+	border: 1px solid var(--cq-line);
+	border-radius: var(--cq-r-xs);
+	background: none;
+	vertical-align: middle;
+}
+
+/* ── panel bodies ────────────────────────────────────────────── */
+.cq-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+.cq-section {
+	display: flex;
+	align-items: center;
+	gap: var(--cq-s3);
+	height: var(--cq-h-panel-head);
+	padding: 0 var(--cq-s4);
+	background: var(--cq-p2);
+	border-top: 1px solid var(--cq-gutter);
+	border-bottom: 1px solid var(--cq-gutter);
+	color: var(--cq-ink);
+	font-weight: 600;
+	user-select: none;
+}
+.cq-section .meta {
+	margin-left: auto;
+	color: var(--cq-faint-aa);
+	font-weight: 400;
+}
+.cq-note {
+	margin: 0;
+	padding: var(--cq-s3) var(--cq-s4);
+	color: var(--cq-muted);
+	line-height: 1.45;
+}
+.cq-note.warn {
+	color: var(--cq-warn);
+}
+.cq-note.bad {
+	color: var(--cq-bad);
+}
+.cq-note.ok {
+	color: var(--cq-ok);
+}
+.cq-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--cq-s3);
+	padding: var(--cq-s3) var(--cq-s4);
+}
+.cq-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--cq-s4);
+	padding: var(--cq-s7) var(--cq-s6);
+	color: var(--cq-muted);
+}
+.cq-empty h3 {
+	margin: 0;
+	color: var(--cq-ink);
+	font-size: var(--cq-fs-md);
+	font-weight: 600;
+}
+.cq-empty p {
+	margin: 0;
+	max-width: 52ch;
+	line-height: 1.45;
+}
+.cq-mono {
+	font-family: var(--cq-font-mono);
+	font-size: var(--cq-fs-mono);
+}
+/* The element that carries a control's knowledge-base id (data-cq-control). */
+.cq-anchor {
+	display: flex;
+	align-items: center;
+	gap: var(--cq-s3);
+	min-width: 0;
+	width: 100%;
+}
+.cq-anchor > * {
+	min-width: 0;
+}
+.cq-anchor > .cq-number,
+.cq-anchor > .cq-select,
+.cq-anchor > .cq-slider,
+.cq-anchor > select,
+.cq-anchor > input {
+	flex: 1;
+}
