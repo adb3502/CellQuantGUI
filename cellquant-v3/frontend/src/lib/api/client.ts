@@ -703,6 +703,32 @@ export async function getEditStatus(
 	return request(`/masks/${sessionId}/edit-status`);
 }
 
+// ── ImageJ RoiSet (editor, Task 12) ──────────────────────
+
+/** What `POST /editor/{session}/roiset` did. */
+export interface RoisetReport {
+	n_cells: number;
+	/** Cells with holes or several fragments, written as the outline of their largest part. */
+	lossy_ids: number[];
+	/** Entries taken unchanged from the previous RoiSet. */
+	reused: number;
+	/** False when `auto` and the image has too many cells (nothing written). */
+	written: boolean;
+	roiset_path: string;
+}
+
+/**
+ * Write `<image>_RoiSet.zip` beside a committed mask (a no-op when the one on
+ * disk is current). `auto`: the editor asks on its own, and above 20 000
+ * cells nothing is written. Quiet: callers show the outcome themselves.
+ */
+export async function writeRoiset(
+	sessionId: string,
+	body: { condition: string; base_name: string; kind: string; auto: boolean }
+): Promise<RoisetReport> {
+	return request(`/editor/${encodeURIComponent(sessionId)}/roiset`, { method: 'POST', body: JSON.stringify(body) }, QUIET);
+}
+
 // ── Quantification ───────────────────────────────────────
 
 export async function runQuantification(

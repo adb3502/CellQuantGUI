@@ -26,6 +26,8 @@ fn main() {
         "editor_close_all",
         "editor_end_stroke",
         "editor_run_op",
+        "editor_import_rois",
+        "editor_open_in_fiji",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

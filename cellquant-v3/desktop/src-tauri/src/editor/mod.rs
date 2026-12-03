@@ -6,6 +6,7 @@
 
 pub mod base_copy;
 pub mod engine_api;
+pub mod fiji;
 pub mod history;
 pub mod index;
 pub mod journal;
@@ -62,6 +63,8 @@ pub const COMMANDS: &[&str] = &[
     "editor_close_all",
     "editor_end_stroke",
     "editor_run_op",
+    "editor_import_rois",
+    "editor_open_in_fiji",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -629,6 +632,8 @@ struct HostInner {
     wake: Wake,
     /// Staged folders already swept of orphaned base copies.
     swept: Mutex<HashSet<PathBuf>>,
+    /// Starts Fiji ([`fiji`]); tests substitute a fake.
+    launcher: Mutex<fiji::Launcher>,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -667,6 +672,7 @@ impl EditorHost {
             clock,
             wake: Wake::default(),
             swept: Mutex::default(),
+            launcher: Mutex::new(fiji::system_launcher()),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -1207,7 +1213,7 @@ pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorErr
 }
 
 /// A symbolic link, junction or other reparse point (Windows).
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -1347,6 +1353,32 @@ pub async fn editor_has_unsaved(host: State<'_, EditorHost>) -> Result<bool, Edi
 #[tauri::command]
 pub fn editor_close_all(host: State<'_, EditorHost>) {
     host.close_all()
+}
+
+/// Import an ImageJ `.roi` or RoiSet `.zip` as one undoable edit
+/// ([`EditorHost::import_rois`]); `mode` is `"replace"` or `"add"`.
+#[tauri::command]
+pub async fn editor_import_rois(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    path: String,
+    mode: String,
+) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || {
+        let mode = fiji::ImportMode::parse(&mode)?;
+        host.import_rois(handle, &path, mode).map(|r| r.encode())
+    })
+    .await
+    .map(tauri::ipc::Response::new)
+}
+
+/// Open the image with its RoiSet in Fiji ([`EditorHost::open_in_fiji`]).
+/// `fiji_exe`: the person's choice, or empty to look in the usual places.
+#[tauri::command]
+pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32, fiji_exe: String) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.open_in_fiji(handle, &fiji_exe)).await
 }
 
 #[tauri::command]

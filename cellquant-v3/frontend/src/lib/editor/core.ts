@@ -100,6 +100,24 @@ export function runOp(handle: number, req: MenuOp): Promise<EditResult> {
 }
 
 /**
+ * Import an ImageJ `.roi` or RoiSet `.zip` as one undoable edit: `replace`
+ * makes the mask the ROIs, `add` adds them above the largest id (over
+ * existing cells). The result's `message` says what was imported and skipped.
+ */
+export function importRois(handle: number, path: string, mode: 'replace' | 'add'): Promise<EditResult> {
+	return editCall('editor_import_rois', { handle, path, mode });
+}
+
+/**
+ * Save, bring the RoiSet up to date and open the image with it in Fiji.
+ * `fijiExe`: the person's choice, or '' to look in the usual install folders
+ * (rejects `NotFound` when Fiji is not there).
+ */
+export function openInFiji(handle: number, fijiExe: string): Promise<void> {
+	return call('editor_open_in_fiji', { handle, fijiExe });
+}
+
+/**
  * Close brush stroke `strokeId` (the pointer was released): its segments are
  * one undo entry. Resolves once the stroke is on disk in the edit journal.
  */

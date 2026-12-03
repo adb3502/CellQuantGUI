@@ -77,3 +77,51 @@ class OpRequest(BaseModel):
 class OpResponse(BaseModel):
     # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the op.
     staged_path: str
+
+
+# ── ImageJ / Fiji (Task 12) ──
+
+class RoisetRequest(BaseModel):
+    """Write the ImageJ RoiSet.zip beside one image's committed mask."""
+    condition: str
+    base_name: str
+    kind: Literal["cell", "nuclear", "video", "tracked"]
+    # The editor asked on its own (leaving an image, closing the window):
+    # above 20 000 cells nothing is written.
+    auto: bool = False
+
+
+class RoisetResponse(BaseModel):
+    n_cells: int
+    # Cells with holes or several fragments, written as their largest outline.
+    lossy_ids: List[int]
+    # Entries taken unchanged from the previous RoiSet.
+    reused: int
+    # False when ``auto`` and the image has more than 20 000 cells.
+    written: bool
+    roiset_path: str
+
+
+class ImportRoisRequest(BaseModel):
+    """Stage the mask that importing an ImageJ .roi or RoiSet .zip would make."""
+    condition: str
+    base_name: str
+    kind: Literal["cell", "nuclear", "video", "tracked"]
+    # The ROI file the person chose (anywhere on disk; read, never written).
+    path: str = Field(max_length=32_767)
+    # "replace": the mask becomes the ROIs; "add": the ROIs are added above the largest id.
+    mode: Literal["replace", "add"] = "replace"
+    # The mask file the editor's store is reading; the import is combined with exactly that file.
+    fingerprint: MaskFingerprint
+
+
+class ImportRoisResponse(BaseModel):
+    # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the import.
+    staged_path: str
+    n_rois: int
+    # "<ROI name>: <why it was left out>".
+    skipped: List[str]
+    # ROIs that reach past the image's edge: imported, cut at the edge.
+    clipped: List[str]
+    # Imported ROIs that cover pixels of existing cells (``add``).
+    overlapped: int

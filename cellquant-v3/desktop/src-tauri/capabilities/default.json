@@ -33,6 +33,8 @@
     "allow-editor-close-all",
     "allow-editor-end-stroke",
     "allow-editor-run-op",
+    "allow-editor-import-rois",
+    "allow-editor-open-in-fiji",
     "core:window:allow-destroy"
   ]
 }

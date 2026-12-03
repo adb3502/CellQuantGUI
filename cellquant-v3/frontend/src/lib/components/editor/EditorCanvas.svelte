@@ -55,6 +55,8 @@
 		tileCache
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
+	import { importRois as importRoisCall, openInFiji as openInFijiCall } from '$lib/editor/core';
+	import { afterLeaving, describeRoiset, setCurrentImage, writeRoisetFor, type ImageRef } from '$lib/editor/imagej';
 	import { createToolController, resizeBrush, type Tool, type ToolController, type ToolPointer, type ToolPreview } from '$lib/editor/tools';
 	import {
 		clientToDevice,
@@ -221,6 +223,7 @@
 		const key = JSON.stringify(req);
 		const previous = handle;
 		const previousKey = openKey;
+		const leaving = previous !== null && previousKey !== key ? leavingImage(previous, previousKey) : null;
 		openKey = key;
 		handle = null;
 		info = null;
@@ -235,6 +238,8 @@
 		renderer?.setImage(null);
 		requestDraw();
 		if (previous !== null && previousKey !== key) closeImage(previous).catch(() => {});
+		if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+		setCurrentImage(null);
 		markInput('open');
 
 		let opened: OpenInfo;
@@ -256,6 +261,7 @@
 		info = opened;
 		handle = opened.handle;
 		setOpened(opened);
+		setCurrentImage(req, cellCount, opened.editable && !opened.preview);
 		if (!opened.preview) {
 			journalNotice = opened.journal_notice;
 			if (opened.recovered_edits > 0) {
@@ -433,6 +439,61 @@
 			// Not a newer image's flag.
 			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
 		});
+	}
+
+	// ── ImageJ / Fiji ──────────────────────────────────────
+
+	/** The open image's cell count, once the cell index is ready. */
+	function cellCount(): number | null {
+		const cells = get(editor).cells;
+		return cells?.ready ? cells.cells.length : null;
+	}
+
+	/** What the person is leaving: image `h` (opened as `key`), its cell count and whether it saves. */
+	function leavingImage(h: number, key: string): { handle: number; ref: ImageRef; cells: number | null; editable: boolean } | null {
+		if (!key) return null;
+		const s = get(editor);
+		return { handle: h, ref: JSON.parse(key) as ImageRef, cells: cellCount(), editable: s.viewOnly === null && !(info?.preview ?? true) };
+	}
+
+	/**
+	 * Import an ImageJ `.roi` or RoiSet `.zip` (`replace` or `add`) as one
+	 * undoable edit, through the engine like a Mask-menu operation: the image's
+	 * other edits are off meanwhile. The result's message (imported, overlapped,
+	 * skipped and why) is shown as a toast.
+	 */
+	export function importRois(path: string, mode: 'replace' | 'add') {
+		if (!info || handle === null) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true)) return;
+		const h = handle;
+		editor.update((s) => ({ ...s, opRunning: 'import' }));
+		const run = () => importRoisCall(h, path, mode).then((r) => ({ r }));
+		void queueEdit(run, 'import-rois', performance.now(), false, 'Could not import the ROIs').finally(() => {
+			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
+		});
+	}
+
+	/** Save, then write this image's RoiSet whatever its size (Write RoiSet). */
+	export async function writeRoisetNow(): Promise<void> {
+		if (!info || handle === null || !openKey) return;
+		if (refuseViewOnly(true)) return;
+		const ref = JSON.parse(openKey) as ImageRef;
+		try {
+			await save(handle);
+		} catch (e) {
+			showToast(describe(toEditorError(e), 'The RoiSet was not written because the image could not be saved'), 'error');
+			return;
+		}
+		const r = await writeRoisetFor(ref, false);
+		if (r) showToast(`${describeRoiset(ref, r)} (${r.roiset_path})`, 'info');
+		else showToast('The RoiSet was not written: see the note under the toolbar', 'error');
+	}
+
+	/** Open this image with its RoiSet in Fiji (`fijiExe`, or '' for the usual places). Rejects as an EditorError. */
+	export function openInFiji(fijiExe: string): Promise<void> {
+		if (!info || handle === null) return Promise.reject(toEditorError({ kind: 'NotFound', message: 'No image is open' }));
+		if (refuseViewOnly(true)) return Promise.resolve();
+		return openInFijiCall(handle, fijiExe);
 	}
 
 	/**
@@ -924,9 +985,13 @@
 
 	onDestroy(() => {
 		generation++;
+		const lastKey = openKey;
 		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands
 		stopDprWatch();
+		const leaving = handle !== null ? leavingImage(handle, lastKey) : null;
 		if (handle !== null) closeImage(handle).catch(() => {});
+		if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+		setCurrentImage(null);
 		handle = null;
 		unlistenCells?.();
 		unlistenJournal?.();
