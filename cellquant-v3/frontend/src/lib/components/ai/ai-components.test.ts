@@ -434,3 +434,28 @@ describe('AssistantDrawer', () => {
 		expect(document.activeElement).toBe(button('Assistant'));
 	});
 });
+
+import { authToken } from '$stores/auth';
+
+describe('AssistantDrawer and sign-in (live smoke: a 401 before sign-in hid the toggle)', () => {
+	afterEach(() => authToken.set(null));
+
+	it('asks for the status only once signed in, and again for a new login', async () => {
+		authToken.set(null);
+		const loadStatus = vi.fn(async () => ({ ...STATUS }));
+		render(AssistantDrawer as never, { loadStatus, admin: false });
+		await settle();
+		expect(loadStatus).not.toHaveBeenCalled();
+		expect(button('Assistant')).toBeUndefined();
+		authToken.set('token-of-alice');
+		await settle();
+		expect(loadStatus).toHaveBeenCalledTimes(1);
+		expect(button('Assistant')).toBeDefined(); // a non-admin sees it once the assistant is usable
+		authToken.set(null);
+		await settle();
+		expect(button('Assistant')).toBeUndefined();
+		authToken.set('token-of-bob');
+		await settle();
+		expect(loadStatus).toHaveBeenCalledTimes(2);
+	});
+});

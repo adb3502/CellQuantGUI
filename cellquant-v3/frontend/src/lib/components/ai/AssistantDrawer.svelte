@@ -8,10 +8,11 @@
   "non-admin: toggle hidden" when it is not set up). Props: loadStatus, admin.
 -->
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { tick } from 'svelte';
 	import { assistantOpen, pendingAsk } from '$lib/ai/assistant';
 	import { getAiStatus } from '$lib/ai/client';
 	import type { AiStatus } from '$lib/ai/types';
+	import { authToken } from '$stores/auth';
 	import AssistantPanel from './AssistantPanel.svelte';
 
 	let { loadStatus = getAiStatus, admin = false }: { loadStatus?: () => Promise<AiStatus>; admin?: boolean } =
@@ -21,7 +22,16 @@
 	let toggle = $state<HTMLButtonElement | null>(null);
 	let drawer = $state<HTMLElement | null>(null);
 
-	onMount(() => {
+	// The status needs a login: ask only once signed in, again for every new login and
+	// whenever the panel closes (an administrator may have just turned the assistant on).
+	// Asking before sign-in got a 401 (seen in the live smoke) and hid the toggle for good.
+	$effect(() => {
+		const signedIn = !!$authToken;
+		void $assistantOpen;
+		if (!signedIn) {
+			status = null;
+			return;
+		}
 		loadStatus().then(
 			(s) => (status = s),
 			() => (status = null)
