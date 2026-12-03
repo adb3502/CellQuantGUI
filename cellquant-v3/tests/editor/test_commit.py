@@ -558,27 +558,38 @@ def test_a_failed_replace_takes_its_pending_mark_back(tiny_project, monkeypatch)
 # ── I1: nothing written while the replace waits is overwritten ─────────
 
 
-def test_commit_does_not_replace_a_mask_rewritten_while_the_replace_waits(tiny_project):
+def test_commit_does_not_replace_a_mask_rewritten_while_the_replace_waits(tiny_project, monkeypatch):
     """A re-segmentation writing the mask in place (np.save, no commit lock) while the replace is
-    blocked by an open handle must end in 409, with the rewrite kept."""
+    blocked by an open handle must end in 409, with the rewrite kept.
+
+    Deterministic: the rewrite happens at an exact point of the retry window (right after the
+    first refused replace, before the next re-check), through the module's test seam, not by
+    racing a thread against sleeps (that version failed under machine load)."""
+    from cellquant.editor import state
+
     client, sid, out = tiny_project
+    # Time never decides this test: the seam releases the handle on the first retry.
+    monkeypatch.setattr(commit_mod, "REPLACE_RETRY_SECONDS", 60.0)
     fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
     mask = mask_path(out)
     tmp = write_tmp(mask, edited_mask())
     resegmented = make_mask()
     resegmented[resegmented == 1] = 7
     reader = open(mask, "rb")  # blocks os.replace (no FILE_SHARE_DELETE)
+    calls = []
 
-    def resegment():
-        time.sleep(0.25)
-        rewrite_later(mask, resegmented)  # an in-place write: allowed alongside the reader
-        time.sleep(0.15)
+    def resegment_in_the_window(dst, refused):
+        calls.append(refused)
+        if refused == 1 and Path(dst) == mask:
+            rewrite_later(mask, resegmented)  # an in-place write: allowed alongside the reader
+            reader.close()  # the next attempt could now replace: only the re-check stops it
+
+    monkeypatch.setattr(state, "_after_refused_attempt", resegment_in_the_window)
+    try:
+        r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
+    finally:
         reader.close()
-
-    t = threading.Thread(target=resegment)
-    t.start()
-    r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
-    t.join()
+    assert calls == [1], "the replace was refused once (the open handle), then the re-check stopped it"
     assert r.status_code == 409, r.text
     assert r.json()["current"] == fingerprint(mask)
     assert np.array_equal(np.load(mask), resegmented), "the re-segmentation is kept"

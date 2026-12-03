@@ -46,6 +46,13 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Test seam: called as ``hook(dst, refused)`` after each refused attempt
+# (``refused`` counts them from 1), before the wait and the next ``before()``.
+# Tests use it to act at an exact point of the retry window instead of racing
+# a thread against sleeps. Always None in the app.
+_after_refused_attempt = None
+
+
 def replace_retrying(src: Path, dst: Path, timeout: float, before=None) -> None:
     """``os.replace(src, dst)``, retried for up to ``timeout`` seconds while
     Windows refuses it because a handle is open on ``dst`` (PermissionError).
@@ -53,6 +60,7 @@ def replace_retrying(src: Path, dst: Path, timeout: float, before=None) -> None:
     example, ``dst`` changed meanwhile). The last PermissionError is raised
     when time runs out; ``dst`` is then exactly as it was."""
     deadline = time.monotonic() + timeout
+    refused = 0
     while True:
         if before is not None:
             before()
@@ -60,6 +68,10 @@ def replace_retrying(src: Path, dst: Path, timeout: float, before=None) -> None:
             os.replace(src, dst)
             return
         except PermissionError:
+            refused += 1
+            hook = _after_refused_attempt
+            if hook is not None:
+                hook(dst, refused)
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
