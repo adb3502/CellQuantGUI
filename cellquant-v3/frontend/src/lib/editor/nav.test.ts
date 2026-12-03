@@ -16,6 +16,7 @@ import {
 	cellNavAllowed,
 	cellOrder,
 	centreOnCell,
+	deepLinkStep,
 	deepLinkTarget,
 	flagMap,
 	flagsNote,
@@ -431,5 +432,40 @@ describe('deepLinkTarget: an editor link becomes a guarded step (Task 11 links t
 			message: 'Condition "cond A" has no image "nope".'
 		});
 		expect(deepLinkTarget(url('?condition=..&base=x'), project)).toMatchObject({ ok: false });
+	});
+});
+
+describe('deepLinkStep: the page applies a link once per link and project, not while loading', () => {
+	const project = [cond('cond A', ['img1', 'img2'])];
+	const url = (q: string) => new URL(`http://tauri.localhost/editor${q}`);
+	const link = url('?condition=cond+A&base=img2&kind=nuclear');
+
+	it('no link: nothing', () => {
+		expect(deepLinkStep(url(''), project, 's1', null)).toEqual({ do: 'nothing' });
+	});
+
+	it('a project still loading (a session, no conditions yet): nothing, and the link is not used up', () => {
+		expect(deepLinkStep(link, [], 's1', null)).toEqual({ do: 'nothing' });
+		expect(deepLinkStep(link, project, 's1', null)).toMatchObject({ do: 'open' });
+	});
+
+	it('opens the target once; the same link in the same project again: nothing', () => {
+		const first = deepLinkStep(link, project, 's1', null);
+		expect(first).toEqual({
+			do: 'open',
+			key: '?condition=cond+A&base=img2&kind=nuclear|s1',
+			target: { condition: 'cond A', base: 'img2', kind: 'nuclear' }
+		});
+		const key = first.do === 'open' ? first.key : null;
+		expect(deepLinkStep(link, project, 's1', key)).toEqual({ do: 'nothing' });
+		// Another project (session) applies it again.
+		expect(deepLinkStep(link, project, 's2', key)).toMatchObject({ do: 'open' });
+	});
+
+	it('a link to nothing in the project: the message, once', () => {
+		const bad = deepLinkStep(url('?condition=cond+A&base=nope'), project, 's1', null);
+		expect(bad).toMatchObject({ do: 'message', message: 'Condition "cond A" has no image "nope".' });
+		const key = bad.do === 'message' ? bad.key : null;
+		expect(deepLinkStep(url('?condition=cond+A&base=nope'), project, 's1', key)).toEqual({ do: 'nothing' });
 	});
 });

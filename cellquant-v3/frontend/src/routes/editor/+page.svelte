@@ -30,7 +30,7 @@
 	import CellList from '$components/editor/CellList.svelte';
 	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
 	import {
-		cellOrder, deepLinkTarget, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
+		cellOrder, deepLinkStep, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
 		stepCondition, stepImage, type CellSort, type FlagsSummary, type NavTarget
 	} from '$lib/editor/nav';
 	import {
@@ -86,27 +86,23 @@
 	});
 
 	// `?condition=&base=&kind=` (Video "Edit ROIs", Tracking "View masks"): open exactly
-	// that image and kind of the open project, or say plainly why not (nav.ts decides;
-	// names only, never a path). Applied once per link and project, through the same
-	// leave guard as every other way of changing the image.
+	// that image and kind of the open project, or say plainly why not. nav.deepLinkStep
+	// decides (names only, never a path; once per link and project; not while loading);
+	// the image changes through the same leave guard as every other way.
 	$effect(() => {
 		const url = $page.url;
-		const conds = $conditions;
-		const sid = $sessionId;
 		if (!url) return; // no router (a component test)
-		const key = `${url.search}|${sid ?? ''}`;
-		const link = deepLinkTarget(url, conds);
-		if (link === null) return; // no link
-		if (key === appliedLink || (sid && conds.length === 0)) return; // the project is still loading
-		appliedLink = key;
+		const step = deepLinkStep(url, $conditions, $sessionId, appliedLink);
+		if (step.do === 'nothing') return;
+		appliedLink = step.key;
 		untrack(() => {
-			if (!link.ok) {
-				linkMessage = link.message;
+			if (step.do === 'message') {
+				linkMessage = step.message;
 				selectedImage = null;
 				return;
 			}
 			linkMessage = null;
-			void navigate(link.target, 'link');
+			void navigate(step.target, 'link');
 		});
 	});
 

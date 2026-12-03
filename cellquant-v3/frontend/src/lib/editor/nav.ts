@@ -191,6 +191,33 @@ export function deepLinkTarget(
 	return { ok: true, target: { condition: r.condition, base: r.base, kind: r.kind } };
 }
 
+/** What the editor page does with its URL now ({@link deepLinkStep}). */
+export type DeepLinkStep =
+	| { do: 'nothing' }
+	| { do: 'message'; key: string; message: string }
+	| { do: 'open'; key: string; target: NavTarget & { kind: EditorKind } };
+
+/**
+ * The editor page's deep-link selection effect, decided here: a link is
+ * applied once per link and project (`applied` is the key of the last one
+ * applied; the result's `key` is the one to remember), and not while the
+ * project's conditions are still loading. `open`: hand the target to the
+ * leave guard (path `link`), like any other change of image.
+ */
+export function deepLinkStep(
+	url: URL,
+	conditions: readonly ProjectConditions[],
+	sessionId: string | null,
+	applied: string | null
+): DeepLinkStep {
+	const link = deepLinkTarget(url, conditions);
+	if (link === null) return { do: 'nothing' };
+	const key = `${url.search}|${sessionId ?? ''}`;
+	if (key === applied) return { do: 'nothing' };
+	if (sessionId && conditions.length === 0) return { do: 'nothing' }; // still loading
+	return link.ok ? { do: 'open', key, target: link.target } : { do: 'message', key, message: link.message };
+}
+
 /** The images to preload around one: the next, then the previous, of the same condition. */
 export function neighbours(conditions: readonly ConditionInfo[], cond: string, base: string): NavTarget[] {
 	return [stepImage(conditions, cond, base, 1), stepImage(conditions, cond, base, -1)].filter(
