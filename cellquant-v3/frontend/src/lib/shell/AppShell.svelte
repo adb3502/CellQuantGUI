@@ -17,6 +17,10 @@
 	import { activeJobs } from './status';
 	import { onMount } from 'svelte';
 	import { markShell } from './perf';
+	import CommandPalette from './CommandPalette.svelte';
+	import ShortcutSheet from './ShortcutSheet.svelte';
+	import AssistantSlot from './AssistantSlot.svelte';
+	import { shortcutsOpen } from './palette';
 
 	// The first frame of the shell (login or engine start): the launch budget ends here.
 	onMount(() => markShell('shell-painted'));
@@ -62,12 +66,15 @@
 	<main class="cq-main" data-region="main">
 		{#if banner}<div class="cq-banner-slot">{@render banner()}</div>{/if}
 		{@render children()}
+		<AssistantSlot />
 	</main>
 	<footer class="cq-bottom" data-region="bottom">
 		{#if withTabs}<WorkspaceTabs />{/if}
 		<StatusBar extra={statusLeft} />
 	</footer>
 </div>
+<CommandPalette />
+<ShortcutSheet open={$shortcutsOpen} onclose={() => ($shortcutsOpen = false)} />
 
 <style>
 	.cq-shell {

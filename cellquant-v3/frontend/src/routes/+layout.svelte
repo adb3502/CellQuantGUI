@@ -30,7 +30,17 @@
 	import { watchJobs } from '$lib/shell/status';
 	import { projectName } from '$lib/shell/project';
 	import { installNativeGuard } from '$lib/shell/native';
-	import { setNativeTitle, signalReady } from '$lib/shell/window';
+	import { closeWindow, setNativeTitle, signalReady } from '$lib/shell/window';
+	import MenuBar from '$lib/shell/MenuBar.svelte';
+	import Dialog from '$lib/ui/Dialog.svelte';
+	import { aboutOpen, registerAppCommands } from '$lib/shell/app-commands';
+	import { registerBuiltInProviders } from '$lib/shell/providers';
+	import { recents } from '$lib/shell/recents';
+	import type { DynamicMenus } from '$lib/shell/menus';
+	import { invoke } from '@tauri-apps/api/core';
+	import { showToast } from '$stores/toast';
+	import { conditions, detection, pendingScanFolder } from '$stores/experiment';
+	import { signOut, reloadAtLogin } from '$lib/signout';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -72,6 +82,57 @@
 			offKeys();
 			offCmds();
 		};
+	});
+
+	// The menu bar, the palette and the shortcut sheet run these (spec §8.3).
+	onMount(() => {
+		const offApp = registerAppCommands({
+			goto: (href) => goto(href),
+			pathname: () => get(page).url.pathname,
+			hasExperiment: () => get(sessionId) !== null,
+			closeExperiment: async () => {
+				await releaseCurrentExperiment();
+				sessionId.set(null);
+				experimentPath.set(null);
+				conditions.set([]);
+				detection.set(null);
+			},
+			signOut: async () => {
+				const r = await signOut();
+				if (r.ok) reloadAtLogin();
+				else showToast(r.message);
+			},
+			exit: () => closeWindow(),
+			openEngineLog: async () => {
+				if (isDesktop()) await invoke('open_engine_log').catch(() => {});
+			},
+			notify: (m) => showToast(m)
+		});
+		const offProviders = registerBuiltInProviders((href) => goto(href));
+		return () => {
+			offApp();
+			offProviders();
+		};
+	});
+
+	// The menu bar's dynamic entries: recent experiments and the workspaces.
+	const dynamicMenus = $derived<DynamicMenus>({
+		recents: $recents.map((r) => ({
+			kind: 'item' as const,
+			id: `recent:${r.path}`,
+			label: r.name,
+			run: () => {
+				pendingScanFolder.set(r.path);
+				void goto('/experiment');
+			}
+		})),
+		workspaces: WORKSPACES.filter((w) => !w.adminOnly || $isAdmin).map((w) => ({
+			kind: 'item' as const,
+			id: `workspace.${w.id}`,
+			label: w.label,
+			keys: w.keys,
+			run: () => void runCommand(`workspace.${w.id}`)
+		}))
 	});
 
 	// Route code for every workspace loads right after sign-in, so a switch never waits for it.
@@ -147,6 +208,7 @@
 <svelte:window onbeforeunload={handleBeforeUnload} onunhandledrejection={handleUnhandledRejection} />
 
 <AppShell {project} bare={!isPublic && !authReady}>
+	{#snippet menus()}<MenuBar dynamic={dynamicMenus} only={isPublic || !authReady ? ['help'] : undefined} />{/snippet}
 	{#snippet banner()}{#if !isPublic && authReady}<ReadOnlyBanner />{/if}{/snippet}
 	<EngineGate>
 		{#if isPublic || authReady}
@@ -155,4 +217,16 @@
 	</EngineGate>
 </AppShell>
 <FolderDrop />
+<Dialog open={$aboutOpen} title="About CellQuant" onclose={() => ($aboutOpen = false)} data-testid="about-dialog">
+	<p class="about">CellQuant: cell segmentation, ROI editing and fluorescence quantification for the lab's TIFF experiments.</p>
+	<p class="about">Engine: {$engine.state}. Everything runs on this computer; nothing is sent over the network.</p>
+</Dialog>
 <Toasts />
+
+<style>
+	.about {
+		margin: 0 0 var(--cq-s4);
+		color: var(--cq-muted);
+		line-height: 1.45;
+	}
+</style>

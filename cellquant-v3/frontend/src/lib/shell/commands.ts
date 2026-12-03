@@ -16,6 +16,8 @@ export interface Command {
 	run: () => void | Promise<void>;
 	enabled?: () => boolean;
 	visible?: () => boolean;
+	/** A checkable menu item's state (e.g. Reopen last experiment on sign-in). */
+	checked?: () => boolean;
 	/** The binding whose keys this command shows (defaults to the app binding of its id). */
 	keyAction?: { scope: Scope; action: string };
 	explain?: ExplainTarget;
