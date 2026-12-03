@@ -716,11 +716,38 @@ export async function runQuantification(
 	});
 }
 
+/** The Results table's view: engine-side sort, filters and Show flagged (Studio Panels Task 15). */
+export interface ResultsQuery {
+	sort?: string | null;
+	desc?: boolean;
+	hideFlagged?: boolean;
+	conditions?: string[];
+	filters?: { col: string; op: string; value: unknown }[];
+}
+
+/** The page URL's query string; no query at all asks for exactly the old response. */
+export function resultsQueryString(query?: ResultsQuery, perPage?: number): string {
+	const q = new URLSearchParams();
+	if (perPage !== undefined) q.set('per_page', String(perPage));
+	if (query) {
+		if (query.sort) q.set('sort', query.sort);
+		if (query.desc !== undefined) q.set('desc', String(query.desc));
+		if (query.hideFlagged !== undefined) q.set('hide_flagged', String(query.hideFlagged));
+		for (const c of query.conditions ?? []) q.append('conditions', c);
+		if (query.filters && query.filters.length) q.set('filters', JSON.stringify(query.filters));
+	}
+	const s = q.toString();
+	return s ? `?${s}` : '';
+}
+
 export async function getResultsPage(
 	sessionId: string,
-	page: number
+	page: number,
+	query?: ResultsQuery,
+	perPage?: number,
+	signal?: AbortSignal
 ): Promise<ResultsPage> {
-	return request(`/quantification/results/${sessionId}/page/${page}`);
+	return request(`/quantification/results/${sessionId}/page/${page}${resultsQueryString(query, perPage)}`, { signal });
 }
 
 export async function getChartData(sessionId: string): Promise<{

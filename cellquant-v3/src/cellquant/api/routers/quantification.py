@@ -4,16 +4,19 @@ import io
 import math
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 
 from cellquant.api.dependencies import get_session, get_task_queue
 from cellquant.api.schemas.segmentation import TaskResponse
 from cellquant.api.schemas.quantification import (
     QuantificationRequest,
     ResultsPageResponse,
+    ResultsViewResponse,
     SummaryStatsResponse,
     QCSummaryResponse,
 )
+from cellquant.results_view import ViewError, cached_order, parse_filters, results_order, results_version
 from cellquant.tasks.worker import run_quantification_task
 
 router = APIRouter(prefix="/quantification", tags=["quantification"])
@@ -54,9 +57,25 @@ async def start_quantification(req: QuantificationRequest):
 
 
 @router.get("/results/{session_id}/page/{page}", response_model=ResultsPageResponse)
-async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000):
-    """Get paginated quantification results."""
+async def get_results_page(
+    session_id: str,
+    page: int = 0,
+    per_page: int = 1000,
+    sort: str | None = None,
+    desc: bool | None = None,
+    hide_flagged: bool | None = None,
+    conditions: list[str] | None = Query(None),
+    filters: str | None = None,
+):
+    """Get paginated quantification results.
+
+    With none of sort/desc/hide_flagged/conditions/filters the response is exactly as before.
+    With any of them the rows come from results_view.results_order, and the response adds
+    row_ids (each row's position in the full table), unfiltered_rows and version.
+    """
     session = get_session(session_id)
+    if any(v is not None for v in (sort, desc, hide_flagged, conditions, filters)):
+        return _results_view_page(session, session_id, page, per_page, sort, bool(desc), bool(hide_flagged), conditions, filters)
 
     if session.results_df is None:
         session.load_results()
@@ -82,6 +101,40 @@ async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000)
         columns=list(df.columns),
         data=page_df.to_dict(orient="records"),
     )
+
+
+def _results_view_page(session, session_id, page, per_page, sort, desc, hide_flagged, conditions, filters):
+    """A page of the sorted and filtered view (Studio Panels Results table)."""
+    if session.results_df is None:
+        session.load_results()
+    df = session.results_df
+    if df is None or len(df) == 0:
+        body = ResultsViewResponse(page=0, per_page=per_page, total_rows=0, total_pages=0, columns=[], data=[],
+                                   row_ids=[], unfiltered_rows=0, version="")
+        return JSONResponse(jsonable_encoder(body))
+    try:
+        parsed = parse_filters(filters)
+        key = (sort, desc, hide_flagged, tuple(conditions or ()), tuple(parsed))
+        order = cached_order(session_id, df, key, lambda: results_order(
+            df, sort=sort, desc=desc, hide_flagged=hide_flagged, conditions=conditions, filters=parsed))
+    except ViewError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    total_rows = len(order)
+    per_page = max(1, per_page)
+    start = max(0, page) * per_page
+    ids = order[start:start + per_page]
+    body = ResultsViewResponse(
+        page=page,
+        per_page=per_page,
+        total_rows=total_rows,
+        total_pages=math.ceil(total_rows / per_page),
+        columns=list(df.columns),
+        data=df.iloc[ids].to_dict(orient="records"),
+        row_ids=[int(i) for i in ids],
+        unfiltered_rows=len(df),
+        version=results_version(df),
+    )
+    return JSONResponse(jsonable_encoder(body))
 
 
 @router.get("/chart-data/{session_id}")

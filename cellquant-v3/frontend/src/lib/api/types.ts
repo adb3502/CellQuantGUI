@@ -168,6 +168,10 @@ export interface ResultsPage {
 	total_pages: number;
 	columns: string[];
 	data: Record<string, unknown>[];
+	/** With a view query: each row's position in the full table (a stable key), the rows before filtering, and the results' version. */
+	row_ids?: number[];
+	unfiltered_rows?: number;
+	version?: string;
 }
 
 export interface ResultsSummary {

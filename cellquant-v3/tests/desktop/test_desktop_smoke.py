@@ -930,7 +930,7 @@ def test_results_export_downloads_a_file(app, project, tmp_path):
     downloads.mkdir()
     page.call("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
-    page.wait_for("document.body.innerText.includes('TOTAL CELLS')", "the results page")
+    page.wait_for("document.querySelector('[data-testid=results-table] [role=row][aria-selected]:not([aria-busy])')", "the results table's first row")
     page.events.clear()
     page.click_text("button", "CSV")
     end = time.monotonic() + 30

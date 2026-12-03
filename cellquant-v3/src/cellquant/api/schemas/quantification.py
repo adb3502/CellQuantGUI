@@ -71,6 +71,13 @@ class ResultsPageResponse(BaseModel):
     data: List[dict]
 
 
+class ResultsViewResponse(ResultsPageResponse):
+    """A page of the sorted/filtered view: rows in view order, with their table positions."""
+    row_ids: List[int]
+    unfiltered_rows: int
+    version: str
+
+
 class SummaryStatsResponse(BaseModel):
     total_cells: int
     n_conditions: int
