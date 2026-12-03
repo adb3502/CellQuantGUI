@@ -42,6 +42,8 @@ export type EditorAction =
 	| 'brush-larger'
 	| 'next-image'
 	| 'prev-image'
+	| 'next-kind'
+	| 'prev-kind'
 	| `toggle-channel-${number}`;
 
 /** Actions that change the mask (refused on a view-only mask). */
@@ -97,6 +99,8 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: ']', action: 'brush-larger', when: 'brush', label: 'Larger brush' },
 	{ keys: 'PgDn', action: 'next-image', when: 'brush', label: 'Next image (while brushing)' },
 	{ keys: 'PgUp', action: 'prev-image', when: 'brush', label: 'Previous image (while brushing)' },
+	{ keys: 'K', action: 'next-kind', label: 'Next mask kind (Cells, Nuclei, Video ROIs, Tracked)' },
+	{ keys: 'Shift+K', action: 'prev-kind', label: 'Previous mask kind' },
 	...channelKeys
 ];
 

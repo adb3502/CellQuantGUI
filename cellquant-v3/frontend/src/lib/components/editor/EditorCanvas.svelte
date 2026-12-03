@@ -72,8 +72,16 @@
 		sessionId,
 		condition,
 		baseName,
-		kind = 'cell'
-	}: { sessionId: string; condition: string; baseName: string; kind?: MaskKind } = $props();
+		kind = 'cell',
+		onKindStep
+	}: {
+		sessionId: string;
+		condition: string;
+		baseName: string;
+		kind?: MaskKind;
+		/** K / Shift+K: open the next or previous available kind of this image (the page owns the kind). */
+		onKindStep?: (dir: 1 | -1) => void;
+	} = $props();
 
 	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
 	const BATCH = 8;
@@ -494,6 +502,10 @@
 			return;
 		}
 		if (action === 'next-image' || action === 'prev-image') return; // image navigation is Task 9's
+		if (action === 'next-kind' || action === 'prev-kind') {
+			onKindStep?.(action === 'next-kind' ? 1 : -1);
+			return;
+		}
 		const ch = channelOf(action);
 		if (ch !== null) {
 			const d = get(editor).display;

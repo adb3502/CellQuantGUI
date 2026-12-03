@@ -3,6 +3,8 @@
 		PenTool, Eye, EyeOff, ExternalLink, Undo2,
 		Expand, Shrink, Sparkles, CircleDot, Eraser, Save
 	} from 'lucide-svelte';
+	import { untrack } from 'svelte';
+	import { page } from '$app/stores';
 	import { sessionId } from '$stores/session';
 	import { conditions, selectedCondition, projectAccess } from '$stores/experiment';
 	import {
@@ -17,6 +19,8 @@
 	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
 	import EditorToolbar from '$components/editor/EditorToolbar.svelte';
 	import ChannelPanel from '$components/editor/ChannelPanel.svelte';
+	import KindSwitcher from '$components/editor/KindSwitcher.svelte';
+	import { parseEditorQuery, resolveDeepLink, type EditorKind } from '$lib/editor/kinds';
 
 	let showMasks = $state(true);
 	let selectedImage = $state<string | null>(null);
@@ -28,6 +32,15 @@
 	// origin and is never given an engine URL (those carry the launch token).
 	const desktop = isDesktop();
 	let canvasRef = $state<EditorCanvas | null>(null);
+	let switcherRef = $state<KindSwitcher | null>(null);
+
+	/** Which mask of the image is open: Cells, Nuclei, Video ROIs or Tracked. */
+	let kind = $state<EditorKind>('cell');
+	/** Why the link this page was opened with names no image of this project. */
+	let linkMessage = $state<string | null>(null);
+	/** The image a deep link asked for, kept until its condition is selected. */
+	let pendingImage: string | null = null;
+	let appliedLink: string | null = null;
 
 	// Another session (or none): save what the previous one's images hold,
 	// then close every one of them. Edits that cannot be saved stay in their journals.
@@ -38,10 +51,42 @@
 		lastSession = current;
 	});
 
-	// Another condition has its own image sets: the old choice does not carry over.
+	// Another condition has its own image sets: the old choice does not carry over
+	// (unless a deep link chose the condition for its image).
 	$effect(() => {
 		void $selectedCondition;
-		selectedImage = null;
+		selectedImage = pendingImage;
+		pendingImage = null;
+	});
+
+	// `?condition=&base=&kind=` (Video "Edit ROIs", Tracking "View masks"): open exactly
+	// that image and kind of the open project, or say plainly why not. Names only, checked
+	// against the project; never a path. Applied once per link and project.
+	$effect(() => {
+		const url = $page.url;
+		const conds = $conditions;
+		const sid = $sessionId;
+		const p = url.searchParams;
+		if (!p.has('condition') && !p.has('base') && !p.has('kind')) return;
+		const key = `${url.search}|${sid ?? ''}`;
+		if (key === appliedLink || (sid && conds.length === 0)) return; // the project is still loading
+		appliedLink = key;
+		untrack(() => {
+			const r = resolveDeepLink(parseEditorQuery(url), conds);
+			if (!r.ok) {
+				linkMessage = r.message;
+				selectedImage = null;
+				return;
+			}
+			linkMessage = null;
+			kind = r.kind;
+			if ($selectedCondition === r.condition) {
+				selectedImage = r.base;
+			} else {
+				pendingImage = r.base;
+				$selectedCondition = r.condition;
+			}
+		});
 	});
 
 	let currentCondition = $derived($conditions.find((c) => c.name === $selectedCondition));
@@ -61,6 +106,7 @@
 
 	async function handleImageSelect(baseName: string) {
 		if (!$sessionId || !$selectedCondition) return;
+		linkMessage = null;
 		selectedImage = baseName;
 		selectedChannel = getFirstChannel(baseName);
 		if (!desktop) loadMaskStats();
@@ -225,6 +271,9 @@
 
 		{#if desktop}
 			<div class="editor-main">
+				{#if selectedImage && $sessionId && $selectedCondition}
+					<KindSwitcher bind:this={switcherRef} {kind} onSwitch={(k) => (kind = k)} />
+				{/if}
 				<EditorToolbar
 					onAction={(a) => canvasRef?.runAction(a)}
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
@@ -237,11 +286,17 @@
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							baseName={selectedImage}
+							{kind}
+							onKindStep={(d) => switcherRef?.step(d)}
 						/>
 					{:else}
 						<div class="placeholder font-ui">
 							<PenTool size={48} strokeWidth={1} />
-							<p>Select a condition and image to begin editing</p>
+							{#if linkMessage}
+								<p role="alert" data-testid="editor-link-message">{linkMessage}</p>
+							{:else}
+								<p>Select a condition and image to begin editing</p>
+							{/if}
 						</div>
 					{/if}
 				</div>
