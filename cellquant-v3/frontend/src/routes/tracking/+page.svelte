@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { isDesktop } from '$api/base';
+	import { editorHref } from '$lib/editor/kinds';
 	import { Route, Play, Pause, SkipBack, SkipForward, Square, RotateCcw } from 'lucide-svelte';
 	import { runTracking, getTrackingSummary } from '$api/client';
 	import { ProgressSocket } from '$api/websocket';
@@ -284,6 +287,13 @@
 					<div class="frame-info font-mono">
 						Frame: {$trackingSummary.frame_names[$currentFrame] ?? $currentFrame}
 					</div>
+					{#if isDesktop() && $selectedCondition && $trackingSummary.frame_names[$currentFrame]}
+						<button class="btn btn-secondary font-ui" data-testid="view-masks"
+							title="Open this frame's tracked masks in the editor (view only)"
+							onclick={() => goto(editorHref($selectedCondition!, $trackingSummary!.frame_names[$currentFrame], 'tracked'))}>
+							View masks
+						</button>
+					{/if}
 				{:else}
 					<div class="placeholder font-ui">
 						<Route size={48} strokeWidth={1} />
@@ -539,6 +549,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		gap: 12px;
 	}
 
 	.frame-info {

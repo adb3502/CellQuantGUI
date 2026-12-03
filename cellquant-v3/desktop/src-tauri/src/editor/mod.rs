@@ -298,6 +298,25 @@ pub struct MemStats {
 /// the webview.
 pub type EventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
+/// Why a tracked time-lapse mask is view-only (the engine's wording).
+pub const TRACKED_VIEW_ONLY: &str = "tracked time-lapse masks cannot be edited";
+
+/// Tracked time-lapse masks are view-only, whatever the engine answered (the
+/// owner's decision). Applied where a `Prepared` enters the host, so every
+/// edit, menu op, save and journal path, which all go by `prepared.editable`
+/// (`editable_store`, `Store::editable`, the journal start), refuses it. The
+/// engine's commit 400 stays as defence in depth.
+fn gate_kind(p: &mut Prepared) {
+    if p.kind == MaskKind::Tracked {
+        if p.editable || p.view_only_reason.is_none() {
+            p.view_only_reason = Some(TRACKED_VIEW_ONLY.into());
+        }
+        p.editable = false;
+        p.journal_path = None;
+        p.roiset_path = None;
+    }
+}
+
 /// `(session_id, condition, base_name, kind)`: one store per key.
 type StoreKey = (String, String, String, MaskKind);
 
@@ -740,7 +759,16 @@ impl EditorHost {
             }
         }
 
-        let prepared = self.0.engine.prepare(req)?;
+        let mut prepared = self.0.engine.prepare(req)?;
+        if prepared.kind != req.kind {
+            // Each kind is its own file: never open one kind's mask as another's.
+            return Err(EditorError::Invalid(format!(
+                "the engine prepared a {} mask for a {} request",
+                prepared.kind.as_str(),
+                req.kind.as_str()
+            )));
+        }
+        gate_kind(&mut prepared);
         let fingerprint = match (prepared.mask_exists, prepared.mask_fingerprint) {
             (true, Some(fp)) => Some(fp),
             (true, None) => return Err(EditorError::Invalid("the engine gave no fingerprint for the mask".into())),

@@ -2,7 +2,9 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { Play, Pause, ChevronLeft, ChevronRight, Film, Activity, FlaskConical } from 'lucide-svelte';
 	import { ProgressSocket } from '$lib/api/websocket';
-	import { launchHeaders } from '$lib/api/base';
+	import { isDesktop, launchHeaders } from '$lib/api/base';
+	import { goto } from '$app/navigation';
+	import { editorHref } from '$lib/editor/kinds';
 	import {
 		runVideo, getVideoSummary, parseDoses, getSegmentationStatus,
 		getVideoTraceMatrix, getVideoInfo, videoOverlayUrl, videoFrameUrl, getActivityRange,
@@ -823,6 +825,13 @@
 								ROIs (projection)
 							</button>
 						</span>
+						{#if isDesktop() && hasRois && current}
+							<button class="style-btn font-ui" data-testid="edit-rois"
+								title="Open these ROIs in the editor, on the projection. An edit applies to the whole video."
+								onclick={() => current && goto(editorHref(current.condition, current.baseName, 'video'))}>
+								Edit ROIs
+							</button>
+						{/if}
 						{#if viewMode === 'rois'}
 							<span class="style-toggle">
 								<button class="style-btn font-ui" class:active={overlayStyle === 'filled'}

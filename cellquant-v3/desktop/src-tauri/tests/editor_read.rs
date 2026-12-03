@@ -834,6 +834,7 @@ fn view_only_prepare_gives_a_store_that_refuses_edits() {
     let mask = dir.path().join("A1_masks.npy");
     write_mask(&mask, "<u2", 4, 4, |_, _| 1);
     let mut p = prepared(&mask, 4, 4, dir.path());
+    p.kind = MaskKind::Tracked; // the engine answers the kind it was asked for
     p.editable = false;
     p.view_only_reason = Some("tracked time-lapse masks cannot be edited".into());
     let (host, _) = host_with(fake(move |_| Ok(p.clone())), 1 << 30);

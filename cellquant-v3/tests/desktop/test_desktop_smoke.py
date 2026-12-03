@@ -1000,6 +1000,85 @@ def test_editor_conflict_when_the_mask_changes_on_disk_and_discard_reloads_it(ap
     assert page.console_errors() == []
 
 
+def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project):
+    """Video page -> Edit ROIs opens exactly that video's ROIs on its projection (kind video), says that an
+    edit applies to the whole video; deleting one ROI saves the video mask only and marks the video stale.
+    The project has no recording, so the video task's saved artifacts (projection and ROI mask) are written
+    for its image sets first, as `_persist_video_artifacts` leaves them.
+    The Video page then shows Task 10's stale banner for that video (seam T10-BANNER, now wired)."""
+    import numpy as np
+    from scipy import ndimage as ndi
+    from urllib.parse import parse_qs, urlparse
+
+    page = app.page
+    page.events.clear()
+    page.eval("localStorage.setItem('cq.perf', '1')")  # the editor's test hooks (window.__cqEditor)
+    cell_masks = sorted(m for m in (project.output / "masks").glob("*/*_masks.npy")
+                        if not m.name.endswith(("_nuclear_masks.npy", "_video_masks.npy")))
+    for m in cell_masks:
+        cond, base = m.parent.name, m.name[: -len("_masks.npy")]
+        labels = np.load(m)
+        (project.output / "projections" / cond).mkdir(parents=True, exist_ok=True)
+        np.save(project.output / "projections" / cond / f"{base}_projection.npy",
+                np.where(labels > 0, 1000.0, 100.0).astype(np.float32))
+        np.save(m.parent / f"{base}_video_masks.npy", labels.astype(np.int32))
+
+    page.wait_for("(() => { const a = document.querySelector('a[href=\"/video\"]'); a?.click(); return !!a; })()",
+                  "the video link")
+    page.wait_for("document.querySelector('[data-testid=\"edit-rois\"]')", "the Edit ROIs button", timeout=60)
+    # As a person would: the video's first frame is on screen before they go to the editor.
+    page.wait_for("(() => { const i = document.querySelector('img.preview-img'); return !!i && i.complete && i.naturalWidth > 0; })()",
+                  "the video preview", timeout=60)
+    page.eval("document.querySelector('[data-testid=\"edit-rois\"]').click()")
+    page.wait_for("location.pathname === '/editor' && window.__cqEditor && window.__cqEditor.info()"
+                  " && window.__cqEditor.info().kind === 'video'", "the editor on the video ROIs", timeout=60)
+    query = parse_qs(urlparse(page.eval("location.href")).query)
+    cond, base = query["condition"][0], query["base"][0]
+    assert query["kind"] == ["video"]
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+    info = page.eval("window.__cqEditor.info()")
+    assert [c["name"] for c in info["channels"]] == ["projection"] and info["editable"]
+    assert page.eval("document.querySelector('[data-kind=\"video\"]').getAttribute('aria-pressed')") == "true"
+    assert "applies to the whole video" in page.eval(
+        "document.querySelector('[data-testid=\"video-roi-notice\"]').innerText")
+
+    video_mask = project.output / "masks" / cond / f"{base}_video_masks.npy"
+    cell_mask = project.output / "masks" / cond / f"{base}_masks.npy"
+    cell_before = cell_mask.read_bytes()
+    before = np.load(video_mask)
+    ids, counts = np.unique(before[before > 0], return_counts=True)
+    roi = int(ids[counts.argmax()])
+    y, x = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(before == roi).argmax(), before.shape))
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the ROI selected")
+    _key(page, "Delete", "Delete")
+    page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=30)
+
+    after = np.load(video_mask)
+    assert np.array_equal(after, np.where(before == roi, 0, before)), "only that ROI changed"
+    assert cell_mask.read_bytes() == cell_before, "the cell mask of the same image is untouched"
+    state = json.loads((project.output / "editor" / "state.json").read_text(encoding="utf-8"))
+    assert base in state["stale"]["video"][cond] and base in state["edited"]["video"][cond]
+    # The Video page says so (Task 10's banner). No video run recorded its settings here, so it gives the
+    # guidance instead of an Update button.
+    page.eval("document.querySelector('a[href=\"/video\"]').click()")
+    banner = page.wait_for("document.querySelector('[data-testid=\"stale-banner\"]')?.innerText",
+                           "the Video page's stale banner", timeout=30)
+    assert "1 video ROI set(s) edited since traces were computed" in banner
+    assert "Run the video analysis once from this page" in banner
+    assert not page.eval("!!document.querySelector('button.stale-update')")
+    # Not this task's (reported): the Video page asks for results of a video analysis this project never ran
+    # (404), and its frame preload fetch() of a frame URL its <img> already loaded is served from the HTTP
+    # cache without Access-Control-Allow-Origin (the engine's cached frame response has no `Vary: Origin`).
+    def expected(e: str) -> bool:
+        if "404" in e and ("/api/v1/video/summary/" in e or "/api/v1/video/trace-matrix/" in e):
+            return True
+        return "/api/v1/video/frame/" in e and ("Access-Control-Allow-Origin" in e or "net::ERR_FAILED" in e)
+
+    errors = [e for e in page.console_errors() if not expected(e)]
+    assert errors == [], " | ".join(errors)
+
+
 def test_results_export_downloads_a_file(app, project, tmp_path):
     page = app.page
     downloads = tmp_path / "downloads"
