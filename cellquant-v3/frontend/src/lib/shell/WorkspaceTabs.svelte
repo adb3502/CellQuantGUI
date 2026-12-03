@@ -25,7 +25,12 @@
 				if (e.target === document.documentElement) width = e.contentRect.width;
 				else room = e.contentRect.width;
 			}
-			if (nav && !folded && nav.scrollWidth > 0) needed = nav.scrollWidth;
+			if (nav && !folded) {
+				// The tabs' own extent (the nav itself stretches to fill the bar).
+				const last = nav.lastElementChild?.getBoundingClientRect();
+				const content = last ? Math.ceil(last.right - nav.getBoundingClientRect().left) : 0;
+				if (content > 0) needed = content;
+			}
 		});
 		ro.observe(document.documentElement);
 		if (nav) ro.observe(nav);
