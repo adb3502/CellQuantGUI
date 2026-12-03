@@ -69,6 +69,9 @@ describe('restore after sign-in', () => {
 			localStorage.setItem(LEGACY_FIJI_KEY, 'C:\\Fiji.app\\ImageJ-win64.exe');
 			migrateFijiPath();
 			expect(get(fijiPath)).toBe('C:\\Fiji.app\\ImageJ-win64.exe');
+			// The editor still reads the old key in this branch: it stays until the editor switches.
+			expect(localStorage.getItem(LEGACY_FIJI_KEY)).not.toBeNull();
+			migrateFijiPath(true);
 			expect(localStorage.getItem(LEGACY_FIJI_KEY)).toBeNull();
 			flushPersisted();
 			expect(localStorage.getItem(storageKey('fijiPath', 'login', 'priya'))).toContain('Fiji.app');
