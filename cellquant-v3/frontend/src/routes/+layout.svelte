@@ -28,6 +28,7 @@
 	import { registerWorkspaceCommands, WORKSPACES } from '$lib/shell/workspaces';
 	import { noteSwitchInput } from '$lib/shell/perf';
 	import { watchJobs } from '$lib/shell/status';
+	import { projectName } from '$lib/shell/project';
 	import { installNativeGuard } from '$lib/shell/native';
 	import { setNativeTitle, signalReady } from '$lib/shell/window';
 
@@ -82,7 +83,7 @@
 	});
 
 	// The open experiment's folder name, for the title bar, the window title and Alt+Tab.
-	const project = $derived($experimentPath ? ($experimentPath.split(/[\/]/).filter(Boolean).pop() ?? null) : null);
+	const project = $derived(projectName($experimentPath));
 	$effect(() => {
 		const title = project ? `CellQuant — ${project}` : 'CellQuant';
 		document.title = title;

@@ -11,6 +11,7 @@ import { engine, isDesktop } from '$api/base';
 import { getSystemStatus } from '$api/client';
 import type { SystemStatus, TaskStatusItem } from '$api/types';
 import { experimentPath } from '$stores/experiment';
+import { projectName } from './project';
 
 export const FAST_POLL_MS = 1000;
 export const IDLE_POLL_MS = 5000;
@@ -163,8 +164,7 @@ export function watchJobs(status: Readable<SystemStatus | null> = systemStatus):
 			if (errorTimer) clearTimeout(errorTimer);
 			errorTimer = setTimeout(() => apply(get(status)?.tasks ?? []), ERROR_SHOW_MS + 50);
 		}
-		const path = get(experimentPath);
-		const project = path ? (path.split(/[\\/]/).filter(Boolean).pop() ?? null) : null;
+		const project = projectName(get(experimentPath));
 		for (const n of jobsToNotify(prev, next, document.hasFocus(), Date.now(), project))
 			invoke('notify_job', n).catch(() => {});
 		prev = next;

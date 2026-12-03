@@ -12,18 +12,29 @@
 	import { currentWorkspace, visibleWorkspaces } from './workspaces';
 
 	let width = $state(typeof window === 'undefined' ? FOLD_BELOW : window.innerWidth);
+	let nav = $state<HTMLElement>();
+	/** Width every tab needs, measured while unfolded (0 until measured). */
+	let needed = $state(0);
+	/** Width the bar leaves the tabs. */
+	let room = $state(Infinity);
 
 	onMount(() => {
 		if (typeof ResizeObserver === 'undefined') return;
 		const ro = new ResizeObserver((entries) => {
-			for (const e of entries) width = e.contentRect.width;
+			for (const e of entries) {
+				if (e.target === document.documentElement) width = e.contentRect.width;
+				else room = e.contentRect.width;
+			}
+			if (nav && !folded && nav.scrollWidth > 0) needed = nav.scrollWidth;
 		});
 		ro.observe(document.documentElement);
+		if (nav) ro.observe(nav);
 		return () => ro.disconnect();
 	});
 
 	const all = $derived(visibleWorkspaces($isAdmin));
-	const folded = $derived(width < FOLD_BELOW);
+	// Below 1280 px, or whenever the status area leaves too little room for every tab.
+	const folded = $derived(width < FOLD_BELOW || (needed > 0 && room < needed));
 	const primary = $derived(all.filter((w) => w.primary));
 	const secondary = $derived(all.filter((w) => !w.primary));
 	const moreItems = $derived<MenuItem[]>(
@@ -53,7 +64,7 @@
 	</a>
 {/snippet}
 
-<nav class="cq-workspaces cq-chrome" aria-label="Workspaces">
+<nav class="cq-workspaces cq-chrome" aria-label="Workspaces" bind:this={nav}>
 	{#each primary as w (w.id)}{@render tab(w)}{/each}
 	<span class="gap" aria-hidden="true"></span>
 	{#if folded}
@@ -69,6 +80,7 @@
 
 <style>
 	.cq-workspaces {
+		flex: 1 1 auto;
 		display: flex;
 		align-items: center;
 		gap: 2px;
