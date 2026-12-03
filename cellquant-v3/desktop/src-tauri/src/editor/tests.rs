@@ -2,19 +2,29 @@
 //! of the editor's tests are integration tests under `tests/`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use super::engine_api::{CommitRequest, Committed, EngineApi, Prepared};
+use super::engine_api::{CommitRequest, Committed, EngineApi, OpRequest, Prepared, Staged};
 use super::labels::{fingerprint_of, MemBudget};
 use super::ops::EditOp;
 use super::save::npy_header;
 use super::npy::LabelDtype;
-use super::{EditorError, EditorHost, EventSink, MaskKind, OpenRequest};
+use super::{EditorError, EditorHost, EventSink, MaskKind, MenuOp, MenuOpKind, OpenRequest};
+
+type OpFn = Box<dyn Fn() -> Result<Staged, EditorError> + Send + Sync>;
 
 struct Fake {
     mask: PathBuf,
     prepares: AtomicUsize,
+    /// What a menu operation answers (none: refused).
+    op: Mutex<Option<OpFn>>,
+}
+
+impl Fake {
+    fn new(mask: &Path) -> Fake {
+        Fake { mask: mask.to_path_buf(), prepares: AtomicUsize::new(0), op: Mutex::new(None) }
+    }
 }
 
 impl EngineApi for Fake {
@@ -41,6 +51,13 @@ impl EngineApi for Fake {
 
     fn commit(&self, _req: &CommitRequest) -> Result<Committed, EditorError> {
         Err(EditorError::EngineUnavailable("no engine in this test".into()))
+    }
+
+    fn op(&self, _req: &OpRequest) -> Result<Staged, EditorError> {
+        match &*self.op.lock().unwrap() {
+            Some(answer) => answer(),
+            None => Err(EditorError::Invalid("this engine runs no menu operations".into())),
+        }
     }
 }
 
@@ -80,7 +97,7 @@ fn close_during_edit_fails_the_edit_and_leaves_no_history() {
     let mask = dir.path().join("A1_masks.npy");
     let original = three_cells();
     write_mask(&mask, &original);
-    let engine = Arc::new(Fake { mask: mask.clone(), prepares: AtomicUsize::new(0) });
+    let engine = Arc::new(Fake::new(&mask));
     let events: EventSink = Arc::new(|_: &str, _| {});
     let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), events);
     let h = host.open(request()).unwrap().handle;
@@ -102,6 +119,74 @@ fn close_during_edit_fails_the_edit_and_leaves_no_history() {
     assert!(labels(&host, h2) == original);
     assert_eq!(host.undo(h2).unwrap().meta.edit_id, 0);
     assert_eq!(host.redo(h2).unwrap().meta.edit_id, 0);
+}
+
+/// The race the edit gate's "an operation is running" step cannot catch: an
+/// edit passes the gate, a Mask-menu operation starts, and the edit is
+/// applied while the engine works. The operation's result was computed from
+/// the mask without that edit, so it is refused and the edit stands.
+#[test]
+fn an_edit_that_passed_the_gate_before_an_operation_refuses_its_result() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::Builder::new().prefix("cq op gate race ").tempdir().unwrap();
+    let mask = dir.path().join("A1_masks.npy");
+    write_mask(&mask, &three_cells());
+    // The operation's answer: cell 1 gone (any result other than the labels).
+    let staged = dir.path().join("0123456789abcdef0123456789abcdef.npy");
+    let mut result = three_cells();
+    result.iter_mut().filter(|v| **v == 1).for_each(|v| *v = 0);
+    write_mask(&staged, &result);
+
+    let engine = Arc::new(Fake::new(&mask));
+    let events: EventSink = Arc::new(|_: &str, _| {});
+    let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), events);
+    let h = host.open(request()).unwrap().handle;
+    host.store(h).unwrap().stats.wait_ready().unwrap();
+
+    // The edit waits just past the gate (the first edit only).
+    let (passed_tx, passed_rx) = channel::<()>();
+    let (go_tx, go_rx) = channel::<()>();
+    let (passed_tx, go_rx) = (Mutex::new(passed_tx), Mutex::new(go_rx));
+    let first = AtomicBool::new(true);
+    host.set_edit_hook(Some(Arc::new(move |_| {
+        if first.swap(false, Ordering::SeqCst) {
+            passed_tx.lock().unwrap().send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+        }
+    })));
+    let editor = host.clone();
+    let edit = std::thread::spawn(move || editor.edit(h, &EditOp::Delete { ids: vec![2] }));
+    passed_rx.recv().unwrap();
+
+    // The operation starts and the engine works until told to answer.
+    let (running_tx, running_rx) = channel::<()>();
+    let (answer_tx, answer_rx) = channel::<()>();
+    let (running_tx, answer_rx) = (Mutex::new(running_tx), Mutex::new(answer_rx));
+    let path = staged.clone();
+    *engine.op.lock().unwrap() = Some(Box::new(move || {
+        running_tx.lock().unwrap().send(()).unwrap();
+        answer_rx.lock().unwrap().recv().unwrap();
+        Ok(Staged { staged_path: path.clone() })
+    }));
+    let runner = host.clone();
+    let dilate = MenuOp { op: MenuOpKind::Dilate, cell_ids: vec![], iterations: 1, sigma: 1.0, max_hole_size: None, min_size: 50 };
+    let op = std::thread::spawn(move || runner.run_op(h, &dilate));
+    running_rx.recv().unwrap();
+
+    // The edit that passed the gate before the operation began is applied now.
+    go_tx.send(()).unwrap();
+    assert!(edit.join().unwrap().unwrap().meta.edit_id > 0);
+    answer_tx.send(()).unwrap();
+    let refused = op.join().unwrap();
+    host.set_edit_hook(None);
+    assert!(
+        matches!(&refused, Err(EditorError::Invalid(m)) if m.contains("changed while the operation ran")),
+        "{refused:?}"
+    );
+    let mut expected = three_cells();
+    expected.iter_mut().filter(|v| **v == 2).for_each(|v| *v = 0);
+    assert!(labels(&host, h) == expected, "the edit stands and the stale result was not applied");
+    assert!(!staged.exists(), "the staged file is deleted on this path too");
 }
 
 #[test]

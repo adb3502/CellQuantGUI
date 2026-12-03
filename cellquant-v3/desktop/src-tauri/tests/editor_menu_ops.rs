@@ -542,25 +542,42 @@ fn a_second_operation_on_the_same_image_is_refused_while_one_runs() {
     assert!(f.run(MenuOpKind::Dilate, &[]).is_ok());
 }
 
+/// The edit gate's "an operation is running" step: an edit, undo or redo
+/// asked for while the engine works is refused with [`OP_RUNNING`] and changes
+/// nothing; the operation's own result then applies. (An edit that passed the
+/// gate just before the operation started is the race covered by the crate's
+/// `an_edit_that_passed_the_gate_before_an_operation_refuses_its_result`.)
 #[test]
-fn an_edit_made_while_the_operation_ran_refuses_its_result() {
+fn an_edit_asked_for_while_the_operation_runs_is_refused() {
+    use cellquant_desktop_lib::editor::OP_RUNNING;
     let _g = serial();
     let f = Arc::new(fixture(&four_cells()));
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![4] }).unwrap();
+    f.host.undo(f.handle).unwrap(); // something to redo
     let host = f.host.clone();
     let handle = f.handle;
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&refused);
     f.on_engine(move |e, req| {
         let staged = e.committed_then(req, |m| m.dilated(&[]))?;
         // The person edits while the engine works.
-        host.edit(handle, &EditOp::Delete { ids: vec![3] }).unwrap();
+        let mut seen = seen.lock().unwrap();
+        seen.push(host.edit(handle, &EditOp::Delete { ids: vec![3] }).map(drop));
+        seen.push(host.undo(handle).map(drop));
+        seen.push(host.redo(handle).map(drop));
         Ok(staged)
     });
-    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
-    assert!(matches!(&err, EditorError::Invalid(m) if m.contains("changed while the operation ran")), "{err:?}");
-    let now = f.labels();
-    assert_eq!(now.count(3), 0, "their edit stands");
-    assert_eq!(now.count(1), 50 * 50, "and the stale result was not applied");
-    assert_eq!(f.undo_len(), 1);
-    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new(), "the staged file is deleted on this path too");
+    let result = f.run(MenuOpKind::Dilate, &[]).unwrap();
+    assert!(result.meta.edit_id > 0, "the operation's result applied");
+    for r in refused.lock().unwrap().iter() {
+        assert!(matches!(r, Err(EditorError::Invalid(m)) if m == OP_RUNNING), "{r:?}");
+    }
+    assert_eq!(refused.lock().unwrap().len(), 3);
+    assert!(f.labels().count(3) > 0, "the refused delete changed nothing");
+    assert_eq!(f.undo_len(), 1, "only the operation is on the undo list");
+    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+    // Once it ended, editing works again.
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![3] }).unwrap();
 }
 
 // ── the staged file is untrusted ─────────────────────────

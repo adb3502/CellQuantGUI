@@ -70,6 +70,10 @@ pub const COMMANDS: &[&str] = &[
 pub const IN_CONFLICT: &str =
     "The mask was changed outside the editor: choose Keep my edits or Discard before editing it further";
 
+/// Why an edit is refused while a Mask-menu operation runs on the image (the
+/// webview's toast says the same).
+pub const OP_RUNNING: &str = "A mask operation is still running on this image";
+
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
 pub const CELLS_EVENT: &str = "editor://cells";
 
@@ -311,12 +315,13 @@ pub const TRACKED_VIEW_ONLY: &str = "tracked time-lapse masks cannot be edited";
 /// owner's decision). Applied where a `Prepared` enters the host, so every
 /// edit, menu op, save and journal path, which all go by `prepared.editable`
 /// (`editable_store`, `Store::editable`, the journal start), refuses it. The
-/// engine's commit 400 stays as defence in depth.
+/// engine's commit 400 stays as defence in depth. The tracked reason is the
+/// first step of the edit gate ([`EditorHost::edit_gate`]): it is given even
+/// when the engine named another (a read-only project), since it holds
+/// whatever else changes.
 fn gate_kind(p: &mut Prepared) {
     if p.kind == MaskKind::Tracked {
-        if p.editable || p.view_only_reason.is_none() {
-            p.view_only_reason = Some(TRACKED_VIEW_ONLY.into());
-        }
+        p.view_only_reason = Some(TRACKED_VIEW_ONLY.into());
         p.editable = false;
         p.journal_path = None;
         p.roiset_path = None;
@@ -367,6 +372,15 @@ pub struct Store {
     stroke: Mutex<Option<OpenStroke>>,
     /// A menu operation is running on this image ([`EditorHost::run_op`]): one at a time.
     menu_op: AtomicBool,
+}
+
+/// Who passes the edit gate ([`EditorHost::edit_gate`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The person's edit, undo, redo or "Undo recovered edits".
+    Edit,
+    /// A Mask-menu operation applying its own result (it holds `menu_op`).
+    OwnMenuOp,
 }
 
 /// Holds a store's `menu_op` flag for the length of one operation.
@@ -721,12 +735,14 @@ impl EditorHost {
         if let Some(e) = store.stats.error() {
             return Err(e);
         }
-        if store.preview() {
-            return Err(EditorError::ViewOnly("this image is open as a preview".into()));
-        }
+        // A mask that may never be edited (tracked first: `gate_kind` gave it
+        // its reason) before a preview, which may be once opened for real.
         if !store.prepared.editable {
             let reason = store.prepared.view_only_reason.clone();
             return Err(EditorError::ViewOnly(reason.unwrap_or_else(|| "this mask cannot be edited".into())));
+        }
+        if store.preview() {
+            return Err(EditorError::ViewOnly("this image is open as a preview".into()));
         }
         Ok(store)
     }
@@ -910,7 +926,7 @@ impl EditorHost {
     /// before touching anything, then waits for the cell index (new ids are
     /// above its exact `max_id`).
     pub fn edit(&self, handle: u32, op: &EditOp) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Apply, |store, history| {
+        self.edit_with(handle, EditKind::Apply, Gate::Edit, |store, history| {
             ops::edit(store, history, op, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
@@ -930,6 +946,10 @@ impl EditorHost {
     /// deleted on every path. A result equal to the labels changes nothing
     /// and adds no undo entry (`edit_id` 0 with a message).
     pub fn run_op(&self, handle: u32, op: &MenuOp) -> Result<EditResult, EditorError> {
+        // The gate's steps in its order: view-only (tracked first), an
+        // operation already running, then a conflict (below: the save before
+        // the engine is asked reports it, so the engine never computes from
+        // a mask the person's edits are not in).
         let store = self.editable_store(handle)?;
         op.validate()?;
         let _running = MenuOpGuard::start(&store.menu_op)?;
@@ -977,19 +997,19 @@ impl EditorHost {
         let path = check_staged(&staged.staged_path, staged_dir)?;
         let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
         let (label, empty) = (op.label(&ids), format!("{} changed nothing", op.name()));
-        self.edit_with(handle, EditKind::Apply, |store, history| {
+        self.edit_with(handle, EditKind::Apply, Gate::OwnMenuOp, |store, history| {
             ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
 
     /// Undo the image's last edit (`edit_id` 0 when there is none).
     pub fn undo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Undo, |store, history| ops::undo(store, history, &self.0.next_edit).map(|r| (r, None)))
+        self.edit_with(handle, EditKind::Undo, Gate::Edit, |store, history| ops::undo(store, history, &self.0.next_edit).map(|r| (r, None)))
     }
 
     /// Redo the image's last undone edit (`edit_id` 0 when there is none).
     pub fn redo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Redo, |store, history| ops::redo(store, history, &self.0.next_edit).map(|r| (r, None)))
+        self.edit_with(handle, EditKind::Redo, Gate::Edit, |store, history| ops::redo(store, history, &self.0.next_edit).map(|r| (r, None)))
     }
 
     /// Close the brush stroke `stroke_id` (the pointer was released): its
@@ -1024,10 +1044,20 @@ impl EditorHost {
     }
 
     /// The one gate of every editing action (edit, undo, redo, "Undo
-    /// recovered edits"): a store that may be edited and is not waiting for
-    /// the person to settle a save conflict ([`IN_CONFLICT`]).
-    fn edit_gate(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+    /// recovered edits", a menu op's result), in this order (the first that
+    /// applies is the reason given): a tracked mask is view-only
+    /// ([`TRACKED_VIEW_ONLY`]); any other view-only store (a preview, or the
+    /// engine's reason); a Mask-menu operation is running on the image
+    /// ([`OP_RUNNING`]; not for that operation's own result); a save
+    /// conflict waits for the person ([`IN_CONFLICT`]). The webview refuses in
+    /// the same order before asking. An edit that passed the gate just before
+    /// an operation started is caught when the operation's result is applied
+    /// (the image changed while it ran).
+    fn edit_gate(&self, handle: u32, gate: Gate) -> Result<Arc<Store>, EditorError> {
         let store = self.editable_store(handle)?;
+        if gate == Gate::Edit && store.menu_op.load(Ordering::SeqCst) {
+            return Err(EditorError::Invalid(OP_RUNNING.into()));
+        }
         if store.slot().in_conflict() {
             return Err(EditorError::ViewOnly(IN_CONFLICT.into()));
         }
@@ -1038,9 +1068,10 @@ impl EditorHost {
         &self,
         handle: u32,
         kind: EditKind,
+        gate: Gate,
         run: impl FnOnce(&Store, &mut History) -> Result<(EditResult, Option<Vec<history::TileDiff>>), EditorError>,
     ) -> Result<EditResult, EditorError> {
-        let store = self.edit_gate(handle)?;
+        let store = self.edit_gate(handle, gate)?;
         store.stats.wait_ready()?;
         #[cfg(test)]
         {
@@ -1303,7 +1334,7 @@ impl EditorHost {
     /// ones (so undo brings them back), journalled as one record, and saved
     /// like any edit. Returns how many actions were taken back.
     pub fn undo_recovery(&self, handle: u32) -> Result<u32, EditorError> {
-        let store = self.edit_gate(handle)?;
+        let store = self.edit_gate(handle, Gate::Edit)?;
         store.stats.wait_ready()?;
         let mut history = store.history();
         if store.closed.load(Ordering::SeqCst) {
