@@ -95,7 +95,11 @@ class Page:
     """A page in the app's webview, driven over the DevTools protocol."""
 
     def __init__(self, ws_url: str):
-        self.ws = ws_connect(ws_url, max_size=None)
+        # max_queue=None: the client must keep reading while a test does other work for minutes (the
+        # baseline capture). With the default bound (16 messages) it stops reading once the app's own
+        # traffic (the status poll, ~1 CDP event a second) fills the queue, so it never sees the
+        # keepalive pong and drops the connection ("keepalive ping timeout") under the next test.
+        self.ws = ws_connect(ws_url, max_size=None, max_queue=None)
         self._ids = itertools.count(1)
         self.events: list[dict] = []
         for domain in ("Runtime.enable", "Page.enable", "Log.enable", "Network.enable"):
