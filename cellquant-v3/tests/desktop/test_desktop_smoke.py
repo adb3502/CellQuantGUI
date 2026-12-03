@@ -684,13 +684,22 @@ def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
         sx, sy = _screen_point(page, x, y)
         return tuple(int(v) for v in _capture(page)[int(sy), int(sx), :3])
 
-    def wait_ids(want_a, want_b, what):
-        """The webview's exact pick at a's and b's inner pixels says these ids; then so does Rust."""
+    def wait_ids(want_a, want_b, what, drawn=None):
+        """The webview's exact pick at a's and b's inner pixels says these ids; then so does Rust; then
+        (`drawn` = (action, frames before)) a frame has been drawn after the webview applied that edit.
+
+        The pick alone does not say the webview has the edit: at fit on a large image no level-0 label
+        tile is cached, so the pick asks Rust, which has the edit before the webview has fetched the
+        refreshed coarse tiles and applied the result. The canvas marks `__cqPerf.marks[action]` on the
+        first frame drawn after it applied the result: the signal to wait for before reading pixels."""
         p = ("(x, y) => { const v = window.__cqEditor.viewport(); return window.__cqEditor.pick("
              "(x + 0.5 - v.cx) * v.zoom + v.width / 2, (y + 0.5 - v.cy) * v.zoom + v.height / 2); }")
         page.wait_for(f"(async () => {{ const p = {p}; return (await p({ax}, {ay})) === {want_a}"
                       f" && (await p({bx}, {by})) === {want_b}; }})()", what, timeout=30)
         assert (_rust_pick(page, ax, ay), _rust_pick(page, bx, by)) == (want_a, want_b), what
+        if drawn is not None:
+            action, before = drawn
+            page.wait_for(f"{_marks_js(action)} > {before}", f"the frame drawn after {what}", timeout=30)
 
     try:
         _edit_and_undo(page, a, b, (ax, ay), (bx, by), pick, pixel, wait_ids)
@@ -709,50 +718,60 @@ def test_editor_deletes_and_merges_cells_and_undo_restores_them(app, project):
     assert page.console_errors() == []
 
 
+def _marks_js(action: str) -> str:
+    """JS: how many frames carried the input mark of `action` (one per applied edit result)."""
+    return f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(action)}).length"
+
+
 def _edit_and_undo(page, a, b, a_at, b_at, pick, pixel, wait_ids):
     """The edits of `test_editor_deletes_and_merges_cells_and_undo_restores_them`."""
     (ax, ay), (bx, by) = a_at, b_at
     assert (pick(ax, ay), pick(bx, by)) == (a, b)
     filled = lambda rgb: max(rgb) > 20
+
+    def edit(action, key, code, **mods):
+        """Press the edit's key; returns (action, frames marked so far) for wait_ids(drawn=...)."""
+        before = page.eval(_marks_js(action))
+        _key(page, key, code, **mods)
+        return action, before
+
+    # The reference colours with nothing hovered or selected: a pointer left over the canvas (by an
+    # earlier test, or the real mouse over the window) would tint the cell under it.
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
+    page.wait_for("!/selected/.test(document.querySelector('.editor-toolbar').innerText)", "no selection")
     color_a, color_b = pixel(ax, ay), pixel(bx, by)
     assert filled(color_a) and filled(color_b) and color_a != color_b, (color_a, color_b)
 
     # Delete a: gone from Rust, from the webview's tiles and from the screen.
     _click_image(page, ax, ay)
     page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "a selected")
-    _key(page, "Delete", "Delete")
-    wait_ids(0, b, "a deleted")
+    wait_ids(0, b, "a deleted", drawn=edit("delete", "Delete", "Delete"))
     page.wait_for("!/selected/.test(document.querySelector('.editor-toolbar').innerText)", "the selection to clear")
     assert not filled(pixel(ax, ay)) and pixel(bx, by) == color_b
 
-    _key(page, "z", "KeyZ", ctrl=True)
-    wait_ids(a, b, "the delete undone")
+    wait_ids(a, b, "the delete undone", drawn=edit("undo", "z", "KeyZ", ctrl=True))
     assert pixel(ax, ay) == color_a
-    _key(page, "y", "KeyY", ctrl=True)
-    wait_ids(0, b, "the delete redone")
+    wait_ids(0, b, "the delete redone", drawn=edit("redo", "y", "KeyY", ctrl=True))
     assert not filled(pixel(ax, ay))
-    _key(page, "z", "KeyZ", ctrl=True)
-    wait_ids(a, b, "the delete undone again")
+    wait_ids(a, b, "the delete undone again", drawn=edit("undo", "z", "KeyZ", ctrl=True))
+    assert pixel(ax, ay) == color_a
 
     # Merge a and b: both become the smaller id and draw in its colour.
     _click_image(page, ax, ay)
     _click_image(page, bx, by, shift=True)
     page.wait_for("/2 selected/.test(document.querySelector('.editor-toolbar').innerText)", "a and b selected")
-    _key(page, "m", "KeyM")
     merged = min(a, b)
-    wait_ids(merged, merged, "a and b merged")
+    wait_ids(merged, merged, "a and b merged", drawn=edit("merge", "m", "KeyM"))
     page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the merged cell selected")
     assert pixel(ax, ay) == pixel(bx, by)
 
-    _key(page, "z", "KeyZ", ctrl=True)  # Ctrl+Z, not Ctrl+Shift+Z
-    wait_ids(a, b, "the merge undone")
+    wait_ids(a, b, "the merge undone", drawn=edit("undo", "z", "KeyZ", ctrl=True))  # Ctrl+Z, not Ctrl+Shift+Z
     _key(page, "Escape", "Escape")
     page.wait_for("!/selected/.test(document.querySelector('.editor-toolbar').innerText)", "the selection to clear")
     assert (pixel(ax, ay), pixel(bx, by)) == (color_a, color_b)
-    _key(page, "Z", "KeyZ", ctrl=True, shift=True)  # redo the merge, then undo it: the image ends unedited
-    wait_ids(merged, merged, "the merge redone")
-    _key(page, "z", "KeyZ", ctrl=True)
-    wait_ids(a, b, "the merge undone again")
+    # Redo the merge, then undo it: the image ends unedited.
+    wait_ids(merged, merged, "the merge redone", drawn=edit("redo", "Z", "KeyZ", ctrl=True, shift=True))
+    wait_ids(a, b, "the merge undone again", drawn=edit("undo", "z", "KeyZ", ctrl=True))
 
 
 SAVE_STATE = "document.querySelector('.save-indicator')?.dataset.state"
