@@ -191,3 +191,20 @@ def test_outlines_only_on_cell_boundaries(qc_project):
     assert not yellow[23:57, 33:77].any()  # inside the cell, away from its edge
     ys, xs = np.nonzero(yellow)
     assert ys.min() >= 19 and ys.max() <= 60 and xs.min() >= 29 and xs.max() <= 80  # on its boundary only
+
+
+def test_overview_payload_is_bounded(client, tmp_path):
+    import json
+
+    from cellquant.ai.tools.qc import MAX_PAYLOAD_CHARS, overview
+    from cellquant.api.dependencies import get_session_manager
+
+    bases = [f"image set {i:03d} " + "q" * 150 for i in range(100)]
+    folder = make_dataset(tmp_path / "long names" / "exp", {"condition " + "w" * 150: bases}, channels=("DAPI",),
+                          shape=(24, 24))
+    session = scan(client, folder)
+    try:
+        out = overview(session)
+        assert len(json.dumps(out, ensure_ascii=False)) <= MAX_PAYLOAD_CHARS and out["truncated"] is True
+    finally:
+        get_session_manager().release_all_locks()

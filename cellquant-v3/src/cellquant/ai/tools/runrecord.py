@@ -10,6 +10,13 @@ was off), the ``use_*`` boxes as sent, per-image counts (``n_segmented``,
 markers, outlier threshold, negative control, manual background and JC-1
 settings.
 
+Every read is bounded on the opened handle (``MAX_RECORD_BYTES``, whatever
+the file did between the existence check and the read: it lives in a shared
+dataset folder), nesting is checked before parsing (``MAX_DEPTH``), only the
+last ``MAX_ENTRIES`` entries and ``MAX_IMAGES`` images per entry are looked
+at, every string is capped, and the summary itself is capped at
+``MAX_SUMMARY_CHARS`` (above it: ``run record too large``).
+
 The reader is written against that description and tolerates anything
 else: the file absent, too large, not JSON, partial, or of an unknown shape
 gives ``{"available": False, "reason": ...}`` and the assistant falls back
@@ -28,6 +35,10 @@ MAX_RECORD_BYTES = 2_000_000
 MAX_KEYS = 40
 MAX_LIST = 40
 MAX_MODELS = 10
+MAX_DEPTH = 32
+MAX_ENTRIES = 1000
+MAX_IMAGES = 10_000
+MAX_SUMMARY_CHARS = 4000
 
 _KIND_KEYS = ("kind", "type", "task", "step", "analysis")
 _TIME_KEYS = ("at", "timestamp", "time", "started_at", "finished_at", "date")
@@ -41,7 +52,7 @@ def _scalar(v):
     if v is None or isinstance(v, (bool, int, float)):
         return v
     if isinstance(v, str):
-        return v[:300]
+        return v[:200]
     return None
 
 
@@ -86,13 +97,15 @@ def _images(entry: dict) -> list[dict]:
     imgs = entry.get("images") or entry.get("per_image") or entry.get("image_sets")
     out: list[dict] = []
     if isinstance(imgs, list):
-        out = [i if isinstance(i, dict) else {"value": i} for i in imgs]
+        out = [i if isinstance(i, dict) else {"value": i} for i in imgs[:MAX_IMAGES]]
     elif isinstance(imgs, dict):
-        for cond, bases in imgs.items():
+        for cond, bases in list(imgs.items())[:MAX_IMAGES]:
             if isinstance(bases, dict):
-                for base, item in bases.items():
+                for base, item in list(bases.items())[:MAX_IMAGES]:
                     out.append({"condition": cond, "base_name": base,
                                 **(item if isinstance(item, dict) else {"value": item})})
+                    if len(out) >= MAX_IMAGES:
+                        return out
     return out
 
 
@@ -150,6 +163,30 @@ def unavailable(reason: str) -> dict:
     return {"available": False, "reason": reason}
 
 
+def _too_deep(data: bytes) -> bool:
+    """Whether brackets nest deeper than ``MAX_DEPTH`` (checked before parsing, so a
+    deeply nested file never reaches the recursive parser). Brackets inside
+    strings are skipped."""
+    depth, in_string, escaped = 0, False, False
+    for b in data:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif b == 0x5C:  # backslash
+                escaped = True
+            elif b == 0x22:
+                in_string = False
+        elif b == 0x22:
+            in_string = True
+        elif b in (0x5B, 0x7B):
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif b in (0x5D, 0x7D):
+            depth -= 1
+    return False
+
+
 def read_run_record(output_dir: Path) -> dict:
     """The newest segmentation and quantification entries, summarised; or why there are none."""
     from cellquant.ai.tools.imageread import OutsideDataset, open_inside
@@ -158,24 +195,32 @@ def read_run_record(output_dir: Path) -> dict:
     try:
         if not path.is_file():
             return unavailable("no run record (results/analysis_runs.json) in the output folder")
-        if path.stat().st_size > MAX_RECORD_BYTES:
-            return unavailable("the run record is too large to read")
         with open_inside(path, Path(output_dir)) as fh:
-            data = json.loads(fh.read().decode("utf-8"))
-    except (OSError, OutsideDataset, ValueError):
+            # Bounded on the opened handle: the file may have changed since it was found.
+            raw = fh.read(MAX_RECORD_BYTES + 1)
+        if len(raw) > MAX_RECORD_BYTES:
+            return unavailable("the run record is too large to read")
+        if _too_deep(raw):
+            return unavailable("the run record is nested too deeply to read")
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, OutsideDataset, ValueError, RecursionError):
         return unavailable("the run record could not be read")
     entries = data.get("runs") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         return unavailable("the run record has an unknown format")
     newest: dict[str, dict] = {}
-    for entry in entries:  # append-only: the last one of each kind is the newest
+    for entry in entries[-MAX_ENTRIES:]:  # append-only: the last one of each kind is the newest
         if isinstance(entry, dict) and _kind(entry):
             newest[_kind(entry)] = entry
     if not newest:
         return unavailable("the run record has no segmentation or quantification entry")
     try:
-        return {"available": True,
-                "segmentation": _segmentation(newest["segmentation"]) if "segmentation" in newest else None,
-                "quantification": _quantification(newest["quantification"]) if "quantification" in newest else None}
+        summary = {"available": True,
+                   "segmentation": _segmentation(newest["segmentation"]) if "segmentation" in newest else None,
+                   "quantification": (_quantification(newest["quantification"])
+                                      if "quantification" in newest else None)}
     except Exception:  # a shape not foreseen: never break the summary over it
         return unavailable("the run record has an unknown format")
+    if len(json.dumps(summary, ensure_ascii=False)) > MAX_SUMMARY_CHARS:
+        return unavailable("run record too large")
+    return summary

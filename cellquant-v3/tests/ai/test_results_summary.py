@@ -283,3 +283,79 @@ def test_engine_notes_reach_the_model_whole(project):
     project.results_df = table()
     out = payload(run(make_ctx(project))[0])
     assert out["statistics"] == STATISTICS_NOTE and out["methods"]["note"].endswith("(see the knowledge base).")
+
+
+# ── Bounds on the run record and on the payload (security scan) ────
+
+
+def test_a_record_that_grows_after_the_size_check_is_refused(project, monkeypatch):
+    from cellquant.ai.tools import imageread, runrecord
+
+    project.results_df = table()
+    write_record(project, RUNS[:2])
+    real_open = imageread.open_inside
+
+    def growing(path, root):  # the file is replaced by a huge one between stat and read
+        with open(path, "ab") as f:
+            f.write(b" " * (runrecord.MAX_RECORD_BYTES + 10))
+        return real_open(path, root)
+
+    monkeypatch.setattr(imageread, "open_inside", growing)
+    rec = runrecord.read_run_record(Path(project.directory))
+    assert rec == {"available": False, "reason": "the run record is too large to read"}
+
+
+def test_an_over_limit_record_is_refused(project):
+    from cellquant.ai.tools.runrecord import MAX_RECORD_BYTES, read_run_record
+
+    write_record(project, [{"kind": "segmentation", "pad": "x" * MAX_RECORD_BYTES}])
+    assert "too large" in read_run_record(Path(project.directory))["reason"]
+
+
+def test_a_deeply_nested_record_is_refused_without_recursion(project):
+    from cellquant.ai.tools.runrecord import read_run_record
+
+    write_record(project, "[" * 200_000 + "]" * 200_000)
+    rec = read_run_record(Path(project.directory))
+    assert rec["available"] is False and "nested" in rec["reason"]
+
+
+def test_many_entries_and_images_are_bounded(project):
+    from cellquant.ai.tools.runrecord import MAX_SUMMARY_CHARS, read_run_record
+
+    images = [{"condition": f"c{i}", "base_name": f"b{i}", "model": f"model {i} " + "y" * 200} for i in range(3000)]
+    write_record(project, [{"kind": "quantification", "background_method": "auto"}] * 5000
+                 + [{"kind": "segmentation", "images": images}])
+    rec = read_run_record(Path(project.directory))
+    assert len(json.dumps(rec)) <= MAX_SUMMARY_CHARS
+    assert rec["available"] is False or len(rec["segmentation"]["models_used"]) <= 10
+
+
+def test_a_summary_over_its_cap_is_unavailable(project, monkeypatch):
+    from cellquant.ai.tools import runrecord
+
+    monkeypatch.setattr(runrecord, "MAX_SUMMARY_CHARS", 200)
+    write_record(project, RUNS[:2])
+    assert runrecord.read_run_record(Path(project.directory)) == {"available": False,
+                                                                 "reason": "run record too large"}
+
+
+def test_payload_stays_bounded_whatever_its_parts():
+    """Every variable-size part is capped; the final payload never exceeds the limit."""
+    df = pd.DataFrame([{"Condition": f"cond {i:04d} " + "n" * 200, "ImageSet": f"img {i} " + "s" * 200, "CellID": 1,
+                        "Area": 1.0, **{f"M{m:02d}_CTCF": 1.0 for m in range(30)},
+                        **{f"is_outlier_M{m:02d}": True for m in range(30)},
+                        "background_method": f"method {i} " + "x" * 200} for i in range(400)])
+    big_record = {"available": True, "segmentation": {"models_used": {f"m{i}" * 50: i for i in range(500)}}}
+    stale = {"image_sets": 400, "by_condition": {f"cond {i} " + "z" * 200: 1 for i in range(400)}}
+    out = summarise(df, stale, 3, big_record)
+    assert len(json.dumps(out, ensure_ascii=False)) <= MAX_PAYLOAD_CHARS
+    assert out["truncated"] is True and len(out["background_methods_per_image"]) <= 20
+
+
+def test_an_oversize_payload_is_never_sent(monkeypatch):
+    from cellquant.ai.tools import results
+
+    monkeypatch.setattr(results, "MAX_PAYLOAD_CHARS", 50)
+    with pytest.raises(results.PayloadTooLarge):
+        summarise(table())

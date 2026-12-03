@@ -19,6 +19,7 @@ no mask is ever changed: there is no tool that edits masks.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +32,11 @@ from cellquant.ai.tools.context import conditions_of
 MAX_IMAGE_SETS = 100
 CHUNK_BYTES = 8 * 1024 * 1024
 MAX_LABEL = 5_000_000
+MAX_PAYLOAD_CHARS = 20_000
+
+
+class PayloadTooLarge(RuntimeError):
+    """The overview could not be brought under ``MAX_PAYLOAD_CHARS``: never sent."""
 
 
 def mask_areas(fh) -> np.ndarray | None:
@@ -118,10 +124,19 @@ def overview(session, condition: str | None = None) -> dict:
         if r["flags"]:
             r["editor"] = {"condition": r["condition"], "base_name": r["base_name"]}
     rows.sort(key=lambda r: (not r["flags"], r["condition"], r["base_name"]))
-    return {"n_image_sets": len(sets), "image_sets": rows, "conditions": per_condition,
-            "flagged": sum(1 for r in rows if r["flags"]), "truncated": len(sets) > MAX_IMAGE_SETS,
-            "flag_rule": "count below 0.5x or above 2x the condition's median; median cell area below 0.5x or "
-                         "above 2x the condition's median"}
+    out = {"n_image_sets": len(sets), "image_sets": rows, "conditions": per_condition,
+           "flagged": sum(1 for r in rows if r["flags"]), "truncated": len(sets) > MAX_IMAGE_SETS,
+           "flag_rule": "count below 0.5x or above 2x the condition's median; median cell area below 0.5x or "
+                        "above 2x the condition's median"}
+    # Long names can make even 100 rows too big: unflagged rows go first (they are last).
+    while len(json.dumps(out, ensure_ascii=False)) > MAX_PAYLOAD_CHARS and out["image_sets"]:
+        out["image_sets"].pop()
+        out["truncated"] = True
+    kept = {r["condition"] for r in out["image_sets"]}
+    out["conditions"] = {c: v for c, v in out["conditions"].items() if c in kept}
+    if len(json.dumps(out, ensure_ascii=False)) > MAX_PAYLOAD_CHARS:
+        raise PayloadTooLarge("segmentation overview too large")
+    return out
 
 
 class OverviewInput(BaseModel):

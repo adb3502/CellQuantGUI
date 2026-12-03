@@ -38,6 +38,8 @@ MAX_CONDITIONS = 50
 MAX_MARKERS = 20
 MAX_PAYLOAD_CHARS = 20_000
 MAX_EXAMPLES = 5
+MAX_METHODS = 20
+MAX_NAMED = 50  # per-condition counts in a mapping
 MIN_CELLS_FOR_COMPARISON = 30
 FALLBACK_SUFFIX = "_fallback_p1"
 STATISTICS_NOTE = ("CellQuant computes no significance test (no p-values). These are descriptive numbers only; "
@@ -45,6 +47,38 @@ STATISTICS_NOTE = ("CellQuant computes no significance test (no p-values). These
 NOT_RECORDED = ("The run record is unavailable, so the segmentation model and the settings actually used are "
                 "not recorded. The settings on screen may differ from those used. In this version every model "
                 "choice loads Cellpose-SAM (see the knowledge base).")
+
+
+class PayloadTooLarge(RuntimeError):
+    """The payload could not be brought under ``MAX_PAYLOAD_CHARS``: never sent."""
+
+
+def _first(mapping: dict, n: int) -> dict:
+    return dict(list(mapping.items())[:n])
+
+
+def _size(out: dict) -> int:
+    return len(json.dumps(out, ensure_ascii=False))
+
+
+def _fit(out: dict) -> dict:
+    """Drop variable-size parts until the payload fits; raise if it still does not."""
+    while _size(out) > MAX_PAYLOAD_CHARS and out["per_condition"]:
+        out["per_condition"].pop()
+        out["truncated"] = True
+    for key in ("outlier_examples", "background_methods_per_image", "low_confidence_background",
+                "edited_since_quantification"):
+        if _size(out) <= MAX_PAYLOAD_CHARS:
+            break
+        if key in out:
+            out[key] = {"omitted": "too large"} if isinstance(out[key], dict) else []
+            out["truncated"] = True
+    if _size(out) > MAX_PAYLOAD_CHARS and out["methods"].get("run_record", {}).get("available"):
+        out["methods"]["run_record"] = {"available": False, "reason": "run record too large"}
+        out["truncated"] = True
+    if _size(out) > MAX_PAYLOAD_CHARS:
+        raise PayloadTooLarge(f"results summary of {_size(out)} characters")
+    return out
 
 
 def sig4(x) -> float | None:
@@ -123,26 +157,26 @@ def summarise(df, editor_stale: dict | None = None, qc_rejected: int | None = No
     if "background_method" in df.columns:
         per_image = _per_image(df)
         counts = per_image["background_method"].astype(str).value_counts()
-        out["background_methods_per_image"] = {str(k): int(v) for k, v in counts.items()}
+        out["background_methods_per_image"] = {str(k)[:120]: int(v) for k, v in counts.head(MAX_METHODS).items()}
         low = per_image[per_image["background_method"].astype(str).str.endswith(FALLBACK_SUFFIX)]
         out["low_confidence_background"] = {
             "images": int(len(low)),
-            "by_condition": {str(k): int(v) for k, v in low["Condition"].value_counts().sort_index().items()}}
-        methods_used = sorted(str(m) for m in counts.index)
+            "by_condition": _first({str(k): int(v) for k, v in low["Condition"].value_counts().sort_index().items()},
+                                   MAX_NAMED)}
+        methods_used = sorted(str(m)[:120] for m in counts.index[:MAX_METHODS])
     if qc_rejected is not None:
         out["qc_rejected"] = int(qc_rejected)
     if editor_stale is not None:
-        out["edited_since_quantification"] = editor_stale
+        out["edited_since_quantification"] = {**editor_stale,
+                                               "by_condition": _first(editor_stale.get("by_condition") or {},
+                                                                      MAX_NAMED)}
     if "mito_corrected" in df.columns:
         out["mito_corrected_cells"] = int(df["mito_corrected"].fillna(False).astype(bool).sum())
     record = run_record if run_record is not None else {"available": False, "reason": "not read"}
     out["methods"] = {"run_record": record, "background_methods_used": methods_used,
                       "qc_rejected_in_last_run": qc_rejected,
                       "note": None if record.get("available") else NOT_RECORDED}
-    while len(json.dumps(out, ensure_ascii=False)) > MAX_PAYLOAD_CHARS and out["per_condition"]:
-        out["per_condition"].pop()
-        out["truncated"] = True
-    return out
+    return _fit(out)
 
 
 def _editor_stale(session, conditions: set[str] | None) -> dict | None:
