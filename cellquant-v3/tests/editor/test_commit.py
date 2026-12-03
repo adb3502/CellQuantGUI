@@ -398,6 +398,11 @@ def test_editor_routes_are_404_without_the_launch_gate(tmp_path, monkeypatch, ti
         tmp = write_tmp(mask, edited_mask())
         prepare = client.get(f"{API}/editor/{sid}/prepare", params={"condition": "c1", "base_name": "A1"})
         assert prepare.status_code == 404
+        # Task 9's /flags and Task 8's /op sit behind the same desktop-only gate.
+        flags = client.get(f"{API}/editor/{sid}/flags", params={"condition": "c1", "base_name": "A1"})
+        assert flags.status_code == 404
+        op = client.post(f"{API}/editor/{sid}/op", json={})
+        assert op.status_code == 404
         r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fingerprint(mask), force=True)
         assert r.status_code == 404
         assert mask.read_bytes() == before
