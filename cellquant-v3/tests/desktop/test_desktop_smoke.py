@@ -842,6 +842,27 @@ def _mask_menu_run(page, label: str, value: str | None = None):
               ".find((b) => b.textContent.trim() === label).click())(%s)" % json.dumps(label))
 
 
+def _wait_for_mask(page, mask_file: Path, expected, what: str, timeout: float = 60):
+    """Wait until the mask file holds exactly `expected`, then the indicator says Saved; returns the file's
+    labels. The indicator alone is no signal here: it already says Saved (from the save before) when Rust
+    has the next edit and the webview has not yet heard that the image is dirty again."""
+    import numpy as np
+
+    end = time.monotonic() + timeout
+    now = None
+    while time.monotonic() < end:
+        try:
+            now = np.load(mask_file)
+        except (OSError, ValueError):  # caught between the replace's steps
+            now = None
+        if now is not None and np.array_equal(now, expected):
+            page.wait_for(f"{SAVE_STATE} === 'saved'", f"{what}: the indicator", timeout=30)
+            return now
+        time.sleep(0.2)
+    differ = "unreadable" if now is None else f"{int((now != expected).sum())} px differ"
+    raise AssertionError(f"{what}: the mask file never held the expected labels within {timeout:.0f} s ({differ})")
+
+
 def test_editor_mask_menu_dilates_the_whole_image_as_one_undoable_edit_that_saves(app, project):
     """Mask > Dilate through the real engine: Working... shows and the other edits are off meanwhile, the
     result lands in Rust and in the webview's tiles as ONE edit, the autosave writes exactly what the
@@ -869,9 +890,8 @@ def test_editor_mask_menu_dilates_the_whole_image_as_one_undoable_edit_that_save
         sx, sy = _screen_point(page, x, y)
         assert page.eval("window.__cqEditor.pick(%f, %f)" % (sx, sy)) == int(expected[y, x])
 
-        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=60)
-        after = np.load(mask_file)
-        assert after.dtype == before.dtype and np.array_equal(after, expected), "the file is exactly the engine's dilate"
+        after = _wait_for_mask(page, mask_file, expected, "the autosave of the operation")
+        assert after.dtype == before.dtype, "the file is exactly the engine's dilate"
         assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
         staged = app.cache / "editor-staged"
         assert not [p for p in staged.glob("*.npy") if not p.name.startswith("cq-base-")], "the staged result was deleted"
@@ -879,9 +899,8 @@ def test_editor_mask_menu_dilates_the_whole_image_as_one_undoable_edit_that_save
         _key(page, "z", "KeyZ", ctrl=True)  # one undo takes back the whole operation
         page.wait_for(f"window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle, x: {x}, y: {y}}})"
                       ".then((v) => v === 0)", "the dilate undone", timeout=30)
-        page.wait_for(f"{SAVE_STATE} === 'dirty' || {SAVE_STATE} === 'saving' || {SAVE_STATE} === 'saved'", "the undo's save")
-        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave of the undo", timeout=60)
-        assert np.array_equal(np.load(mask_file), before), "one undo took back the whole operation"
+        # One undo took back the whole operation, and that is saved too.
+        _wait_for_mask(page, mask_file, before, "the autosave of the undo")
     finally:
         # A failure part-way must not leave the dilate in the image for the tests after this one.
         try:
