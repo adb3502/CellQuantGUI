@@ -11,13 +11,12 @@ vi.mock('./core', () => ({ save }));
 
 import {
 	afterLeaving,
-	FIJI_PATH_KEY,
+	forgetLegacyFijiPath,
+	LEGACY_FIJI_PATH_KEY,
 	pickRoiFile,
-	rememberFijiPath,
 	ROISET_AUTO_MAX_CELLS,
 	roisetStatus,
 	setCurrentImage,
-	storedFijiPath,
 	writeCurrentRoiset,
 	writeRoisetFor,
 	type ImageRef
@@ -96,17 +95,14 @@ describe('RoiSet writing', () => {
 	});
 });
 
-describe('the remembered Fiji', () => {
-	afterEach(() => localStorage.removeItem(FIJI_PATH_KEY));
-
-	it('is kept under cq.fijiPath and can be forgotten', () => {
-		expect(FIJI_PATH_KEY).toBe('cq.fijiPath');
-		expect(storedFijiPath()).toBe('');
-		rememberFijiPath('C:\\Program Files\\Fiji.app\\fiji-windows-x64.exe');
-		expect(localStorage.getItem('cq.fijiPath')).toBe('C:\\Program Files\\Fiji.app\\fiji-windows-x64.exe');
-		expect(storedFijiPath()).toBe('C:\\Program Files\\Fiji.app\\fiji-windows-x64.exe');
-		rememberFijiPath(null);
-		expect(storedFijiPath()).toBe('');
+describe('Fiji in the webview', () => {
+	it('keeps no program path: what older versions kept is removed', () => {
+		expect(LEGACY_FIJI_PATH_KEY).toBe('cq.fijiPath');
+		localStorage.setItem('cq.fijiPath', 'C:\\Program Files\\Fiji.app\\fiji-windows-x64.exe');
+		forgetLegacyFijiPath();
+		expect(localStorage.getItem('cq.fijiPath')).toBeNull();
+		forgetLegacyFijiPath();
+		expect(localStorage.getItem('cq.fijiPath')).toBeNull();
 	});
 });
 

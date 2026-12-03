@@ -40,7 +40,7 @@
 		onDiscarded?: () => void;
 		onImportRois?: (path: string, mode: 'replace' | 'add') => void;
 		onWriteRoiset?: () => Promise<void> | void;
-		onOpenInFiji?: (fijiExe: string) => Promise<void>;
+		onOpenInFiji?: () => Promise<void>;
 	} = $props();
 
 	const MODE_LABEL = { fill: 'Fill', outline: 'Outline', both: 'Both' } as const;
@@ -167,7 +167,7 @@
 		disabled={!open || $editor.viewOnly !== null || blocked !== null}
 		onImport={(path, mode) => onImportRois?.(path, mode)}
 		onWriteRoiset={() => onWriteRoiset?.()}
-		onOpenInFiji={(exe) => onOpenInFiji?.(exe) ?? Promise.resolve()}
+		onOpenInFiji={() => onOpenInFiji?.() ?? Promise.resolve()}
 	/>
 	<button class="tool-btn font-ui" disabled={editOff} onclick={() => onAction('undo')} title="Undo (Ctrl+Z)">
 		<Undo2 size={16} /> <span class="tool-label">Undo</span>

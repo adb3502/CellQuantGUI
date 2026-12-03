@@ -179,6 +179,23 @@ fn editor_host(app: &AppHandle) -> editor::EditorHost {
     )
 }
 
+/// The native dialog Fiji's program is chosen in, opened by Rust (never by
+/// the webview), over the main window.
+fn fiji_dialog(app: &AppHandle) -> editor::fiji_trust::Dialog {
+    use tauri_plugin_dialog::DialogExt;
+    let app = app.clone();
+    Arc::new(move |req: &editor::fiji_trust::DialogRequest| {
+        let mut dialog = app.dialog().file().set_title(&req.title).add_filter("Fiji or ImageJ program", &["exe"]);
+        if let Some(dir) = &req.start_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_pick_file().and_then(|f| f.into_path().ok())
+    })
+}
+
 /// Build and run the Tauri application.
 pub fn run() {
     tauri::Builder::default()
@@ -217,11 +234,14 @@ pub fn run() {
             editor::editor_end_stroke,
             editor::editor_run_op,
             editor::editor_import_rois,
-            editor::editor_open_in_fiji
+            editor::editor_open_in_fiji,
+            editor::editor_choose_fiji,
+            editor::editor_fiji_status
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.
             let editor = editor_host(app.handle());
+            editor.set_fiji_dialog(fiji_dialog(app.handle()));
             editor.start_autosave();
             app.manage(editor);
             // Paint the UI first; Python takes a while to boot.

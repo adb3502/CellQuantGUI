@@ -209,6 +209,9 @@ class App:
             CELLQUANT_DATA_DIR=str(self.data),
             CELLQUANT_LOG_DIR=str(self.logs),
             CELLQUANT_CACHE_DIR=str(self.cache),
+            # Per-user desktop settings (the chosen Fiji) and where Fiji is looked for: never the real ones.
+            CELLQUANT_SETTINGS_DIR=str(root / "settings"),
+            CELLQUANT_FIJI_SEARCH_ROOTS=str(root / "no fiji here"),
             CELLQUANT_DEV_PYTHON=sys.executable,
             CELLQUANT_DEV_SRC=str(PROJECT / "src"),
             WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),
@@ -897,8 +900,8 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
     """ImageJ: leaving an image writes <image>_RoiSet.zip beside its mask, which roifile (an independent
     reader of the ImageJ format) reads with one traced ROI per cell named Cell_<id>; Write RoiSet on a
     current RoiSet writes nothing; Import ROIs... with a RoiSet written by roifile adds its square as one
-    undoable edit that saves and reports the line it skipped; Open in Fiji refuses a Fiji planted in the
-    dataset folder and launches nothing."""
+    undoable edit that saves and reports the line it skipped; Open in Fiji takes no program from the webview,
+    refuses a kept Fiji that lies in the dataset folder, offers Choose Fiji... and launches nothing."""
     import numpy as np
     import roifile
     from cellquant.core.io.roi_export import load_roiset
@@ -981,18 +984,41 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
         except Exception as cleanup:  # noqa: BLE001
             print(f"cleanup after the ImageJ test: {cleanup}")
 
-    # 4. Open in Fiji: a "Fiji" planted in the dataset folder is refused, the person is asked (cancelled).
+    # 4. Open in Fiji. Nothing chosen or found: the menu says so and offers Choose Fiji... (a native dialog
+    # opened by Rust, which nothing here drives). A program path sent by the webview is ignored.
+    settings = app.root / "settings" / "fiji.json"
+    assert not settings.exists()
+    _imagej_menu(page, "Open in Fiji")
+    page.wait_for("(document.querySelector('#imagej-menu-panel [role=alert]')?.textContent ?? '').includes('Fiji was not found')",
+                  "Fiji not found", timeout=60)
+    assert "No Fiji chosen yet" in page.text()
+    page.wait_for("[...document.querySelectorAll('#imagej-menu-panel .run')].some((b) => b.textContent.trim() === 'Choose Fiji\u2026')",
+                  "the Choose Fiji button")
     planted = project.folder / "fiji-windows-x64.exe"
     planted.write_bytes(b"MZ not a program")
-    page.eval("localStorage.setItem('cq.fijiPath', %s)" % json.dumps(str(planted)))
-    _answer_file_dialogs_with(page, None)
+    sent = page.eval("window.__TAURI_INTERNALS__.invoke('editor_open_in_fiji', {handle: window.__cqEditor.info().handle, fijiExe: %s,"
+                     " fiji_exe: %s}).then(() => 'started', (e) => `${e.kind}: ${e.message}`)" % (json.dumps(str(planted)), json.dumps(str(planted))))
+    assert sent.startswith("NotFound: Fiji was not found"), sent
+    # A kept choice that lies in the dataset folder (as if put there): refused at launch, nothing started.
+    import hashlib
+    data = planted.read_bytes()
+    st = planted.stat()
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"version": 1, "exe": str(planted), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                    "sha256": hashlib.sha256(data).hexdigest(), "how": "chosen"}), encoding="utf-8")
+    status = page.eval("window.__TAURI_INTERNALS__.invoke('editor_fiji_status', {}).then((s) => s.path)")
+    assert status == str(planted), status
     try:
+        page.eval("document.querySelector('.imagej-menu button[aria-haspopup]').click()")  # close, then reopen
         _imagej_menu(page, "Open in Fiji")
-        page.wait_for("document.body.innerText.includes('cannot be used as Fiji')", "the refusal", timeout=60)
-        page.wait_for("localStorage.getItem('cq.fijiPath') === null", "the planted path forgotten", timeout=10)
+        page.wait_for("(document.querySelector('#imagej-menu-panel [role=alert]')?.textContent ?? '').includes('cannot be used as Fiji')",
+                      "the refusal", timeout=60)
+        assert "never started from" in page.text()
+        assert "CellQuant will start the program you chose" in page.text()
     finally:
-        _real_file_dialogs(page)
         planted.unlink(missing_ok=True)
+        settings.unlink(missing_ok=True)
+    assert page.eval("localStorage.getItem('cq.fijiPath')") is None, "no program path in the webview"
     listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq fiji-windows-x64.exe", "/FO", "CSV", "/NH"],
                              capture_output=True, text=True, timeout=30).stdout
     assert "fiji-windows-x64.exe" not in listing.lower(), "nothing was launched"

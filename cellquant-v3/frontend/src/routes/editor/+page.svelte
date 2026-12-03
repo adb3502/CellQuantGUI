@@ -231,7 +231,7 @@
 					onDiscarded={() => canvasRef?.reloadLabels()}
 					onImportRois={(path, mode) => canvasRef?.importRois(path, mode)}
 					onWriteRoiset={() => canvasRef?.writeRoisetNow()}
-					onOpenInFiji={(exe) => canvasRef?.openInFiji(exe) ?? Promise.resolve()}
+					onOpenInFiji={() => canvasRef?.openInFiji() ?? Promise.resolve()}
 				/>
 				<div class="editor-stage">
 					{#if selectedImage && $sessionId && $selectedCondition}

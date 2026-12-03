@@ -489,11 +489,11 @@
 		else showToast('The RoiSet was not written: see the note under the toolbar', 'error');
 	}
 
-	/** Open this image with its RoiSet in Fiji (`fijiExe`, or '' for the usual places). Rejects as an EditorError. */
-	export function openInFiji(fijiExe: string): Promise<void> {
+	/** Open this image with its RoiSet in Fiji (the program the desktop app keeps). Rejects as an EditorError. */
+	export function openInFiji(): Promise<void> {
 		if (!info || handle === null) return Promise.reject(toEditorError({ kind: 'NotFound', message: 'No image is open' }));
 		if (refuseViewOnly(true)) return Promise.resolve();
-		return openInFijiCall(handle, fijiExe);
+		return openInFijiCall(handle);
 	}
 
 	/**

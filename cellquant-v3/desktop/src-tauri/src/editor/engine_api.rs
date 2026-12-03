@@ -62,8 +62,11 @@ pub struct ImportRequest {
     pub path: PathBuf,
     /// `"replace"` or `"add"`.
     pub mode: String,
-    /// The mask file the store is reading (the import is combined with exactly that file).
-    pub fingerprint: Fingerprint,
+    /// The mask file the store is reading (the import is combined with exactly that file);
+    /// `None`: there is none yet, and the import starts from an empty mask of this size.
+    pub fingerprint: Option<Fingerprint>,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The engine's answer to an ROI import.
@@ -472,7 +475,9 @@ mod tests {
                 kind: MaskKind::Cell,
                 path: PathBuf::from(r"C:\Saini Lab\RoiSet.zip"),
                 mode: "add".into(),
-                fingerprint: Fingerprint { size: 10, mtime_ns: -5 },
+                fingerprint: Some(Fingerprint { size: 10, mtime_ns: -5 }),
+                width: 300,
+                height: 200,
             })
             .unwrap();
         let request = server.join().unwrap();
@@ -481,7 +486,8 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
             serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "cell",
-                "path": "C:\\Saini Lab\\RoiSet.zip", "mode": "add", "fingerprint": {"size": 10, "mtime_ns": -5}})
+                "path": "C:\\Saini Lab\\RoiSet.zip", "mode": "add", "fingerprint": {"size": 10, "mtime_ns": -5},
+                "width": 300, "height": 200})
         );
         assert_eq!((staged.n_rois, staged.overlapped, staged.skipped.len()), (3, 1, 1));
 

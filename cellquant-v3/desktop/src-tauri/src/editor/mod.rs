@@ -7,6 +7,7 @@
 pub mod base_copy;
 pub mod engine_api;
 pub mod fiji;
+pub mod fiji_trust;
 pub mod history;
 pub mod index;
 pub mod journal;
@@ -65,6 +66,8 @@ pub const COMMANDS: &[&str] = &[
     "editor_run_op",
     "editor_import_rois",
     "editor_open_in_fiji",
+    "editor_choose_fiji",
+    "editor_fiji_status",
 ];
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
@@ -632,8 +635,10 @@ struct HostInner {
     wake: Wake,
     /// Staged folders already swept of orphaned base copies.
     swept: Mutex<HashSet<PathBuf>>,
-    /// Starts Fiji ([`fiji`]); tests substitute a fake.
-    launcher: Mutex<fiji::Launcher>,
+    /// What starting Fiji needs from the system ([`fiji_trust`]); tests substitute fakes.
+    fiji: Mutex<fiji_trust::FijiEnv>,
+    /// One choice of Fiji at a time (it may wait on the person in a dialog).
+    fiji_choice: Mutex<()>,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -672,7 +677,8 @@ impl EditorHost {
             clock,
             wake: Wake::default(),
             swept: Mutex::default(),
-            launcher: Mutex::new(fiji::system_launcher()),
+            fiji: Mutex::new(fiji_trust::FijiEnv::system()),
+            fiji_choice: Mutex::default(),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -943,7 +949,7 @@ impl EditorHost {
         let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
         let (label, empty) = (op.label(&ids), format!("{} changed nothing", op.name()));
         self.edit_with(handle, EditKind::Apply, |store, history| {
-            ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
+            ops::apply_staged(store, history, &mask, Some(base), label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
 
@@ -1374,11 +1380,27 @@ pub async fn editor_import_rois(
 }
 
 /// Open the image with its RoiSet in Fiji ([`EditorHost::open_in_fiji`]).
-/// `fiji_exe`: the person's choice, or empty to look in the usual places.
+/// Takes no program path: Fiji is only ever the program kept by
+/// [`editor_choose_fiji`] or found in a well-known install folder.
 #[tauri::command]
-pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32, fiji_exe: String) -> Result<(), EditorError> {
+pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32) -> Result<(), EditorError> {
     let host = host.inner().clone();
-    blocking(move || host.open_in_fiji(handle, &fiji_exe)).await
+    blocking(move || host.open_in_fiji(handle)).await
+}
+
+/// Choose Fiji's program in the native dialog, opened by Rust
+/// ([`EditorHost::choose_fiji`]); `null` when cancelled.
+#[tauri::command]
+pub async fn editor_choose_fiji(host: State<'_, EditorHost>) -> Result<Option<fiji::FijiStatus>, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.choose_fiji()).await
+}
+
+/// The kept choice of Fiji ([`EditorHost::fiji_status`]).
+#[tauri::command]
+pub async fn editor_fiji_status(host: State<'_, EditorHost>) -> Result<fiji::FijiStatus, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || Ok(host.fiji_status())).await
 }
 
 #[tauri::command]

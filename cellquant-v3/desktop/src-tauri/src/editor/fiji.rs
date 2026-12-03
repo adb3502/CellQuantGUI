@@ -5,42 +5,29 @@
 //! and applied by the same path as a Mask-menu operation
 //! ([`EditorHost::run_op`]): the staged file is checked ([`super::check_staged`],
 //! then its header and size), diffed into the labels under the history lock
-//! as ONE undoable, journalled edit, and deleted.
+//! as ONE undoable, journalled edit, and deleted. An image with no mask file
+//! yet imports onto an empty mask of its size.
 //!
-//! Fiji is found only from the path the person chose (kept by the webview)
-//! or in well-known install folders, never in the dataset or output folders,
-//! and is started with an argument list (no shell). Tests inject the launcher.
+//! Fiji is started only as [`super::fiji_trust`] allows: the program is
+//! chosen in Rust (the native dialog, or a well-known install folder), never
+//! named by the webview, kept per user, validated again and compared with
+//! what was chosen at every launch, and started with an argument list (no
+//! shell). Tests inject the dialog, the launcher and the system probes.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+
+use serde::Serialize;
 
 use super::engine_api::{ImportRequest, RoisetRequest};
+use super::fiji_trust::{
+    candidates, launch_arg, load_choice, minimal_env, store_choice, validate_exe, Dialog, DialogRequest, FijiChoice, FijiEnv,
+    LaunchSpec, Validated,
+};
 use super::journal::EditKind;
 use super::ops::{self, EditResult};
-use super::{check_staged, is_reparse_point, EditorError, EditorHost, MenuOpGuard, StagedFile};
+use super::{check_staged, EditorError, EditorHost, MenuOpGuard, StagedFile};
 
-/// Starts a program with arguments, detached. Tests substitute a fake.
-pub type Launcher = Arc<dyn Fn(&Path, &[PathBuf]) -> std::io::Result<()> + Send + Sync>;
-
-/// The real launcher: `exe args...`, no shell, no console, not waited for.
-pub fn system_launcher() -> Launcher {
-    Arc::new(|exe: &Path, args: &[PathBuf]| {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        let mut cmd = Command::new(exe);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        if let Some(dir) = exe.parent() {
-            cmd.current_dir(dir);
-        }
-        cmd.spawn().map(drop)
-    })
-}
+pub use super::fiji_trust::is_fiji_name;
 
 /// How an import combines with the mask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,95 +55,33 @@ impl ImportMode {
     }
 }
 
-/// The file name a Fiji or ImageJ launcher has:
-/// `(?i)^(imagej|fiji)[\w.-]*\.exe$` (`ImageJ-win64.exe`, `fiji-windows-x64.exe`).
-pub fn is_fiji_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let Some(stem) = lower.strip_suffix(".exe") else { return false };
-    let rest = stem.strip_prefix("imagej").or_else(|| stem.strip_prefix("fiji"));
-    rest.is_some_and(|r| r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+const NOT_FOUND: &str = "Fiji was not found. Use \u{201c}Choose Fiji\u{2026}\u{201d} in the ImageJ menu to pick its \
+     program (fiji-windows-x64.exe or ImageJ-win64.exe, in the Fiji folder); it is remembered for next time.";
+const NO_SETTINGS: &str = "The choice of Fiji cannot be kept: this Windows account has no local application data folder.";
+/// The native dialog's title when the person chooses Fiji.
+pub const CHOOSE_TITLE: &str = "Choose Fiji's program: fiji-windows-x64.exe (or ImageJ-win64.exe) in the Fiji folder";
+/// The native dialog's title when the chosen program changed since it was chosen.
+pub const CONFIRM_TITLE: &str = "Fiji's program changed since you chose it. To start it, choose it again \
+     (fiji-windows-x64.exe or ImageJ-win64.exe)";
+const NOT_CONFIRMED: &str = "Fiji was not started: its program changed since you chose it (an update, or another \
+     program put in its place) and it was not chosen again.";
+
+/// The kept choice of Fiji, for the menu.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FijiStatus {
+    /// The program CellQuant will start; `None` when none is kept yet.
+    pub path: Option<PathBuf>,
+    /// `"chosen"` (in the dialog) or `"found"` (in a well-known install folder).
+    pub how: Option<String>,
 }
 
-const NOT_FOUND: &str = "Fiji was not found. Choose its program (fiji-windows-x64.exe or \
-     ImageJ-win64.exe, in the Fiji.app folder) when Open in Fiji asks for it; \
-     it is remembered for next time.";
-
-/// `exe` if it may be started as Fiji: an absolute path to a plain file
-/// (not a link or junction) named like Fiji's launcher, and not inside any
-/// of `forbidden` (the dataset and output folders, which anyone with access
-/// to the share can write to). Returns its canonical path.
-pub fn validate_exe(exe: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, EditorError> {
-    let bad = |why: &str| EditorError::Invalid(format!("{} cannot be used as Fiji: {why}", exe.display()));
-    if !exe.is_absolute() {
-        return Err(bad("it is not a full path"));
-    }
-    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    if !is_fiji_name(name) {
-        return Err(bad("choose Fiji's program, fiji-windows-x64.exe or ImageJ-win64.exe"));
-    }
-    let meta = std::fs::symlink_metadata(exe).map_err(|_| EditorError::NotFound(format!("{} does not exist", exe.display())))?;
-    if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_file() {
-        return Err(bad("it is a link, not the program itself"));
-    }
-    let real = std::fs::canonicalize(exe).map_err(|_| EditorError::NotFound(format!("{} does not exist", exe.display())))?;
-    for dir in forbidden {
-        if let Ok(dir) = std::fs::canonicalize(dir) {
-            if real.starts_with(&dir) {
-                return Err(bad("it is inside the experiment's folders"));
-            }
+impl FijiStatus {
+    fn of(choice: Option<FijiChoice>) -> FijiStatus {
+        match choice {
+            Some(c) => FijiStatus { path: Some(c.exe), how: Some(c.how) },
+            None => FijiStatus { path: None, how: None },
         }
     }
-    Ok(real)
-}
-
-/// Where Fiji is usually installed, most likely first.
-pub fn well_known_locations() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for var in ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA", "USERPROFILE"] {
-        if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            let root = PathBuf::from(v);
-            if root.is_absolute() && !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for root in &roots {
-        for folder in ["Fiji.app", "Fiji", "fiji"] {
-            for exe in ["fiji-windows-x64.exe", "ImageJ-win64.exe"] {
-                out.push(root.join(folder).join(exe));
-                out.push(root.join(folder).join("Fiji.app").join(exe));
-            }
-        }
-    }
-    out
-}
-
-/// Fiji: `explicit` (the person's choice) when given, which must be valid;
-/// otherwise the first valid well-known location.
-pub fn find_fiji(explicit: &str, forbidden: &[PathBuf], candidates: &[PathBuf]) -> Result<PathBuf, EditorError> {
-    let explicit = explicit.trim();
-    if !explicit.is_empty() {
-        return validate_exe(Path::new(explicit), forbidden);
-    }
-    candidates
-        .iter()
-        .find_map(|c| validate_exe(c, forbidden).ok())
-        .ok_or_else(|| EditorError::NotFound(NOT_FOUND.into()))
-}
-
-/// A plain file (not a link) that exists, inside `dir`.
-fn plain_file_in(path: &Path, dir: &Path, what: &str) -> Result<PathBuf, EditorError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|_| EditorError::NotFound(format!("the {what} {} does not exist", path.display())))?;
-    if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_file() {
-        return Err(EditorError::Invalid(format!("the {what} {} is a link, not a file", path.display())));
-    }
-    let real = std::fs::canonicalize(path)?;
-    let dir = std::fs::canonicalize(dir)?;
-    if !real.starts_with(&dir) {
-        return Err(EditorError::Invalid(format!("the {what} {} is not where it belongs", path.display())));
-    }
-    Ok(real)
 }
 
 /// "a, b, c and 4 more".
@@ -178,8 +103,10 @@ impl EditorHost {
     /// Refused like every edit for a view-only, preview or tracked store, and
     /// while another operation runs on the image; the store is saved first
     /// (a store in conflict refuses), the engine combines the file with the
-    /// committed mask, and the staged result goes through [`check_staged`]
-    /// and [`ops::apply_staged`] exactly as a menu operation's does.
+    /// committed mask (or, when the image has no mask file yet, an empty one
+    /// of the image's size), and the staged result goes through
+    /// [`check_staged`] and [`ops::apply_staged`] exactly as a menu
+    /// operation's does.
     pub fn import_rois(&self, handle: u32, path: &str, mode: ImportMode) -> Result<EditResult, EditorError> {
         let store = self.editable_store(handle)?;
         let src = PathBuf::from(path);
@@ -194,14 +121,8 @@ impl EditorHost {
         store.stats.wait_ready()?;
 
         self.save_store(&store, false)?;
-        let Some(base) = store.labels.fingerprint() else {
-            let history = store.history();
-            return Ok(ops::unchanged_result(
-                &store,
-                &history,
-                Some("ROIs can be imported once the image has a saved mask: segment it or draw a cell first".into()),
-            ));
-        };
+        // `None`: the image has no mask file yet; the import starts from an empty mask.
+        let base = store.labels.fingerprint();
         let (session_id, condition, base_name, kind) = store.key.clone();
         let staged = self.0.engine.import_rois(&ImportRequest {
             session_id,
@@ -211,6 +132,8 @@ impl EditorHost {
             path: src,
             mode: mode.as_str().into(),
             fingerprint: base,
+            width: store.labels.width(),
+            height: store.labels.height(),
         })?;
         let staged_dir = &store.prepared.staged_dir;
         // Declared before `mask`, so the file is closed before it is deleted.
@@ -242,16 +165,90 @@ impl EditorHost {
         Ok(result)
     }
 
-    /// Open the image in Fiji with its RoiSet in the ROI Manager: save the
-    /// store, have the engine bring the RoiSet up to date (any cell count),
-    /// then start `Fiji <image> <RoiSet.zip>` detached. For a time-lapse the
-    /// image is the time-lapse file, never the projection.
+    /// Replace everything Fiji needs from the system (tests).
+    pub fn set_fiji_env(&self, env: FijiEnv) {
+        *self.0.fiji.lock().unwrap_or_else(|e| e.into_inner()) = env;
+    }
+
+    /// The native file dialog Fiji is chosen in (the app sets it at start).
+    pub fn set_fiji_dialog(&self, dialog: Dialog) {
+        self.0.fiji.lock().unwrap_or_else(|e| e.into_inner()).dialog = dialog;
+    }
+
+    fn fiji_env(&self) -> FijiEnv {
+        self.0.fiji.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The kept choice of Fiji (nothing is validated or started).
+    pub fn fiji_status(&self) -> FijiStatus {
+        let env = self.fiji_env();
+        FijiStatus::of(env.settings.as_deref().and_then(load_choice))
+    }
+
+    /// Let the person choose Fiji's program in the native dialog, opened
+    /// here; validate it and keep it, with its size, mtime and SHA-256.
+    /// `None`: the dialog was cancelled (the kept choice is unchanged).
+    pub fn choose_fiji(&self) -> Result<Option<FijiStatus>, EditorError> {
+        let _one = self.0.fiji_choice.lock().unwrap_or_else(|e| e.into_inner());
+        let env = self.fiji_env();
+        let settings = env.settings.clone().ok_or_else(|| EditorError::Io(NO_SETTINGS.into()))?;
+        let start_dir = load_choice(&settings).and_then(|c| c.exe.parent().map(Path::to_path_buf));
+        let Some(picked) = (env.dialog)(&DialogRequest { title: CHOOSE_TITLE.into(), start_dir }) else {
+            return Ok(None);
+        };
+        let exe = validate_exe(&picked, &env.system_forbidden, &*env.probes)?;
+        (env.log)(&format!("chosen as Fiji: {} ({})", exe.path.display(), env.probes.signature(&exe.path)));
+        let choice = FijiChoice::of(&exe, "chosen");
+        store_choice(&settings, &choice)?;
+        Ok(Some(FijiStatus::of(Some(choice))))
+    }
+
+    /// The program to start as Fiji, validated against `forbidden` and held
+    /// open: the kept choice if it is unchanged since it was chosen; if it
+    /// changed, only once the person has chosen it again in the dialog; with
+    /// nothing kept, the first valid program in a well-known install folder
+    /// (then kept).
+    fn resolve_fiji(&self, env: &FijiEnv, forbidden: &[PathBuf]) -> Result<Validated, EditorError> {
+        let _one = self.0.fiji_choice.lock().unwrap_or_else(|e| e.into_inner());
+        let probes = &*env.probes;
+        let settings = env.settings.as_deref();
+        if let Some(choice) = settings.and_then(load_choice) {
+            let exe = validate_exe(&choice.exe, forbidden, probes)?;
+            if exe.stamp == choice.stamp {
+                return Ok(exe);
+            }
+            drop(exe);
+            (env.log)(&format!("{} changed since it was chosen; asking the person to choose it again", choice.exe.display()));
+            let start_dir = choice.exe.parent().map(Path::to_path_buf);
+            let Some(picked) = (env.dialog)(&DialogRequest { title: CONFIRM_TITLE.into(), start_dir }) else {
+                return Err(EditorError::Invalid(NOT_CONFIRMED.into()));
+            };
+            let exe = validate_exe(&picked, forbidden, probes)?;
+            store_choice(settings.expect("a choice was loaded from it"), &FijiChoice::of(&exe, "chosen"))?;
+            return Ok(exe);
+        }
+        for candidate in candidates(&env.search_roots) {
+            if let Ok(exe) = validate_exe(&candidate, forbidden, probes) {
+                if let Some(settings) = settings {
+                    store_choice(settings, &FijiChoice::of(&exe, "found"))?;
+                }
+                (env.log)(&format!("found Fiji at {}", exe.path.display()));
+                return Ok(exe);
+            }
+        }
+        Err(EditorError::NotFound(NOT_FOUND.into()))
+    }
+
+    /// Open the image in Fiji with its RoiSet in the ROI Manager: find the
+    /// program ([`Self::resolve_fiji`]), save the store, have the engine
+    /// bring the RoiSet up to date (any cell count), then start
+    /// `Fiji <image> <RoiSet.zip>` detached. For a time-lapse the image is
+    /// the time-lapse file, never the projection.
     ///
-    /// `fiji_exe` is the person's choice, or empty to look in the usual
-    /// install folders. Refused for a store that may not be edited (it has no
-    /// RoiSet path), for an exe that is not Fiji's launcher or lies inside the
-    /// dataset or output folders, and when Fiji is not found (`NotFound`).
-    pub fn open_in_fiji(&self, handle: u32, fiji_exe: &str) -> Result<(), EditorError> {
+    /// The program is never named by the caller. Refused for a store that may
+    /// not be edited (it has no RoiSet path); `NotFound` when no Fiji is kept
+    /// or found; `Invalid` when the kept program may not be started.
+    pub fn open_in_fiji(&self, handle: u32) -> Result<(), EditorError> {
         let store = self.editable_store(handle)?;
         let prepared = &store.prepared;
         let roiset = prepared
@@ -273,9 +270,12 @@ impl EditorHost {
             .and_then(|n| n.strip_suffix("_output"))
             .filter(|n| !n.is_empty())
             .and_then(|n| output_dir.parent().map(|p| p.join(n)));
-        let mut forbidden = vec![image_dir.clone(), output_dir];
-        forbidden.extend(dataset_dir);
-        let exe = find_fiji(fiji_exe, &forbidden, &well_known_locations())?;
+        let env = self.fiji_env();
+        let mut forbidden = vec![image_dir.clone(), output_dir.clone(), prepared.staged_dir.clone()];
+        forbidden.extend(dataset_dir.clone());
+        forbidden.extend(env.system_forbidden.iter().cloned());
+        let exe = self.resolve_fiji(&env, &forbidden)?;
+        (env.log)(&format!("starting {} ({})", exe.path.display(), env.probes.signature(&exe.path)));
 
         store.stats.wait_ready()?;
         self.save_store(&store, false)?;
@@ -284,36 +284,13 @@ impl EditorHost {
         if !report.written || report.roiset_path != roiset {
             return Err(EditorError::Invalid("the engine did not write this image's RoiSet".into()));
         }
-        let roiset = plain_file_in(&roiset, &mask_dir, "RoiSet")?;
-        let image = plain_file_in(&image, &image_dir, "image")?;
-        let launch = self.0.launcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        launch(&exe, &[image, roiset]).map_err(|e| EditorError::Io(format!("Fiji could not be started: {e}")))
-    }
-
-    /// Tests only (and integration tests): start Fiji through `launcher`.
-    pub fn set_launcher(&self, launcher: Launcher) {
-        *self.0.launcher.lock().unwrap_or_else(|e| e.into_inner()) = launcher;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fiji_names() {
-        for ok in ["ImageJ-win64.exe", "fiji-windows-x64.exe", "Fiji.exe", "FIJI-WIN64.EXE", "imagej.exe", "fiji_2.exe"] {
-            assert!(is_fiji_name(ok), "{ok}");
-        }
-        for bad in ["fiji.bat", "cmd.exe", "notfiji.exe", "fiji .exe", "fiji$.exe", "fiji.exe.lnk", "imagej", "Fiji.app"] {
-            assert!(!is_fiji_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn well_known_locations_are_absolute_fiji_names() {
-        for p in well_known_locations() {
-            assert!(p.is_absolute() && is_fiji_name(p.file_name().unwrap().to_str().unwrap()), "{}", p.display());
-        }
+        let roiset = launch_arg(&roiset, &mask_dir, "RoiSet")?;
+        let image = launch_arg(&image, dataset_dir.as_deref().unwrap_or(&image_dir), "image")?;
+        let cwd = exe.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let spec = LaunchSpec { exe: exe.path.clone(), args: vec![image, roiset], cwd, env: minimal_env(std::env::vars_os()) };
+        let started = (env.launcher)(&spec).map_err(|e| EditorError::Io(format!("Fiji could not be started: {e}")));
+        // Held until it has been started.
+        drop(exe);
+        started
     }
 }

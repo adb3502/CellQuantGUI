@@ -4,9 +4,12 @@
 //! engine write the RoiSet and starts Fiji through the launcher, which the
 //! tests replace. The engine is a fake doing to the files what the real one
 //! does (a checked fingerprint, a read of the committed mask, a staged
-//! `<uuid>.npy`). Fiji is never started.
+//! `<uuid>.npy`). Fiji is never started: the launcher, the native dialog and
+//! (where a test needs another drive or a link) the system probes are fakes.
 
 use std::fs::File;
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +17,10 @@ use std::sync::{Arc, Mutex};
 use cellquant_desktop_lib::editor::engine_api::{
     CommitRequest, Committed, EngineApi, ImportRequest, Prepared, RoisetReport, RoisetRequest, StagedImport,
 };
-use cellquant_desktop_lib::editor::fiji::{self, find_fiji, validate_exe, ImportMode, Launcher};
+use cellquant_desktop_lib::editor::fiji::{self, ImportMode, CHOOSE_TITLE, CONFIRM_TITLE};
+use cellquant_desktop_lib::editor::fiji_trust::{
+    launch_arg, load_choice, validate_exe, DialogRequest, FijiEnv, LaunchSpec, Probes, SystemProbes, DRIVE_FIXED,
+};
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
 use cellquant_desktop_lib::editor::npy;
 use cellquant_desktop_lib::editor::ops::{EditOp, EditResult};
@@ -153,10 +159,14 @@ impl Engine {
     /// fingerprint, read the committed mask, combine (`replace`, or `add`:
     /// ids above the largest, over existing pixels), stage.
     fn combine(&self, req: &ImportRequest, rois: &Labels, n_rois: u32) -> Result<StagedImport, EditorError> {
-        if fingerprint_of(&self.mask).unwrap() != Some(req.fingerprint) {
+        if fingerprint_of(&self.mask).unwrap() != req.fingerprint {
             return Err(EditorError::Conflict("The mask was changed outside the editor since it was opened".into()));
         }
-        let current = read_mask(&self.mask);
+        // No mask file yet: an empty mask of the image's size, as the real engine does.
+        let current = match req.fingerprint {
+            Some(_) => read_mask(&self.mask),
+            None => Labels { w: req.width, h: req.height, px: vec![0; (req.width * req.height) as usize] },
+        };
         let (out, overlapped) = if req.mode == "add" {
             let offset = current.max();
             let mut out = current.clone();
@@ -196,8 +206,35 @@ struct Fixture {
     engine: Arc<Engine>,
     handle: u32,
     roi_file: PathBuf,
-    launched: Arc<Mutex<Vec<(PathBuf, Vec<PathBuf>)>>>,
+    launched: Arc<Mutex<Vec<LaunchSpec>>>,
+    /// What the fake native dialog answers next (`None`: cancelled), and what it was asked.
+    answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    asked: Arc<Mutex<Vec<DialogRequest>>>,
+    probes: Arc<FakeProbes>,
+    settings: PathBuf,
     _dir: tempfile::TempDir,
+}
+
+/// The real probes, except where a test says otherwise.
+#[derive(Default)]
+struct FakeProbes {
+    drive: Mutex<Option<u32>>,
+    final_path: Mutex<Option<PathBuf>>,
+}
+
+impl Probes for FakeProbes {
+    fn drive_type(&self, root: &Path) -> u32 {
+        self.drive.lock().unwrap().unwrap_or_else(|| SystemProbes.drive_type(root))
+    }
+    fn final_path(&self, file: &File, path: &Path) -> std::io::Result<PathBuf> {
+        match self.final_path.lock().unwrap().clone() {
+            Some(p) => Ok(p),
+            None => SystemProbes.final_path(file, path),
+        }
+    }
+    fn signature(&self, path: &Path) -> String {
+        SystemProbes.signature(path)
+    }
 }
 
 fn request() -> OpenRequest {
@@ -209,6 +246,10 @@ fn two_cells() -> Labels {
 }
 
 fn fixture(editable: bool) -> Fixture {
+    fixture_with(editable, true)
+}
+
+fn fixture_with(editable: bool, with_mask: bool) -> Fixture {
     let dir = tempfile::Builder::new().prefix("cq import ").tempdir().unwrap();
     let data = dir.path().join("plate 1");
     let out = dir.path().join("plate 1_output");
@@ -216,7 +257,9 @@ fn fixture(editable: bool) -> Fixture {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&masks).unwrap();
     let mask = masks.join("A1_masks.npy");
-    write_mask(&mask, &two_cells());
+    if with_mask {
+        write_mask(&mask, &two_cells());
+    }
     // In a condition folder of the dataset, as on real experiments.
     std::fs::create_dir_all(data.join("c1")).unwrap();
     let image = data.join("c1").join("A1_DAPI.tif");
@@ -239,16 +282,31 @@ fn fixture(editable: bool) -> Fixture {
     std::fs::create_dir_all(&engine.staged).unwrap();
     let sink: EventSink = Arc::new(|_, _| {});
     let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), sink);
-    let launched: Arc<Mutex<Vec<(PathBuf, Vec<PathBuf>)>>> = Arc::default();
-    let record = Arc::clone(&launched);
-    let launcher: Launcher = Arc::new(move |exe: &Path, args: &[PathBuf]| {
-        record.lock().unwrap().push((exe.to_path_buf(), args.to_vec()));
-        Ok(())
+    let launched: Arc<Mutex<Vec<LaunchSpec>>> = Arc::default();
+    let answers: Arc<Mutex<VecDeque<Option<PathBuf>>>> = Arc::default();
+    let asked: Arc<Mutex<Vec<DialogRequest>>> = Arc::default();
+    let probes = Arc::new(FakeProbes::default());
+    let settings = dir.path().join("user settings").join("fiji.json");
+    let (record, queue, questions) = (Arc::clone(&launched), Arc::clone(&answers), Arc::clone(&asked));
+    host.set_fiji_env(FijiEnv {
+        settings: Some(settings.clone()),
+        probes: Arc::clone(&probes) as Arc<dyn Probes>,
+        dialog: Arc::new(move |req: &DialogRequest| {
+            questions.lock().unwrap().push(req.clone());
+            queue.lock().unwrap().pop_front().flatten()
+        }),
+        launcher: Arc::new(move |spec: &LaunchSpec| {
+            record.lock().unwrap().push(spec.clone());
+            Ok(())
+        }),
+        search_roots: vec![],
+        // Stand-ins for the per-user CellQuant and temp folders.
+        system_forbidden: vec![dir.path().join("AppData CellQuant"), dir.path().join("Temp")],
+        log: Arc::new(|_| {}),
     });
-    host.set_launcher(launcher);
     let handle = host.open(request()).unwrap().handle;
     host.store(handle).unwrap().stats.wait_ready().unwrap();
-    Fixture { host, engine, handle, roi_file, launched, _dir: dir }
+    Fixture { host, engine, handle, roi_file, launched, answers, asked, probes, settings, _dir: dir }
 }
 
 impl Fixture {
@@ -322,7 +380,8 @@ fn import_add_mode_last_wins_and_counts_overlaps() {
     assert_eq!(f.undo_len(), 1, "one undoable edit");
     let req = f.engine.imports.lock().unwrap()[0].clone();
     assert_eq!((req.mode.as_str(), req.path.clone()), ("add", f.roi_file.clone()));
-    assert_eq!(Some(req.fingerprint), fingerprint_of(&f.engine.mask).unwrap());
+    assert_eq!(req.fingerprint, fingerprint_of(&f.engine.mask).unwrap());
+    assert!(req.fingerprint.is_some());
     f.host.undo(f.handle).unwrap();
     assert_eq!(f.labels(), before, "one undo takes the whole import back");
     assert!(f.engine.staged_files().is_empty(), "the staged file is deleted");
@@ -418,73 +477,337 @@ fn import_engine_refusal_changes_nothing() {
     assert_eq!(f.undo_len(), 0);
 }
 
-// ── Open in Fiji ─────────────────────────────────────────
 
 #[test]
-fn fiji_exe_name_is_validated() {
-    let f = fixture(true);
-    let none: Vec<PathBuf> = Vec::new();
-    let good = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
-    assert_eq!(validate_exe(&good, &none).unwrap(), std::fs::canonicalize(&good).unwrap());
-    let old = f.fake_fiji("Fiji.app", "ImageJ-win64.exe");
-    assert!(validate_exe(&old, &none).is_ok());
-    for name in ["cmd.exe", "fiji.bat", "notfiji.exe", "fiji-windows-x64.exe.lnk"] {
-        let p = f.fake_fiji("Fiji.app", name);
-        assert!(matches!(validate_exe(&p, &none), Err(EditorError::Invalid(_))), "{name}");
-    }
-    assert!(matches!(validate_exe(Path::new("fiji.exe"), &none), Err(EditorError::Invalid(_))), "relative");
-    let missing = f.engine.dir.join("gone").join("Fiji.exe");
-    assert!(matches!(validate_exe(&missing, &none), Err(EditorError::NotFound(_))));
-    let dir_named_like_fiji = f.engine.dir.join("dirs").join("fiji.exe");
-    std::fs::create_dir_all(&dir_named_like_fiji).unwrap();
-    assert!(validate_exe(&dir_named_like_fiji, &none).is_err(), "a folder is not a program");
-
-    // Inside the dataset or output folders: refused (anyone with the share can write there).
-    let planted = f.fake_fiji("plate 1", "fiji.exe");
-    let forbidden = vec![f.engine.dir.join("plate 1"), f.engine.dir.join("plate 1_output")];
-    assert!(matches!(validate_exe(&planted, &forbidden), Err(EditorError::Invalid(m)) if m.contains("experiment")));
-    let planted_out = f.fake_fiji("plate 1_output/masks", "ImageJ-win64.exe");
-    assert!(validate_exe(&planted_out, &forbidden).is_err());
-
-    // find_fiji: the explicit choice must be valid; else the first valid well-known place.
-    assert!(find_fiji(planted.to_str().unwrap(), &forbidden, &[good.clone()]).is_err());
-    assert_eq!(find_fiji("", &forbidden, &[missing.clone(), planted.clone(), old.clone()]).unwrap(),
-               std::fs::canonicalize(&old).unwrap());
-    let err = find_fiji("  ", &forbidden, &[missing]).unwrap_err();
-    assert!(matches!(&err, EditorError::NotFound(m) if m.contains("Choose")), "{err:?}");
-    assert!(fiji::is_fiji_name("fiji-windows-x64.exe"));
+fn import_into_an_image_without_a_mask_starts_from_an_empty_mask() {
+    let f = fixture_with(true, false);
+    assert!(!f.engine.mask.exists());
+    f.engine_imports(imported());
+    let result = f.import(ImportMode::Add).unwrap();
+    let req = f.engine.imports.lock().unwrap()[0].clone();
+    assert_eq!((req.fingerprint, req.width, req.height), (None, W, H), "no mask file: no fingerprint, the image's size");
+    assert_eq!(f.labels(), imported(), "an empty mask plus the ROIs, ids as imported");
+    assert_eq!(result.meta.max_id, 17);
+    assert_eq!(f.undo_len(), 1);
+    f.host.save(f.handle).unwrap();
+    assert_eq!(read_mask(&f.engine.mask), imported(), "saving creates the mask file");
+    f.host.undo(f.handle).unwrap();
+    assert_eq!(f.labels(), Labels::new());
 }
 
 #[test]
-fn open_in_fiji_saves_writes_the_roiset_and_launches_with_paths() {
+fn import_without_a_mask_is_refused_when_one_appeared_meanwhile() {
+    let f = fixture_with(true, false);
+    // The engine sees a mask file that the store does not know: a conflict, nothing applied.
+    f.on_import(|e, req| {
+        write_mask(&e.mask, &two_cells());
+        e.combine(req, &imported(), 2)
+    });
+    assert!(matches!(f.import(ImportMode::Add), Err(EditorError::Conflict(_))));
+    assert_eq!(f.undo_len(), 0, "nothing applied");
+    assert_eq!(read_mask(&f.engine.mask), two_cells(), "the mask that appeared is left as it is");
+    // The store itself now sees a mask file it did not read: it reports the conflict too.
+    assert!(matches!(f.host.store(f.handle).unwrap().labels.tile(0, 0, 0), Err(EditorError::Conflict(_))));
+}
+
+// ── Open in Fiji ─────────────────────────────────────────
+
+impl Fixture {
+    fn answer(&self, a: Option<&Path>) {
+        self.answers.lock().unwrap().push_back(a.map(Path::to_path_buf));
+    }
+
+    fn questions(&self) -> Vec<String> {
+        self.asked.lock().unwrap().iter().map(|q| q.title.clone()).collect()
+    }
+
+    /// The person picks `exe` in the native dialog; returns its real path.
+    fn choose(&self, exe: &Path) -> PathBuf {
+        self.answer(Some(exe));
+        let status = self.host.choose_fiji().unwrap().expect("chosen");
+        status.path.unwrap()
+    }
+
+    fn launches(&self) -> Vec<LaunchSpec> {
+        self.launched.lock().unwrap().clone()
+    }
+
+    /// The fixture's Fiji environment, with other roots to look for Fiji in.
+    fn search_in(&self, roots: Vec<PathBuf>) {
+        let (record, queue, questions) = (Arc::clone(&self.launched), Arc::clone(&self.answers), Arc::clone(&self.asked));
+        self.host.set_fiji_env(FijiEnv {
+            settings: Some(self.settings.clone()),
+            probes: Arc::clone(&self.probes) as Arc<dyn Probes>,
+            dialog: Arc::new(move |req: &DialogRequest| {
+                questions.lock().unwrap().push(req.clone());
+                queue.lock().unwrap().pop_front().flatten()
+            }),
+            launcher: Arc::new(move |spec: &LaunchSpec| {
+                record.lock().unwrap().push(spec.clone());
+                Ok(())
+            }),
+            search_roots: roots,
+            system_forbidden: vec![self.engine.dir.join("AppData CellQuant"), self.engine.dir.join("Temp")],
+            log: Arc::new(|_| {}),
+        });
+    }
+}
+
+fn real(p: &Path) -> PathBuf {
+    let c = std::fs::canonicalize(p).unwrap();
+    PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
+#[test]
+fn no_path_ever_comes_from_the_webview() {
+    // The commands take no program path (Tauri drops any extra argument the webview sends).
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/mod.rs")).unwrap();
+    let signature = |name: &str| {
+        let at = src.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} not found"));
+        let rest = &src[at..];
+        rest[..rest.find(')').unwrap()].to_string()
+    };
+    assert_eq!(signature("editor_open_in_fiji"), "pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32");
+    assert_eq!(signature("editor_choose_fiji"), "pub async fn editor_choose_fiji(host: State<'_, EditorHost>");
+    assert_eq!(signature("editor_fiji_status"), "pub async fn editor_fiji_status(host: State<'_, EditorHost>");
+    // And the frontend no longer keeps or sends one.
+    let front = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend/src/lib");
+    for rel in ["editor/core.ts", "editor/imagej.ts", "components/editor/ImageJMenu.svelte"] {
+        let text = std::fs::read_to_string(front.join(rel)).unwrap();
+        assert!(!text.contains("fijiExe") && !text.contains("FIJI_FILTERS"), "{rel} still passes a Fiji path");
+    }
+}
+
+#[test]
+fn choosing_fiji_keeps_the_program_with_its_stamp_per_user() {
+    let f = fixture(true);
+    assert_eq!(f.host.fiji_status().path, None);
+    let exe = f.fake_fiji("Fiji b", "fiji-windows-x64.exe");
+    assert_eq!(f.choose(&exe), real(&exe));
+    assert_eq!(f.questions(), vec![CHOOSE_TITLE.to_string()]);
+    let kept = load_choice(&f.settings).unwrap();
+    assert_eq!((kept.exe.clone(), kept.how.as_str(), kept.stamp.size), (real(&exe), "chosen", 2));
+    assert_eq!(kept.stamp.sha256.len(), 64);
+    assert_eq!(f.host.fiji_status().path, Some(real(&exe)));
+    // Cancelled: nothing changes; the dialog starts in the chosen program's folder.
+    f.answer(None);
+    assert_eq!(f.host.choose_fiji().unwrap(), None);
+    assert_eq!(load_choice(&f.settings).unwrap(), kept);
+    assert_eq!(f.asked.lock().unwrap()[1].start_dir.as_deref(), Some(real(&exe).parent().unwrap()));
+    // A refused program is not kept.
+    let bad = f.fake_fiji("Temp", "fiji-windows-x64.exe");
+    f.answer(Some(&bad));
+    assert!(matches!(f.host.choose_fiji(), Err(EditorError::Invalid(_))));
+    assert_eq!(load_choice(&f.settings).unwrap(), kept);
+    assert!(f.launches().is_empty(), "choosing never starts anything");
+}
+
+#[test]
+fn open_in_fiji_starts_the_chosen_program_with_only_the_image_and_roiset() {
     let f = fixture(true);
     f.host.edit(f.handle, &EditOp::Delete { ids: vec![2] }).unwrap();
-    let exe = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
-    f.host.open_in_fiji(f.handle, exe.to_str().unwrap()).unwrap();
+    let exe = f.fake_fiji("Fiji b/Fiji.app", "fiji-windows-x64.exe");
+    f.choose(&exe);
+    std::env::set_var("CELLQUANT_TEST_SECRET_FOR_FIJI", "do not pass on");
+    f.host.open_in_fiji(f.handle).unwrap();
     assert!(f.engine.commits.load(Ordering::SeqCst) >= 1, "saved first");
     let roisets = f.engine.roisets.lock().unwrap().clone();
     assert_eq!(roisets.len(), 1);
     assert!(!roisets[0].auto, "on demand: written at any cell count");
-    let launched = f.launched.lock().unwrap().clone();
+    let launched = f.launches();
     assert_eq!(launched.len(), 1);
-    let (got_exe, args) = &launched[0];
-    assert_eq!(got_exe, &std::fs::canonicalize(&exe).unwrap());
-    assert_eq!(args, &vec![std::fs::canonicalize(&f.engine.image).unwrap(), std::fs::canonicalize(&f.engine.roiset).unwrap()]);
+    let spec = &launched[0];
+    assert_eq!(spec.exe, real(&exe));
+    assert_eq!(spec.cwd, real(&exe).parent().unwrap(), "started in the Fiji folder");
+    assert_eq!(spec.args, vec![real(&f.engine.image), real(&f.engine.roiset)]);
+    let names: Vec<String> = spec.env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
+    assert!(names.iter().all(|n| !n.starts_with("CELLQUANT")), "{names:?}");
+    assert!(!names.contains(&"JAVA_TOOL_OPTIONS".to_string()));
+    let path = spec.env.iter().find(|(k, _)| k == &OsString::from("PATH")).unwrap().1.to_string_lossy().to_lowercase();
+    assert!(path.split(';').all(|p| p.contains("windows")), "{path}");
+    assert_eq!(f.questions(), vec![CHOOSE_TITLE.to_string()], "an unchanged program is not asked about again");
+}
+
+#[test]
+fn open_in_fiji_finds_fiji_in_a_well_known_folder_and_keeps_it() {
+    let f = fixture(true);
+    assert!(matches!(f.host.open_in_fiji(f.handle), Err(EditorError::NotFound(m)) if m.contains("Choose Fiji")));
+    assert!(f.launches().is_empty() && f.questions().is_empty(), "no dialog pops up by itself");
+    let exe = f.fake_fiji("Program Files/Fiji.app", "ImageJ-win64.exe");
+    f.search_in(vec![f.engine.dir.join("Program Files")]);
+    f.host.open_in_fiji(f.handle).unwrap();
+    assert_eq!(f.launches()[0].exe, real(&exe));
+    let kept = load_choice(&f.settings).unwrap();
+    assert_eq!((kept.exe, kept.how.as_str()), (real(&exe), "found"));
+    // A Fiji in a well-known folder that is also a refused one is not taken.
+    let f = fixture(true);
+    f.fake_fiji("Temp/Fiji.app", "fiji-windows-x64.exe");
+    f.search_in(vec![f.engine.dir.join("Temp")]);
+    assert!(matches!(f.host.open_in_fiji(f.handle), Err(EditorError::NotFound(_))));
+    assert!(f.launches().is_empty() && load_choice(&f.settings).is_none());
+}
+
+#[test]
+fn a_changed_program_is_confirmed_again_in_the_dialog_before_it_starts() {
+    let f = fixture(true);
+    let exe = f.fake_fiji("Fiji b", "fiji-windows-x64.exe");
+    f.choose(&exe);
+    let before = load_choice(&f.settings).unwrap();
+    // Same size, other bytes (another program put in its place).
+    std::fs::write(&exe, b"XX").unwrap();
+    f.answer(None);
+    let err = f.host.open_in_fiji(f.handle).unwrap_err();
+    assert!(matches!(&err, EditorError::Invalid(m) if m.contains("changed since you chose it")), "{err:?}");
+    assert_eq!(f.questions(), vec![CHOOSE_TITLE.to_string(), CONFIRM_TITLE.to_string()]);
+    assert_eq!(f.asked.lock().unwrap()[1].start_dir.as_deref(), Some(real(&exe).parent().unwrap()));
+    assert!(f.launches().is_empty(), "not started without the person's confirmation");
+    assert!(f.engine.roisets.lock().unwrap().is_empty());
+    assert_eq!(load_choice(&f.settings).unwrap(), before, "the kept stamp is unchanged");
+
+    // Confirmed by choosing it again: started, and the new stamp kept.
+    f.answer(Some(&exe));
+    f.host.open_in_fiji(f.handle).unwrap();
+    assert_eq!(f.launches().len(), 1);
+    let after = load_choice(&f.settings).unwrap();
+    assert_ne!(after.stamp.sha256, before.stamp.sha256);
+    f.host.open_in_fiji(f.handle).unwrap();
+    assert_eq!(f.launches().len(), 2);
+    assert_eq!(f.questions().len(), 3, "confirmed once, not asked again");
+
+    // Only the modification time changed: asked again too.
+    let file = std::fs::OpenOptions::new().write(true).open(&exe).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    drop(file);
+    f.answer(None);
+    assert!(f.host.open_in_fiji(f.handle).is_err());
+    assert_eq!(f.launches().len(), 2);
+    // Whatever is picked at the confirmation must be valid too.
+    std::fs::write(&exe, b"YY").unwrap();
+    f.answer(Some(&f.engine.image.clone()));
+    assert!(matches!(f.host.open_in_fiji(f.handle), Err(EditorError::Invalid(_))));
+    assert_eq!(f.launches().len(), 2);
+}
+
+#[test]
+fn every_refused_location_is_refused() {
+    let f = fixture(true);
+    let probes = SystemProbes;
+    let none: Vec<PathBuf> = Vec::new();
+    let good = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
+    assert_eq!(validate_exe(&good, &none, &probes).unwrap().path, real(&good));
+    let invalid = |p: &Path, forbidden: &[PathBuf], probes: &dyn Probes| matches!(validate_exe(p, forbidden, probes), Err(EditorError::Invalid(_)));
+    // Names and kinds.
+    for name in ["cmd.exe", "fiji.bat", "notfiji.exe", "fiji-windows-x64.exe.lnk"] {
+        assert!(invalid(&f.fake_fiji("Fiji.app", name), &none, &probes), "{name}");
+    }
+    let folder = f.engine.dir.join("dirs").join("fiji.exe");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(invalid(&folder, &none, &probes), "a folder is not a program");
+    assert!(matches!(validate_exe(&f.engine.dir.join("gone").join("Fiji.exe"), &none, &probes), Err(EditorError::NotFound(_))));
+    // Paths that are not plain local paths.
+    let s = good.to_string_lossy().to_string();
+    for p in [
+        r"\\server\share\Fiji.app\fiji-windows-x64.exe".to_string(),
+        r"\\?\UNC\server\share\Fiji.app\fiji-windows-x64.exe".to_string(),
+        format!(r"\\?\{s}"),
+        format!(r"\\.\{s}"),
+        "fiji-windows-x64.exe".to_string(),
+        s.replace(r"\Fiji.app\", r"\Fiji.app\..\Fiji.app\"),
+    ] {
+        assert!(invalid(Path::new(&p), &none, &probes), "{p}");
+    }
+    // Network, removable, CD and RAM drives, and unknown ones (as GetDriveTypeW reports them).
+    for drive in [0u32, 1, 2, 4, 5, 6] {
+        *f.probes.drive.lock().unwrap() = Some(drive);
+        let err = validate_exe(&good, &none, &*f.probes).unwrap_err();
+        assert!(matches!(&err, EditorError::Invalid(m) if m.contains("fixed local drive")), "{drive}: {err:?}");
+    }
+    *f.probes.drive.lock().unwrap() = Some(DRIVE_FIXED);
+    assert!(validate_exe(&good, &none, &*f.probes).is_ok());
+    // Its real path is elsewhere (a substituted drive, a link the walk could not see) or on a share.
+    for elsewhere in [r"\\?\D:\Other\fiji-windows-x64.exe", r"\\?\UNC\server\share\fiji-windows-x64.exe"] {
+        *f.probes.final_path.lock().unwrap() = Some(PathBuf::from(elsewhere));
+        assert!(invalid(&good, &none, &*f.probes), "{elsewhere}");
+    }
+    *f.probes.final_path.lock().unwrap() = None;
+    // A junction anywhere on the path (mklink /J needs no privilege).
+    let target = f.engine.dir.join("real fiji");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("fiji-windows-x64.exe"), b"MZ").unwrap();
+    let junction = f.engine.dir.join("linked fiji");
+    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&junction).arg(&target).output().unwrap();
+    assert!(made.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&made.stderr));
+    let through = junction.join("fiji-windows-x64.exe");
+    let err = validate_exe(&through, &none, &probes).unwrap_err();
+    assert!(matches!(&err, EditorError::Invalid(m) if m.contains("reparse point")), "{err:?}");
+    assert!(validate_exe(&target.join("fiji-windows-x64.exe"), &none, &probes).is_ok(), "the real location is fine");
+    // The experiment's folders, the staged folder, the per-user CellQuant folders, temp folders.
+    let forbidden = vec![
+        f.engine.dir.join("plate 1"),
+        f.engine.dir.join("plate 1_output"),
+        f.engine.staged.clone(),
+        f.engine.dir.join("AppData CellQuant"),
+        f.engine.dir.join("Temp"),
+    ];
+    for dir in ["plate 1", "plate 1/c1", "plate 1_output/masks", "staged", "AppData CellQuant/cache", "Temp"] {
+        let p = f.fake_fiji(dir, "fiji-windows-x64.exe");
+        let err = validate_exe(&p, &forbidden, &probes).unwrap_err();
+        assert!(matches!(&err, EditorError::Invalid(m) if m.contains("never started from")), "{dir}: {err:?}");
+    }
+    assert!(validate_exe(&good, &forbidden, &probes).is_ok());
+}
+
+#[test]
+fn a_kept_program_in_a_refused_place_is_never_started() {
+    let f = fixture(true);
+    // Chosen while it passed the checks that need no session; at launch the
+    // session's own folders (dataset, output, staged) refuse it.
+    for (dir, name) in [("plate 1", "fiji-windows-x64.exe"), ("plate 1_output", "ImageJ-win64.exe"), ("staged", "ImageJ-win64.exe")] {
+        let planted = f.fake_fiji(dir, name);
+        f.choose(&planted);
+        let err = f.host.open_in_fiji(f.handle).unwrap_err();
+        assert!(matches!(&err, EditorError::Invalid(m) if m.contains("never started from")), "{dir}: {err:?}");
+    }
+    assert!(f.launches().is_empty());
+    assert!(f.engine.roisets.lock().unwrap().is_empty(), "nothing is written for a refused program");
+}
+
+#[test]
+fn launch_arguments_are_only_files_of_the_experiment() {
+    let f = fixture(true);
+    let masks = f.engine.roiset.parent().unwrap().to_path_buf();
+    std::fs::write(&f.engine.roiset, b"PK").unwrap();
+    assert_eq!(launch_arg(&f.engine.roiset, &masks, "RoiSet").unwrap(), real(&f.engine.roiset));
+    for bad in ["-Dpython.home=x", "-batch", "--headless", "-macro evil.ijm"] {
+        let err = launch_arg(Path::new(bad), &masks, "image").unwrap_err();
+        assert!(matches!(&err, EditorError::Invalid(m) if m.contains("option")), "{bad}: {err:?}");
+    }
+    let outside = f.engine.dir.join("from fiji").join("RoiSet.zip");
+    assert!(matches!(launch_arg(&outside, &masks, "RoiSet"), Err(EditorError::Invalid(_))));
+    assert!(launch_arg(Path::new(r"\\server\share\x.tif"), &masks, "image").is_err());
+    assert!(launch_arg(&masks.join("missing.zip"), &masks, "RoiSet").is_err());
+
+    // The image file gone: nothing is started.
+    let f = fixture(true);
+    let exe = f.fake_fiji("Fiji b", "fiji-windows-x64.exe");
+    f.choose(&exe);
+    std::fs::remove_file(&f.engine.image).unwrap();
+    assert!(f.host.open_in_fiji(f.handle).is_err(), "the image must exist");
+    assert!(f.launches().is_empty());
 }
 
 #[test]
 fn open_in_fiji_refused_for_view_only() {
     let f = fixture(false);
     let exe = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
-    let err = f.host.open_in_fiji(f.handle, exe.to_str().unwrap()).unwrap_err();
-    assert!(matches!(err, EditorError::ViewOnly(_)), "{err:?}");
-    // The shared gate answers first, before anything else is looked at.
-    let err = f.host.open_in_fiji(f.handle, "cmd.exe").unwrap_err();
+    f.choose(&exe);
+    let err = f.host.open_in_fiji(f.handle).unwrap_err();
     assert!(matches!(err, EditorError::ViewOnly(_)), "{err:?}");
     let preview = f.host.open(OpenRequest { preview: true, ..request() }).unwrap();
-    assert!(matches!(f.host.open_in_fiji(preview.handle, "cmd.exe"), Err(EditorError::ViewOnly(_))));
-    assert!(f.launched.lock().unwrap().is_empty());
+    assert!(matches!(f.host.open_in_fiji(preview.handle), Err(EditorError::ViewOnly(_))));
+    assert!(f.launches().is_empty());
     assert!(f.engine.roisets.lock().unwrap().is_empty());
+    assert_eq!(f.questions(), vec![CHOOSE_TITLE.to_string()], "the shared gate answers before Fiji is looked for");
 }
 
 #[test]
@@ -493,26 +816,14 @@ fn open_in_fiji_refuses_a_preview_of_an_editable_mask_first() {
     f.host.close(f.handle).unwrap();
     let preview = f.host.open(OpenRequest { preview: true, ..request() }).unwrap();
     let exe = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
-    for choice in [exe.to_str().unwrap(), "cmd.exe"] {
-        let err = f.host.open_in_fiji(preview.handle, choice).unwrap_err();
-        assert!(matches!(err, EditorError::ViewOnly(_)), "{choice}: {err:?}");
-    }
-    assert!(f.launched.lock().unwrap().is_empty());
+    f.choose(&exe);
+    assert!(matches!(f.host.open_in_fiji(preview.handle), Err(EditorError::ViewOnly(_))));
+    assert!(f.launches().is_empty());
     assert!(f.engine.roisets.lock().unwrap().is_empty());
 }
 
 #[test]
-fn open_in_fiji_refuses_an_exe_in_the_dataset_and_launches_nothing() {
-    let f = fixture(true);
-    // The dataset folder (the image is in its condition folder c1), the condition folder, the output folder.
-    let planted = f.fake_fiji("plate 1", "fiji-windows-x64.exe");
-    assert!(matches!(f.host.open_in_fiji(f.handle, planted.to_str().unwrap()), Err(EditorError::Invalid(_))));
-    let planted = f.fake_fiji("plate 1/c1", "fiji-windows-x64.exe");
-    assert!(matches!(f.host.open_in_fiji(f.handle, planted.to_str().unwrap()), Err(EditorError::Invalid(_))));
-    let planted = f.fake_fiji("plate 1_output", "ImageJ-win64.exe");
-    assert!(matches!(f.host.open_in_fiji(f.handle, planted.to_str().unwrap()), Err(EditorError::Invalid(_))));
-    let wrong_name = f.fake_fiji("tools", "cmd.exe");
-    assert!(f.host.open_in_fiji(f.handle, wrong_name.to_str().unwrap()).is_err());
-    assert!(f.launched.lock().unwrap().is_empty());
-    assert!(f.engine.roisets.lock().unwrap().is_empty(), "nothing is written for a refused exe");
+fn fiji_names_are_checked() {
+    assert!(fiji::is_fiji_name("fiji-windows-x64.exe") && fiji::is_fiji_name("ImageJ-win64.exe"));
+    assert!(!fiji::is_fiji_name("cmd.exe"));
 }

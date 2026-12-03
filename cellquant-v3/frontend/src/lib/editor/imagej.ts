@@ -8,6 +8,11 @@
  * - when the window closes, inside the editor's flush (best effort);
  * - on demand (Write RoiSet, Open in Fiji), at any cell count.
  * A failure never fails a save: it shows in {@link roisetStatus}.
+ *
+ * Fiji's program is never chosen, kept or named here: the desktop app opens
+ * the native dialog itself (`chooseFiji` in `./core`) and keeps the choice per
+ * Windows user. {@link forgetLegacyFijiPath} removes what older versions kept
+ * in this webview's storage.
  */
 import { get, writable } from 'svelte/store';
 import { apiErrorMessage, writeRoiset, type RoisetReport } from '$api/client';
@@ -32,10 +37,18 @@ export function pickRoiFile(opts: PickOptions): Promise<string | null> {
 
 /** Above this many cells a RoiSet is written only when asked for. */
 export const ROISET_AUTO_MAX_CELLS = 20000;
-/** Where the chosen Fiji program is remembered (per-login settings come later). */
-export const FIJI_PATH_KEY = 'cq.fijiPath';
+/** Where older versions kept the Fiji program's path in the webview (no longer used). */
+export const LEGACY_FIJI_PATH_KEY = 'cq.fijiPath';
 export const ROI_FILTERS = [{ name: 'ImageJ ROIs (.roi, RoiSet .zip)', extensions: ['roi', 'zip'] }];
-export const FIJI_FILTERS = [{ name: 'Fiji or ImageJ program', extensions: ['exe'] }];
+
+/** Remove the Fiji path older versions kept in the webview's storage. */
+export function forgetLegacyFijiPath(): void {
+	try {
+		localStorage.removeItem(LEGACY_FIJI_PATH_KEY);
+	} catch {
+		// storage unavailable: nothing to remove
+	}
+}
 
 /** One image's mask, as the engine names it. */
 export interface ImageRef {
@@ -62,23 +75,6 @@ export function setCurrentImage(ref: ImageRef | null, cells: () => number | null
 
 export function currentImage(): Current | null {
 	return current;
-}
-
-export function storedFijiPath(): string {
-	try {
-		return localStorage.getItem(FIJI_PATH_KEY) ?? '';
-	} catch {
-		return '';
-	}
-}
-
-export function rememberFijiPath(path: string | null): void {
-	try {
-		if (path) localStorage.setItem(FIJI_PATH_KEY, path);
-		else localStorage.removeItem(FIJI_PATH_KEY);
-	} catch {
-		// storage unavailable: the person is asked again next time
-	}
 }
 
 function where(ref: ImageRef): string {

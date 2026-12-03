@@ -109,12 +109,34 @@ export function importRois(handle: number, path: string, mode: 'replace' | 'add'
 }
 
 /**
- * Save, bring the RoiSet up to date and open the image with it in Fiji.
- * `fijiExe`: the person's choice, or '' to look in the usual install folders
- * (rejects `NotFound` when Fiji is not there).
+ * Save, bring the RoiSet up to date and open the image with it in Fiji. The
+ * program is never named here: it is the one chosen with {@link chooseFiji}
+ * (kept by the desktop app per Windows user) or found in a usual install
+ * folder. Rejects `NotFound` when there is none, `Invalid` when the kept one
+ * may not be started.
  */
-export function openInFiji(handle: number, fijiExe: string): Promise<void> {
-	return call('editor_open_in_fiji', { handle, fijiExe });
+export function openInFiji(handle: number): Promise<void> {
+	return call('editor_open_in_fiji', { handle });
+}
+
+/** The program CellQuant starts as Fiji, as the desktop app keeps it. */
+export interface FijiStatus {
+	path: string | null;
+	/** `chosen` (in the dialog) or `found` (in a usual install folder). */
+	how: string | null;
+}
+
+/**
+ * Let the person choose Fiji's program in the native file dialog, which the
+ * desktop app opens itself, checks and keeps. `null` when cancelled.
+ */
+export function chooseFiji(): Promise<FijiStatus | null> {
+	return call('editor_choose_fiji', {});
+}
+
+/** The kept choice of Fiji (nothing is checked or started). */
+export function fijiStatus(): Promise<FijiStatus> {
+	return call('editor_fiji_status', {});
 }
 
 /**

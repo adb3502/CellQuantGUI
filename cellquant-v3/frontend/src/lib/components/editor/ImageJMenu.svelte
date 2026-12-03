@@ -1,15 +1,17 @@
 <script lang="ts">
 	/**
 	 * The ImageJ menu: Import ROIs… (an ImageJ .roi or RoiSet .zip, then
-	 * Replace or Add), Write RoiSet (beside the mask, any cell count) and Open
-	 * in Fiji (the image with its RoiSet in the ROI Manager). Fiji's program is
-	 * asked for once and remembered. RoiSet problems show under the button.
+	 * Replace or Add), Write RoiSet (beside the mask, any cell count), Open in
+	 * Fiji (the image with its RoiSet in the ROI Manager) and Choose Fiji…
+	 * (the desktop app opens the native dialog itself and keeps the choice; no
+	 * program path is ever sent from here). RoiSet problems show under the button.
 	 * Keyboard: Enter or Space on "ImageJ" opens it, Tab moves through it, Esc
 	 * closes it and returns to "ImageJ".
 	 */
 	import { Microscope } from 'lucide-svelte';
 	import { editor } from '$lib/editor/state';
-	import { FIJI_FILTERS, pickRoiFile, rememberFijiPath, ROI_FILTERS, roisetStatus, storedFijiPath } from '$lib/editor/imagej';
+	import { chooseFiji, fijiStatus, type FijiStatus } from '$lib/editor/core';
+	import { forgetLegacyFijiPath, pickRoiFile, ROI_FILTERS, roisetStatus } from '$lib/editor/imagej';
 	import { toEditorError } from '$lib/editor/protocol';
 	import { showToast } from '$stores/toast';
 
@@ -21,7 +23,7 @@
 	}: {
 		onImport: (path: string, mode: 'replace' | 'add') => void;
 		onWriteRoiset: () => Promise<void> | void;
-		onOpenInFiji: (fijiExe: string) => Promise<void>;
+		onOpenInFiji: () => Promise<void>;
 		disabled?: boolean;
 	} = $props();
 
@@ -29,7 +31,30 @@
 	/** The ROI file chosen, waiting for Replace or Add. */
 	let chosen = $state<string | null>(null);
 	let busy = $state(false);
+	/** The program Open in Fiji starts, as the desktop app keeps it. */
+	let fiji = $state<FijiStatus | null>(null);
+	/** Why Fiji could not be started and must be chosen; `null` when nothing is asked. */
+	let needFiji = $state<string | null>(null);
 	let root: HTMLDivElement;
+
+	forgetLegacyFijiPath();
+
+	async function refreshFiji() {
+		try {
+			fiji = await fijiStatus();
+		} catch {
+			fiji = null;
+		}
+	}
+
+	function toggle() {
+		if (open) {
+			close(false);
+			return;
+		}
+		open = true;
+		void refreshFiji();
+	}
 	let trigger: HTMLButtonElement;
 
 	let running = $derived($editor.opRunning !== null);
@@ -42,6 +67,7 @@
 	function close(restoreFocus: boolean) {
 		open = false;
 		chosen = null;
+		needFiji = null;
 		if (restoreFocus) trigger?.focus();
 	}
 
@@ -68,43 +94,53 @@
 		}
 	}
 
-	async function askForFiji(): Promise<string | null> {
-		const path = await pickRoiFile({
-			title: 'Where is Fiji? Choose fiji-windows-x64.exe (or ImageJ-win64.exe) in the Fiji.app folder',
-			filters: FIJI_FILTERS
-		});
-		if (path) rememberFijiPath(path);
-		return path;
+	/** Fiji's program is missing or may not be started: the person has to choose it. */
+	function mustChoose(e: { kind: string; message: string }): boolean {
+		return e.kind === 'NotFound' || (e.kind === 'Invalid' && e.message.includes('cannot be used as Fiji'));
+	}
+
+	async function startFiji(): Promise<boolean> {
+		try {
+			await onOpenInFiji();
+			showToast('Opening in Fiji: the image, with its cells in the ROI Manager', 'info');
+			close(false);
+			return true;
+		} catch (e) {
+			const err = toEditorError(e);
+			if (mustChoose(err)) needFiji = err.message;
+			else showToast(`Could not open in Fiji: ${err.message}`, 'error');
+			return false;
+		}
 	}
 
 	async function openInFiji() {
 		if (off) return;
 		busy = true;
 		try {
-			let exe = storedFijiPath();
-			for (let attempt = 0; attempt < 2; attempt++) {
-				try {
-					await onOpenInFiji(exe);
-					showToast('Opening in Fiji: the image, with its cells in the ROI Manager', 'info');
-					close(false);
-					return;
-				} catch (e) {
-					const err = toEditorError(e);
-					// Fiji not found where we looked, or the remembered program is no longer usable: ask (once).
-					const aboutFiji = err.kind === 'NotFound' || (err.kind === 'Invalid' && err.message.includes('cannot be used as Fiji'));
-					if (!aboutFiji || attempt > 0) {
-						showToast(`Could not open in Fiji: ${err.message}`, 'error');
-						return;
-					}
-					if (exe) {
-						rememberFijiPath(null);
-						showToast(`${err.message}. Choose Fiji again.`, 'info');
-					}
-					const picked = await askForFiji();
-					if (!picked) return;
-					exe = picked;
-				}
+			await startFiji();
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Choose Fiji in the native dialog (opened by the desktop app); after a refused start, start it. */
+	async function chooseFijiProgram() {
+		if (off) return;
+		const retry = needFiji !== null;
+		busy = true;
+		try {
+			let picked: FijiStatus | null;
+			try {
+				picked = await chooseFiji();
+			} catch (e) {
+				const err = toEditorError(e);
+				needFiji = err.message;
+				return;
 			}
+			if (!picked) return;
+			fiji = picked;
+			needFiji = null;
+			if (retry) await startFiji();
 		} finally {
 			busy = false;
 		}
@@ -133,7 +169,7 @@
 		aria-expanded={open}
 		aria-controls="imagej-menu-panel"
 		disabled={disabled && !running}
-		onclick={() => (open ? close(false) : (open = true))}
+		onclick={toggle}
 		title="ImageJ / Fiji: import ROIs, write the RoiSet, open in Fiji"
 	>
 		<Microscope size={16} /> <span class="tool-label">ImageJ</span>
@@ -145,6 +181,14 @@
 				<button class="run" disabled={off} onclick={chooseRois}>Import ROIs…</button>
 				<button class="run" disabled={off} onclick={writeRoiset}>Write RoiSet</button>
 				<button class="run" disabled={off} onclick={openInFiji}>Open in Fiji</button>
+				{#if needFiji}
+					<p class="problem" role="alert">{needFiji}</p>
+				{/if}
+				<button class="run" disabled={off} onclick={chooseFijiProgram}
+					title="Pick fiji-windows-x64.exe (or ImageJ-win64.exe) in the Fiji folder">Choose Fiji…</button>
+				<p class="note fiji-program" title={fiji?.path ?? ''}>
+					{#if fiji?.path}CellQuant will start the program you chose: {fiji.path}{:else}No Fiji chosen yet: CellQuant will start the program you choose.{/if}
+				</p>
 				<p class="note">The RoiSet is written beside the mask when you leave an image (up to 20 000 cells).</p>
 			{:else}
 				<p class="scope">Import <strong>{fileName(chosen)}</strong>:</p>
@@ -233,6 +277,15 @@
 	.note {
 		margin: 0;
 		color: var(--text-muted);
+	}
+	.fiji-program {
+		max-width: 320px;
+		overflow-wrap: anywhere;
+	}
+	.problem {
+		margin: 0;
+		max-width: 320px;
+		color: var(--danger, var(--text));
 	}
 	.status {
 		max-width: 360px;

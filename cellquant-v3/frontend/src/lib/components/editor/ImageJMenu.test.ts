@@ -2,14 +2,25 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenInfo } from '$lib/editor/protocol';
 
-const { pickFile, showToast } = vi.hoisted(() => ({ pickFile: vi.fn(), showToast: vi.fn() }));
+const { pickFile, showToast, chooseFiji, fijiStatus } = vi.hoisted(() => ({
+	pickFile: vi.fn(),
+	showToast: vi.fn(),
+	chooseFiji: vi.fn(),
+	fijiStatus: vi.fn()
+}));
 vi.mock('$lib/desktop', () => ({ pickFile }));
 vi.mock('$stores/toast', () => ({ showToast }));
-vi.mock('$lib/editor/core', () => ({ pickExact: vi.fn(), save: vi.fn(), onSaveEvent: vi.fn(async () => () => {}) }));
+vi.mock('$lib/editor/core', () => ({
+	pickExact: vi.fn(),
+	save: vi.fn(),
+	onSaveEvent: vi.fn(async () => () => {}),
+	chooseFiji,
+	fijiStatus
+}));
 vi.mock('$api/client', () => ({ writeRoiset: vi.fn(), apiErrorMessage: () => 'x' }));
 
 import ImageJMenu from './ImageJMenu.svelte';
-import { FIJI_PATH_KEY, roisetStatus } from '$lib/editor/imagej';
+import { LEGACY_FIJI_PATH_KEY, roisetStatus } from '$lib/editor/imagej';
 import { closeEditor, editor, setOpened } from '$lib/editor/state';
 
 const info = (): OpenInfo => ({
@@ -56,8 +67,9 @@ describe('ImageJMenu', () => {
 	beforeEach(() => {
 		target = document.createElement('div');
 		document.body.append(target);
-		for (const f of [pickFile, showToast, onImport, onWriteRoiset, onOpenInFiji]) f.mockReset();
-		localStorage.removeItem(FIJI_PATH_KEY);
+		for (const f of [pickFile, showToast, onImport, onWriteRoiset, onOpenInFiji, chooseFiji, fijiStatus]) f.mockReset();
+		fijiStatus.mockResolvedValue({ path: null, how: null });
+		localStorage.removeItem(LEGACY_FIJI_PATH_KEY);
 		roisetStatus.set(null);
 		setOpened(info());
 	});
@@ -106,36 +118,87 @@ describe('ImageJMenu', () => {
 		expect(onImport).not.toHaveBeenCalled();
 	});
 
-	it('asks for Fiji once when it is not found, remembers it and retries', async () => {
+	it('starts Fiji without naming a program, and shows the one the desktop app keeps', async () => {
+		fijiStatus.mockResolvedValue({ path: 'C:\\Users\\Saini Lab\\Downloads\\Fiji\\fiji-windows-x64.exe', how: 'chosen' });
 		mountMenu();
 		openMenu();
-		onOpenInFiji.mockRejectedValueOnce({ kind: 'NotFound', message: 'Fiji was not found' }).mockResolvedValueOnce(undefined);
-		pickFile.mockResolvedValueOnce('C:\\Tools\\Fiji.app\\fiji-windows-x64.exe');
-		button('Open in Fiji')!.click();
 		await settle();
-		expect(onOpenInFiji.mock.calls).toEqual([[''], ['C:\\Tools\\Fiji.app\\fiji-windows-x64.exe']]);
-		expect(pickFile.mock.calls[0][0].filters).toEqual([{ name: 'Fiji or ImageJ program', extensions: ['exe'] }]);
-		expect(localStorage.getItem('cq.fijiPath')).toBe('C:\\Tools\\Fiji.app\\fiji-windows-x64.exe');
-		expect(showToast).toHaveBeenLastCalledWith('Opening in Fiji: the image, with its cells in the ROI Manager', 'info');
-	});
-
-	it('uses the remembered Fiji without asking, and asks again when it no longer works', async () => {
-		localStorage.setItem(FIJI_PATH_KEY, 'C:\\Fiji\\ImageJ-win64.exe');
-		mountMenu();
-		openMenu();
+		expect(target.querySelector('.fiji-program')?.textContent).toContain(
+			'CellQuant will start the program you chose: C:\\Users\\Saini Lab\\Downloads\\Fiji\\fiji-windows-x64.exe'
+		);
 		onOpenInFiji.mockResolvedValueOnce(undefined);
 		button('Open in Fiji')!.click();
 		await settle();
-		expect(onOpenInFiji).toHaveBeenCalledWith('C:\\Fiji\\ImageJ-win64.exe');
+		expect(onOpenInFiji).toHaveBeenCalledWith();
 		expect(pickFile).not.toHaveBeenCalled();
+		expect(chooseFiji).not.toHaveBeenCalled();
+		expect(showToast).toHaveBeenLastCalledWith('Opening in Fiji: the image, with its cells in the ROI Manager', 'info');
+	});
 
+	it('when Fiji is not found, asks the person to choose it and starts it once chosen', async () => {
+		mountMenu();
 		openMenu();
-		onOpenInFiji.mockRejectedValueOnce({ kind: 'NotFound', message: 'C:\\Fiji\\ImageJ-win64.exe does not exist' });
-		pickFile.mockResolvedValueOnce(null);
+		await settle();
+		expect(target.querySelector('.fiji-program')?.textContent).toContain('No Fiji chosen yet');
+		onOpenInFiji
+			.mockRejectedValueOnce({ kind: 'NotFound', message: 'Fiji was not found. Use Choose Fiji\u2026' })
+			.mockResolvedValueOnce(undefined);
 		button('Open in Fiji')!.click();
 		await settle();
+		expect(target.querySelector('[role="alert"]')?.textContent).toBe('Fiji was not found. Use Choose Fiji\u2026');
+		expect(chooseFiji).not.toHaveBeenCalled();
+		chooseFiji.mockResolvedValueOnce({ path: 'C:\\Tools\\Fiji.app\\fiji-windows-x64.exe', how: 'chosen' });
+		button('Choose Fiji\u2026')!.click();
+		await settle();
+		expect(chooseFiji).toHaveBeenCalledWith();
+		expect(onOpenInFiji).toHaveBeenCalledTimes(2);
+		expect(pickFile).not.toHaveBeenCalled();
 		expect(localStorage.getItem('cq.fijiPath')).toBeNull();
-		expect(pickFile).toHaveBeenCalledTimes(1);
+		expect(showToast).toHaveBeenLastCalledWith('Opening in Fiji: the image, with its cells in the ROI Manager', 'info');
+	});
+
+	it('a refused or cancelled choice starts nothing', async () => {
+		mountMenu();
+		openMenu();
+		onOpenInFiji.mockRejectedValueOnce({ kind: 'Invalid', message: 'C:\\x\\fiji.exe cannot be used as Fiji: it is on a network share' });
+		button('Open in Fiji')!.click();
+		await settle();
+		expect(target.querySelector('[role="alert"]')?.textContent).toContain('network share');
+		chooseFiji.mockResolvedValueOnce(null);
+		button('Choose Fiji\u2026')!.click();
+		await settle();
+		expect(onOpenInFiji).toHaveBeenCalledTimes(1);
+		chooseFiji.mockRejectedValueOnce({ kind: 'Invalid', message: 'D:\\fiji.exe cannot be used as Fiji: it is not on a fixed local drive' });
+		button('Choose Fiji\u2026')!.click();
+		await settle();
+		expect(target.querySelector('[role="alert"]')?.textContent).toContain('fixed local drive');
+		expect(onOpenInFiji).toHaveBeenCalledTimes(1);
+	});
+
+	it('Choose Fiji from the menu only chooses', async () => {
+		mountMenu();
+		openMenu();
+		chooseFiji.mockResolvedValueOnce({ path: 'C:\\Fiji\\ImageJ-win64.exe', how: 'chosen' });
+		button('Choose Fiji\u2026')!.click();
+		await settle();
+		expect(onOpenInFiji).not.toHaveBeenCalled();
+		expect(target.querySelector('.fiji-program')?.textContent).toContain('C:\\Fiji\\ImageJ-win64.exe');
+	});
+
+	it('removes the program path older versions kept in the webview', () => {
+		localStorage.setItem('cq.fijiPath', 'C:\\Fiji\\ImageJ-win64.exe');
+		mountMenu();
+		expect(localStorage.getItem('cq.fijiPath')).toBeNull();
+	});
+
+	it('a declined confirmation of a changed program is shown, not asked again', async () => {
+		mountMenu();
+		openMenu();
+		onOpenInFiji.mockRejectedValueOnce({ kind: 'Invalid', message: 'Fiji was not started: its program changed since you chose it' });
+		button('Open in Fiji')!.click();
+		await settle();
+		expect(showToast).toHaveBeenCalledWith('Could not open in Fiji: Fiji was not started: its program changed since you chose it', 'error');
+		expect(target.querySelector('[role="alert"]')).toBeNull();
 	});
 
 	it('shows other failures without asking for Fiji', async () => {
@@ -145,6 +208,7 @@ describe('ImageJMenu', () => {
 		button('Open in Fiji')!.click();
 		await settle();
 		expect(pickFile).not.toHaveBeenCalled();
+		expect(chooseFiji).not.toHaveBeenCalled();
 		expect(showToast).toHaveBeenCalledWith('Could not open in Fiji: The mask changed on disk', 'error');
 	});
 
