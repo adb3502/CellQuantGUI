@@ -1063,12 +1063,10 @@ def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project)
     state = json.loads((project.output / "editor" / "state.json").read_text(encoding="utf-8"))
     assert base in state["stale"]["video"][cond] and base in state["edited"]["video"][cond]
     # Not this task's (reported): the Video page asks for results of a video analysis this project never ran
-    # (404), and its frame preload fetch() of a frame URL its <img> already loaded is served from the HTTP
-    # cache without Access-Control-Allow-Origin (the engine's cached frame response has no `Vary: Origin`).
+    # (404). (The frame preload's CORS failure from a cached <img> copy is fixed: every engine answer varies
+    # on Origin, so it is no longer exempt.)
     def expected(e: str) -> bool:
-        if "404" in e and ("/api/v1/video/summary/" in e or "/api/v1/video/trace-matrix/" in e):
-            return True
-        return "/api/v1/video/frame/" in e and ("Access-Control-Allow-Origin" in e or "net::ERR_FAILED" in e)
+        return "404" in e and ("/api/v1/video/summary/" in e or "/api/v1/video/trace-matrix/" in e)
 
     errors = [e for e in page.console_errors() if not expected(e)]
     assert errors == [], " | ".join(errors)
