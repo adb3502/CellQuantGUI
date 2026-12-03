@@ -6,17 +6,24 @@
 	 * their edits. Skip is the default (focused). The choice is for one run:
 	 * nothing here is remembered.
 	 */
-	import type { EditedImage } from '$api/client';
+	import type { EditedImage, EditsUnknown } from '$api/client';
 
 	let {
 		open,
 		count,
 		edited,
+		unknown = null,
 		onchoose
 	}: {
 		open: boolean;
 		count: number;
 		edited: EditedImage[];
+		/**
+		 * Which masks were edited by hand is unknown (CellQuant's record of
+		 * edits was damaged): every image that has a mask is listed, and the
+		 * choices are to keep all of them or to overwrite them, counted.
+		 */
+		unknown?: EditsUnknown | null;
 		/** `null`: Cancel, nothing is submitted. */
 		onchoose: (choice: 'skip' | 'overwrite' | null) => void;
 	} = $props();
@@ -51,7 +58,30 @@
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<div class="dialog-card edited-masks" role="dialog" aria-modal="true" aria-label="Masks edited by hand"
 			tabindex="-1" bind:this={card} {onkeydown}>
-			{#if step === 'choose'}
+			{#if step === 'choose' && unknown}
+				<h3 class="dialog-title font-display">CellQuant cannot tell which masks were edited by hand.</h3>
+				<p class="dialog-message font-ui" data-testid="edits-unknown">
+					Its record of hand edits was damaged and set aside{unknown.since ? ` (${new Date(unknown.since).toLocaleString()})` : ''}.
+					Until an administrator or the project's owner has checked the masks and cleared this, every image that
+					already has a mask counts as edited: {count} image(s).
+				</p>
+				<ul class="edited-list font-mono">
+					{#each edited as e (e.condition + '\u0000' + e.base_name)}
+						<li>{e.condition} / {e.base_name}</li>
+					{/each}
+				</ul>
+				<dl class="choices font-ui">
+					<dt>Skip all existing masks</dt>
+					<dd>Every image that has a mask keeps it and is not segmented again. Images without a mask are segmented.</dd>
+					<dt>Overwrite</dt>
+					<dd>All {count} existing mask(s) are replaced, including any edited by hand. This cannot be undone.</dd>
+				</dl>
+				<div class="dialog-actions">
+					<button class="dialog-btn primary" data-default onclick={() => onchoose('skip')}>Skip all existing masks</button>
+					<button class="dialog-btn danger" onclick={() => (step = 'confirm')}>Overwrite…</button>
+					<button class="dialog-btn secondary" onclick={() => onchoose(null)}>Cancel</button>
+				</div>
+			{:else if step === 'choose'}
 				<h3 class="dialog-title font-display">{count} image(s) have masks edited by hand.</h3>
 				<p class="dialog-message font-ui">Edited in the mask editor:</p>
 				<ul class="edited-list font-mono">
@@ -71,7 +101,9 @@
 					<button class="dialog-btn secondary" onclick={() => onchoose(null)}>Cancel</button>
 				</div>
 			{:else}
-				<h3 class="dialog-title font-display">Overwrite the hand edits of {count} image(s)?</h3>
+				<h3 class="dialog-title font-display">
+					{unknown ? `Overwrite ${count} existing mask(s)?` : `Overwrite the hand edits of ${count} image(s)?`}
+				</h3>
 				<p class="dialog-message font-ui">
 					The new segmentation replaces the edited masks of the {count} image(s) listed before. The edits
 					cannot be recovered. This applies to this run only.

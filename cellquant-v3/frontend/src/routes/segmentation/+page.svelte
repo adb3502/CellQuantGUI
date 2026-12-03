@@ -9,7 +9,7 @@
 	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantRunChoices } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import EditedMasksDialog from '$lib/components/editor/EditedMasksDialog.svelte';
-	import { EditedMasksError, type EditedImage } from '$api/client';
+	import { EditedMasksError, type EditedImage, type EditsUnknown } from '$api/client';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
 	import {
@@ -334,7 +334,7 @@
 
 	// A run refused because it would overwrite hand-edited masks: the person
 	// chooses, for this run only, then the same run is submitted again.
-	let editedPrompt = $state<{ count: number; edited: EditedImage[]; skipExisting: boolean } | null>(null);
+	let editedPrompt = $state<{ count: number; edited: EditedImage[]; skipExisting: boolean; unknown: EditsUnknown | null } | null>(null);
 
 	function chooseEdited(choice: 'skip' | 'overwrite' | null) {
 		const prompt = editedPrompt;
@@ -400,7 +400,7 @@
 				// Nothing was queued: back to idle, and ask.
 				$segWsStatus = 'pending';
 				$segMessage = '';
-				editedPrompt = { count: e.edited_count, edited: e.edited, skipExisting };
+				editedPrompt = { count: e.edited_count, edited: e.edited, skipExisting, unknown: e.edits_unknown };
 				return;
 			}
 			$segWsStatus = 'error';
@@ -733,7 +733,7 @@
 </ConfirmDialog>
 
 <EditedMasksDialog open={editedPrompt !== null} count={editedPrompt?.count ?? 0}
-	edited={editedPrompt?.edited ?? []} onchoose={chooseEdited} />
+	edited={editedPrompt?.edited ?? []} unknown={editedPrompt?.unknown ?? null} onchoose={chooseEdited} />
 
 <div class="page-segmentation">
 	<div class="two-col">

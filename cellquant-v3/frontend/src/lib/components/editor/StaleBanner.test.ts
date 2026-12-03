@@ -6,7 +6,8 @@ const api = vi.hoisted(() => ({
 	getStaleResults: vi.fn(),
 	updateQuantification: vi.fn(),
 	updateVideo: vi.fn(),
-	getSegmentationStatus: vi.fn()
+	getSegmentationStatus: vi.fn(),
+	clearEditsUnknown: vi.fn()
 }));
 vi.mock('$api/client', async (orig) => ({ ...(await orig<typeof import('$api/client')>()), ...api }));
 
@@ -70,6 +71,36 @@ describe('StaleBanner', () => {
 		await render({ kind: 'ctcf' });
 		expect(target.textContent).toContain('Run quantification once from the Quantification page');
 		expect(button()).toBeNull();
+	});
+
+	it('says plainly when which masks were edited is unknown, and clears it on request', async () => {
+		const unknown = { since: '2026-12-03T10:00:00+00:00', set_aside: ['state.json.corrupt-1'] };
+		api.getStaleResults.mockResolvedValueOnce({ ...STALE, edits_unknown: unknown }).mockResolvedValue(STALE);
+		api.clearEditsUnknown.mockResolvedValue({ renamed: ['state.json.resolved-1'] });
+		await render({ kind: 'ctcf' });
+		expect(target.querySelector('[data-testid="stale-unknown"]')?.textContent).toContain(
+			'cannot tell which masks were edited'
+		);
+		const clear = target.querySelector('button.stale-clear') as HTMLButtonElement;
+		clear.click();
+		await flush();
+		await flush();
+		flushSync();
+		expect(api.clearEditsUnknown).toHaveBeenCalledWith('s1');
+		expect(target.querySelector('[data-testid="stale-unknown"]')).toBeNull();
+	});
+
+	it('a person who may not clear the flag is told who can', async () => {
+		const { ApiError } = await import('$api/client');
+		api.getStaleResults.mockResolvedValue({ ...STALE, edits_unknown: { since: null, set_aside: ['x'] } });
+		api.clearEditsUnknown.mockRejectedValue(new ApiError(403, 'forbidden'));
+		await render({ kind: 'ctcf' });
+		(target.querySelector('button.stale-clear') as HTMLButtonElement).click();
+		await flush();
+		await flush();
+		flushSync();
+		expect(target.textContent).toContain("Only an administrator or the project's owner can clear this.");
+		expect(target.querySelector('[data-testid="stale-unknown"]')).not.toBeNull();
 	});
 
 	it('dataset names are shown as text, never markup', async () => {

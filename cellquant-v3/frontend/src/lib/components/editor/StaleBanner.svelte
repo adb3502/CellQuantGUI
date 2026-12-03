@@ -10,7 +10,9 @@
 	 */
 	import { onDestroy, onMount } from 'svelte';
 	import {
+		ApiError,
 		apiErrorMessage,
+		clearEditsUnknown,
 		getSegmentationStatus,
 		getStaleResults,
 		updateQuantification,
@@ -57,6 +59,25 @@
 	let items = $derived(kind === 'ctcf' ? (stale?.ctcf ?? []) : (stale?.video ?? []));
 	let mode = $derived(kind === 'ctcf' ? stale?.ctcf_update : stale?.video_update);
 	let count = $derived(items.length);
+	let unknown = $derived(stale?.edits_unknown ?? null);
+	let clearing = $state(false);
+
+	async function clearUnknown() {
+		if (!sessionId || clearing) return;
+		clearing = true;
+		error = '';
+		try {
+			await clearEditsUnknown(sessionId);
+		} catch (e) {
+			error =
+				e instanceof ApiError && e.status === 403
+					? "Only an administrator or the project's owner can clear this."
+					: apiErrorMessage(e, 'Could not clear it');
+		} finally {
+			clearing = false;
+			await refresh();
+		}
+	}
 
 	let headline = $derived(
 		kind === 'ctcf'
@@ -130,6 +151,16 @@
 	<div class="stale-banner font-ui" role="status" data-testid="stale-banner" data-mode={mode}>
 		<div class="stale-text">
 			<strong>{headline}</strong>
+			{#if unknown}
+				<span class="stale-unknown" data-testid="stale-unknown">
+					CellQuant's record of hand edits was damaged and set aside{unknown.since ? ` (${new Date(unknown.since).toLocaleString()})` : ''},
+					so it cannot tell which masks were edited: every image with a mask is listed. Once the masks have been
+					checked, an administrator or the project's owner can clear this.
+				</span>
+				<button class="stale-clear font-ui" onclick={clearUnknown} disabled={clearing}>
+					I have checked — clear the unknown-edits flag
+				</button>
+			{/if}
 			<span class="stale-detail">{detail}</span>
 			<details class="stale-list">
 				<summary>Which</summary>
@@ -179,6 +210,15 @@
 		padding-left: 18px;
 		max-height: 8em;
 		overflow: auto;
+	}
+	.stale-unknown {
+		font-weight: 600;
+	}
+	.stale-clear {
+		align-self: flex-start;
+		padding: 2px 10px;
+		border-radius: 4px;
+		cursor: pointer;
 	}
 	.stale-error {
 		color: var(--error, #c0392b);

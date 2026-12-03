@@ -477,7 +477,9 @@ export interface EditedImage {
 export class EditedMasksError extends ApiError {
 	constructor(
 		public edited_count: number,
-		public edited: EditedImage[]
+		public edited: EditedImage[],
+		/** Set when which masks were edited is unknown: every image with a mask is listed. */
+		public edits_unknown: EditsUnknown | null = null
 	) {
 		super(409, `${edited_count} image(s) have masks edited by hand.`);
 		this.name = 'EditedMasksError';
@@ -500,7 +502,7 @@ export async function runSegmentation(
 	});
 	if (res.status === 409) {
 		const text = await res.text();
-		let body: { detail?: unknown; edited_count?: unknown; edited?: unknown } | null = null;
+		let body: { detail?: unknown; edited_count?: unknown; edited?: unknown; edits_unknown?: unknown } | null = null;
 		try {
 			body = JSON.parse(text);
 		} catch {
@@ -510,7 +512,7 @@ export async function runSegmentation(
 			const edited = body.edited
 				.filter((e): e is EditedImage => typeof e?.condition === 'string' && typeof e?.base_name === 'string')
 				.map((e) => ({ condition: e.condition, base_name: e.base_name }));
-			throw new EditedMasksError(body.edited_count, edited);
+			throw new EditedMasksError(body.edited_count, edited, editsUnknownOf(body.edits_unknown));
 		}
 		throw refusal(409, text, false);
 	}
@@ -769,6 +771,32 @@ export interface StaleResults {
 	video: { condition: string; base_name: string }[];
 	ctcf_update: 'partial' | 'full' | 'unavailable';
 	video_update: 'partial' | 'full' | 'unavailable';
+	/** Which masks were edited is unknown (a damaged record was set aside). */
+	edits_unknown?: EditsUnknown | null;
+}
+
+/** CellQuant's record of hand edits was damaged and set aside; nobody has checked the masks yet. */
+export interface EditsUnknown {
+	/** When the record was started afresh (ISO time), if known. */
+	since: string | null;
+	set_aside: string[];
+}
+
+export function editsUnknownOf(v: unknown): EditsUnknown | null {
+	if (!v || typeof v !== 'object') return null;
+	const o = v as { since?: unknown; set_aside?: unknown };
+	return {
+		since: typeof o.since === 'string' ? o.since : null,
+		set_aside: Array.isArray(o.set_aside) ? o.set_aside.filter((n): n is string => typeof n === 'string') : []
+	};
+}
+
+/**
+ * "I have checked the masks": clear the unknown-edits flag (an administrator
+ * or the project's owner only; the engine answers 403 otherwise).
+ */
+export async function clearEditsUnknown(sessionId: string): Promise<{ renamed: string[] }> {
+	return request(`/editor/${sessionId}/edits-unknown/clear`, { method: 'POST' }, QUIET);
 }
 
 export async function getStaleResults(sessionId: string): Promise<StaleResults> {
