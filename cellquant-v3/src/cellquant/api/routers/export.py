@@ -1,6 +1,7 @@
 """Export endpoints for CSV, Excel, ROIs."""
 
 import time
+import pandas as pd
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -56,13 +57,34 @@ async def export_excel(session_id: str, include_outliers: bool = False):
     export_dir = session.get_export_dir()
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     xlsx_path = export_dir / f"ctcf_results_{timestamp}.xlsx"
-    _filter_outliers(session.results_df, include_outliers).to_excel(xlsx_path, index=False)
+    try:
+        import openpyxl  # noqa: F401  (pandas' xlsx writer; not a declared dependency)
+    except ImportError as exc:
+        raise HTTPException(503, "Excel export is not available: this engine has no Excel writer (openpyxl). Export as CSV instead.") from exc
+    write_excel_text_safe(_filter_outliers(session.results_df, include_outliers), xlsx_path)
 
     return FileResponse(
         xlsx_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=xlsx_path.name,
     )
+
+
+def write_excel_text_safe(df, path) -> None:
+    """``df.to_excel(path, index=False)``, except that text is always stored as text.
+
+    openpyxl stores a string starting with "=" as a formula, so a condition or image name
+    such as "=HYPERLINK(...)" would run when the file is opened. The results hold no
+    formulas, so every formula cell came from text: store it as a string (the shown value
+    and every number are unchanged).
+    """
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False)
+        for sheet in writer.sheets.values():
+            for row in sheet.iter_rows():
+                for cell in row:
+                    if cell.data_type == "f":
+                        cell.data_type = "s"
 
 
 @router.post("/rois/{session_id}/{condition}/{base_name}")

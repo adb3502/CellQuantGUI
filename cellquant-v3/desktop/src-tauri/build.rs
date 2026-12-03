@@ -30,6 +30,10 @@ fn main() {
         "show_snap_layouts",
         // status.rs
         "notify_job",
+        // Studio Panels exports (export.rs)
+        "export_choose",
+        "export_write",
+        "export_reveal",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

@@ -673,16 +673,16 @@
 
 	const hasResults = $derived(totalRows > 0 || unfilteredRows > 0 || chartRows.length > 0);
 	const canExport = $derived(!!$sessionId && hasResults);
-	function doExportCsv() {
-		if ($sessionId) return exportCsv($sessionId, exportIncludeOutliers);
+	async function doExportCsv(): Promise<void> {
+		if ($sessionId) await exportCsv($sessionId, exportIncludeOutliers);
 	}
-	function doExportExcel() {
-		if ($sessionId) return exportExcel($sessionId, exportIncludeOutliers);
+	async function doExportExcel(): Promise<void> {
+		if ($sessionId) await exportExcel($sessionId, exportIncludeOutliers);
 	}
-	function doExportRois() {
+	async function doExportRois(): Promise<void> {
 		const r = activeRow;
 		if ($sessionId && r && typeof r.Condition === 'string' && typeof r.ImageSet === 'string')
-			return exportRois($sessionId, r.Condition, r.ImageSet);
+			await exportRois($sessionId, r.Condition, r.ImageSet);
 	}
 
 	const CHART_KINDS = [

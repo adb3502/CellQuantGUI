@@ -1,6 +1,7 @@
 pub mod credentials;
 pub mod editor;
 pub mod engine;
+pub mod export;
 pub mod status;
 pub mod window;
 
@@ -205,6 +206,7 @@ pub fn run() {
                 .build(),
         )
         .manage(EngineHost::default())
+        .manage(export::ExportTokens::default())
         .invoke_handler(tauri::generate_handler![
             engine_info,
             engine_restart,
@@ -231,7 +233,10 @@ pub fn run() {
             editor::editor_end_stroke,
             window::window_ready,
             window::show_snap_layouts,
-            status::notify_job
+            status::notify_job,
+            export::export_choose,
+            export::export_write,
+            export::export_reveal
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.

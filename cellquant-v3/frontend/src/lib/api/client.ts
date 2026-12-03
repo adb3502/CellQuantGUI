@@ -3,6 +3,9 @@
  * All endpoints are prefixed with /api/v1.
  */
 
+import { saveExport, suggestedName, FILTERS, type SaveOutcome } from '$lib/shell/export';
+import { projectName } from '$lib/shell/project';
+import { experimentPath, outputPath } from '$stores/experiment';
 import { get } from 'svelte/store';
 import { authToken } from '$stores/auth';
 import { setProjectAccess } from '$stores/experiment';
@@ -837,35 +840,43 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 
 // ── Export ────────────────────────────────────────────────
 
-async function downloadFile(path: string, filename: string): Promise<void> {
-	const res = await engineFetch(path, { method: 'POST' });
+/** An export's bytes from the engine (the engine also keeps its own copy in the output folder). */
+export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST'): Promise<ArrayBuffer> {
+	const res = await engineFetch(path, { method });
 	if (!res.ok) throw new ApiError(res.status, await res.text());
-	const blob = await res.blob();
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement('a');
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
+	return res.arrayBuffer();
 }
 
-export async function exportCsv(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.csv');
+function exportProject(): string | null {
+	return projectName(get(experimentPath));
 }
 
-export async function exportExcel(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.xlsx');
+/** Save as, then the engine's CSV export, byte for byte. */
+export async function exportCsv(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('csv', { project: exportProject() }),
+		filters: FILTERS.csv,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`)
+	});
 }
 
-export async function exportRois(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<void> {
-	await downloadFile(
-		`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`,
-		`${baseName}_rois.zip`
-	);
+export async function exportExcel(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('xlsx', { project: exportProject() }),
+		filters: FILTERS.xlsx,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`)
+	});
+}
+
+export async function exportRois(sessionId: string, condition: string, baseName: string): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('rois', { project: exportProject(), base: baseName }),
+		filters: FILTERS.zip,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`)
+	});
 }
 
 // ── Napari ───────────────────────────────────────────────

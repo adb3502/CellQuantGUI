@@ -217,6 +217,7 @@ class App:
             CELLQUANT_DEV_SRC=str(PROJECT / "src"),
             WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
+            CELLQUANT_TEST_SAVE_DIR=str(root / "saved files"),  # debug builds only: no Save as dialog
         )
         for inherited in ("CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS", "CELLQUANT_LAUNCH_TOKEN", "JWT_SECRET"):
             env.pop(inherited, None)
@@ -424,10 +425,8 @@ def test_engine_log_is_written_under_the_log_dir(app):
 # if it exists, else a synthetic one written into the test's temp dir (tests/desktop/synthetic_dataset.py).
 # They need the built models (dist/models) and CUDA, and skip otherwise.
 #
-# Downloads, observed by hand with the default WebView2 profile (no behaviour override): the CSV/Excel buttons
-# make a blob download that WebView2 saves silently, with no Save-As prompt, to the user's Downloads folder
-# (numbered if the name exists), so the file is produced but the app shows nothing about where it went. The
-# export test below overrides the destination (Page.setDownloadBehavior) so it never writes to Downloads.
+# Exports use a native Save as dialog (Rust owns the path). A debug build launched with CELLQUANT_TEST_SAVE_DIR
+# skips the dialog and saves there (App passes <root>/saved files), so the test never writes to Downloads.
 
 CHANNEL_SUFFIX = re.compile(r"_w\d+(?=\.tiff?$)", re.IGNORECASE)
 
@@ -924,25 +923,28 @@ def test_editor_conflict_when_the_mask_changes_on_disk_and_discard_reloads_it(ap
     assert page.console_errors() == []
 
 
-def test_results_export_downloads_a_file(app, project, tmp_path):
+def test_results_export_saves_to_the_chosen_file(app, project):
+    """CSV... asks where to save (the debug build's test folder stands in for the dialog), writes the
+    engine's export byte for byte there, and says so with Show in folder. Nothing lands in Downloads."""
     page = app.page
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    page.call("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    saved_dir = app.root / "saved files"
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
     page.wait_for("document.querySelector('[data-testid=results-table] [role=row][aria-selected]:not([aria-busy])')", "the results table's first row")
     page.events.clear()
     page.click_text("button", "CSV")
+    target = saved_dir / f"{project.folder.name}_results.csv"
     end = time.monotonic() + 30
-    while time.monotonic() < end and not any(f.suffix == ".csv" and f.stat().st_size for f in downloads.glob("*")):
+    while time.monotonic() < end and not (target.is_file() and target.stat().st_size):
         page.pump(0.5)
-    saved = [f for f in downloads.glob("*") if f.suffix == ".csv"]
-    assert len(saved) == 1, f"the webview saved {[f.name for f in downloads.glob('*')]}"
+    assert target.is_file(), f"saved: {[f.name for f in saved_dir.glob('*')] if saved_dir.exists() else 'nothing'}"
+    assert not list(saved_dir.glob("*.cq-part"))
     exported = project.exported_csvs()
     assert exported, "the engine wrote no export"
-    assert saved[0].read_bytes() == exported[-1].read_bytes()  # the download is the engine's file, untouched
-    header = saved[0].read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert target.read_bytes() == exported[-1].read_bytes()  # the saved file is the engine's file, untouched
+    header = target.read_text(encoding="utf-8").splitlines()[0].split(",")
     assert {"Condition", "ImageSet", "CellID", "Area"} <= set(header)
+    page.wait_for(f"document.body.innerText.includes({json.dumps('Saved ' + target.name)})", "the Saved toast")
+    assert page.eval("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Show in folder')")
     assert page.console_errors() == []
 
 
