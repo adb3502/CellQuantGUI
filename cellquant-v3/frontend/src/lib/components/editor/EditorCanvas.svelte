@@ -524,6 +524,11 @@
 		return toolPreview?.kind === 'polygon' && toolPreview.points.length > 0;
 	}
 
+	/** A Mask-menu operation is running on this image (the leave guard refuses to move on meanwhile). */
+	export function operating(): boolean {
+		return handle !== null && get(editor).handle === handle && get(editor).opRunning !== null;
+	}
+
 	/** Resolves once the tool's last segment and every queued edit reached Rust and were applied. */
 	export async function settle(): Promise<void> {
 		await tool?.idle();

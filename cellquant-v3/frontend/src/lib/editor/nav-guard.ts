@@ -19,6 +19,7 @@ import type { SaveEvent } from './protocol';
 import type { Tool } from './tools';
 
 export const BUSY_TEXT = 'Finish the stroke or shape first';
+export const OPERATING_TEXT = 'A mask operation is still running on this image: wait for it to finish before moving on';
 export const STEPPING_ON = 'Cell stepping on — Tab and Shift+Tab move between cells, Esc stops';
 export const STEPPING_OFF = 'Cell stepping off — Tab moves between controls';
 
@@ -34,6 +35,13 @@ export type LeavePath = 'key' | 'thumbnail' | 'condition' | 'list';
 export interface CanvasGate {
 	/** A stroke, a polygon or another gesture is in progress. */
 	busy(): boolean;
+	/**
+	 * A Mask-menu operation (Task 8) is running on the open image. Leaving is
+	 * refused until it ends (its result lands on this image's store, and
+	 * `settle()` would otherwise wait minutes with nothing said); cell steps
+	 * are allowed, they edit nothing.
+	 */
+	operating?(): boolean;
 	/** Resolves once the tool's last segment and every queued edit reached Rust. */
 	settle(): Promise<void>;
 }
@@ -79,6 +87,10 @@ export class NavGuard {
 		const canvas = this.deps.canvas();
 		if (canvas?.busy()) {
 			this.deps.toast(BUSY_TEXT);
+			return 'refused';
+		}
+		if (canvas?.operating?.()) {
+			this.deps.toast(OPERATING_TEXT);
 			return 'refused';
 		}
 		const seq = ++this.seq;

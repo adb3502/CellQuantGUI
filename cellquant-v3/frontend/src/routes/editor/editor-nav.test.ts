@@ -77,7 +77,7 @@ import { sessionId } from '$stores/session';
 import { conditions, selectedCondition } from '$stores/experiment';
 import { toasts } from '$stores/toast';
 import { editor, recordSaveEvent, saveStates } from '$lib/editor/state';
-import { BUSY_TEXT, STEPPING_OFF, STEPPING_ON } from '$lib/editor/nav-guard';
+import { BUSY_TEXT, OPERATING_TEXT, STEPPING_OFF, STEPPING_ON } from '$lib/editor/nav-guard';
 
 const cond = (name: string, bases: string[]) => ({
 	name,
@@ -141,6 +141,8 @@ beforeEach(() => {
 	vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
 	toasts.set([]);
 	saveStates.set(new Map());
+	// The tool in hand outlives an image (and the page): each test starts with none.
+	editor.update((s) => ({ ...s, tool: 'select' }));
 	sessionId.set('s1');
 	conditions.set([cond('ctrl', ['a1', 'a2', 'a3', 'a4']), cond('drug', ['b1'])]);
 	selectedCondition.set('ctrl');
@@ -234,6 +236,55 @@ describe('editor page: leaving an image mid-drawing is refused on every path', (
 		expect(get(editor).selection.has(2)).toBe(false);
 		expect(get(editor).viewport).toEqual(before);
 		expect(get(toasts).map((t) => t.message)).toContain(BUSY_TEXT);
+	});
+});
+
+describe('editor page: integration of Task 8 (Mask menu) and Task 7 (brush keys) with navigation', () => {
+	it('a running Mask-menu operation keeps the image: ], a thumbnail and the condition list are refused, saying why', async () => {
+		await openA1();
+		editor.update((s) => ({ ...s, opRunning: 'dilate' }));
+		key({ key: ']' });
+		await settle();
+		thumbs()[1].click();
+		await settle();
+		const sel = target.querySelector('select.sidebar-select') as HTMLSelectElement;
+		sel.value = 'drug';
+		sel.dispatchEvent(new Event('change', { bubbles: true }));
+		await settle();
+		expect(fullOpens()).toEqual(['a1']);
+		expect(get(selectedCondition)).toBe('ctrl');
+		expect(get(toasts).map((t) => t.message)).toContain(OPERATING_TEXT);
+		// Once it ends, the same key leaves.
+		editor.update((s) => ({ ...s, opRunning: null }));
+		key({ key: ']' });
+		await settle();
+		expect(fullOpens()).toEqual(['a1', 'a2']);
+	});
+
+	it('[ / ] size the brush while brushing (the hint bar says so) and step images otherwise', async () => {
+		await openA1();
+		const hints = () => (flushSync(), target.querySelector('[data-testid="canvas-hints"]') as HTMLElement);
+		expect(hints().dataset.brushing).toBe('off');
+		expect(hints().textContent).toContain('] / [: next / previous image');
+		key({ key: 'b', code: 'KeyB' });
+		await settle();
+		expect(hints().dataset.brushing).toBe('on');
+		expect(hints().textContent).toContain('[ / ]: brush size');
+		expect(hints().textContent).toContain('PgDn / PgUp: next / previous image');
+		const r0 = get(editor).brushRadius;
+		key({ key: ']' });
+		await settle();
+		expect(get(editor).brushRadius).toBeGreaterThan(r0);
+		expect(fullOpens()).toEqual(['a1']);
+		key({ key: 'PageDown' });
+		await settle();
+		expect(fullOpens()).toEqual(['a1', 'a2']);
+		key({ key: 'b', code: 'KeyB' }); // the brush put down: ] steps images again
+		await settle();
+		expect(hints().dataset.brushing).toBe('off');
+		key({ key: ']' });
+		await settle();
+		expect(fullOpens()).toEqual(['a1', 'a2', 'a3']);
 	});
 });
 

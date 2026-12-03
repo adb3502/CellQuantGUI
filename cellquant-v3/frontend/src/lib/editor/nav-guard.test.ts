@@ -5,6 +5,7 @@ import {
 	cellKey,
 	FrameCoalescer,
 	NavGuard,
+	OPERATING_TEXT,
 	StepCoalescer,
 	STEPPING_OFF,
 	type LeavePath,
@@ -19,7 +20,7 @@ const ev = (handle: number, state: SaveState, message: string | null = null): Sa
 });
 
 /** A guard over a fake canvas and page, open on handle 1 ("c/a"). */
-function setup(opts: { busy?: boolean; save?: SaveState | null; settle?: Promise<void> } = {}) {
+function setup(opts: { busy?: boolean; operating?: boolean; save?: SaveState | null; settle?: Promise<void> } = {}) {
 	const states = new Map<number, SaveEvent>();
 	if (opts.save) states.set(1, ev(1, opts.save, opts.save === 'error' ? 'the mask is in use' : null));
 	const order: string[] = [];
@@ -27,6 +28,7 @@ function setup(opts: { busy?: boolean; save?: SaveState | null; settle?: Promise
 	const deps: NavGuardDeps = {
 		canvas: () => ({
 			busy: () => opts.busy ?? false,
+			operating: () => opts.operating ?? false,
 			settle: () => {
 				order.push('settle');
 				return opts.settle ?? Promise.resolve();
@@ -62,6 +64,14 @@ describe('NavGuard: every leave path × every state', () => {
 			const { guard, deps, order } = setup({ busy: true, save: 'dirty' });
 			expect(await guard.navigate({ condition: 'c', base: 'b' }, path)).toBe('refused');
 			expect(deps.toast).toHaveBeenCalledWith(BUSY_TEXT);
+			expect(deps.apply).not.toHaveBeenCalled();
+			expect(order).toEqual([]);
+		});
+
+		it(`${path}: while a Mask-menu operation runs on the image it is refused, saying why, and nothing settles`, async () => {
+			const { guard, deps, order } = setup({ operating: true, save: 'dirty' });
+			expect(await guard.navigate({ condition: 'c', base: 'b' }, path)).toBe('refused');
+			expect(deps.toast).toHaveBeenCalledWith(OPERATING_TEXT);
 			expect(deps.apply).not.toHaveBeenCalled();
 			expect(order).toEqual([]);
 		});
@@ -151,6 +161,12 @@ describe('NavGuard: every leave path × every state', () => {
 		expect(guard.stepAllowed()).toBe(false);
 		expect(deps.toast).toHaveBeenCalledWith(BUSY_TEXT);
 		expect(setup().guard.stepAllowed()).toBe(true);
+	});
+
+	it('a cell step while a Mask-menu operation runs is allowed (it edits nothing)', () => {
+		const { guard, deps } = setup({ operating: true });
+		expect(guard.stepAllowed()).toBe(true);
+		expect(deps.toast).not.toHaveBeenCalled();
 	});
 });
 

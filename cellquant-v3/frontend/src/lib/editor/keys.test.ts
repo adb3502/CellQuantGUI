@@ -163,3 +163,42 @@ describe('tool keys in KEYMAP', () => {
 		expect(POINTER_NOTES.map((n) => n.gesture)).toEqual(expect.arrayContaining(['Alt + drag', 'Double-click']));
 	});
 });
+
+describe('one KEYMAP after merging the tool keys (Task 7 fixes) and navigation (Task 9)', () => {
+	it('no two rows bind the same chord in the same tool state and mode (nothing is shadowed)', () => {
+		const seen = new Map<string, string>();
+		for (const b of KEYMAP) {
+			const states = b.when === 'brush' ? ['brush'] : b.when === 'not-brush' ? ['other'] : ['brush', 'other'];
+			for (const s of states) {
+				const slot = `${JSON.stringify(parseChord(b.keys))}|${s}|${b.mode ?? '*'}|${b.byTool ? 'tool' : 'page'}`;
+				expect(seen.has(slot), `${b.keys} (${s}, ${b.mode ?? 'any mode'}): ${seen.get(slot)} and ${b.action}`).toBe(false);
+				seen.set(slot, b.action);
+			}
+		}
+	});
+
+	it('Esc: the tool cancels a shape first (byTool), then cell stepping ends, then the selection clears', () => {
+		const esc = KEYMAP.filter((b) => b.keys === 'Esc').map((b) => b.action);
+		expect(esc).toEqual(['cancel-shape', 'leave-cell-stepping', 'clear-selection']);
+		const e = new KeyboardEvent('keydown', { key: 'Escape' });
+		expect(actionFor(e, { tool: 'draw', typing: false, mode: 'cell-stepping' })).toBe('leave-cell-stepping');
+		expect(actionFor(e, { tool: 'draw', typing: false })).toBe('clear-selection');
+	});
+
+	it('[ and ] follow the tool: brush size while brushing or erasing, images otherwise', () => {
+		const at = (k: string, tool: 'brush' | 'erase' | 'select' | 'draw') =>
+			actionFor(new KeyboardEvent('keydown', { key: k }), { tool, typing: false });
+		expect([at(']', 'brush'), at('[', 'erase')]).toEqual(['brush-larger', 'brush-smaller']);
+		expect([at(']', 'select'), at('[', 'draw')]).toEqual(['next-image', 'prev-image']);
+		expect(at('PageDown', 'brush')).toBe('next-image');
+		expect(at('PageDown', 'select')).toBeNull();
+	});
+
+	it('Tab steps cells only in cell-stepping mode; the arrows only in the cell list', () => {
+		const tab = new KeyboardEvent('keydown', { key: 'Tab' });
+		expect(actionFor(tab, ctx)).toBeNull();
+		expect(actionFor(tab, { ...ctx, mode: 'cell-stepping' })).toBe('next-cell');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'ArrowDown' }), { ...ctx, mode: 'cell-list' })).toBe('next-cell');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'ArrowDown' }), { ...ctx, mode: 'cell-stepping' })).toBeNull();
+	});
+});

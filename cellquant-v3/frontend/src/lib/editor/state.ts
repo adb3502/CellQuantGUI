@@ -126,7 +126,10 @@ export function editBlockedReason(s: EditorState): string | null {
 
 export function closeEditor(): void {
 	resetMaps();
-	editor.set(empty());
+	// The tool in hand (and its size) stays in hand while the next image opens:
+	// PgDn while brushing must not put the brush down (setOpened reads them back).
+	const { tool, brushRadius } = get(editor);
+	editor.set({ ...empty(), tool, brushRadius });
 }
 
 /** Record the `(index, id)` pairs a tile batch (or the cell list) announced. */

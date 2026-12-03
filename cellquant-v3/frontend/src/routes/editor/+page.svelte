@@ -213,6 +213,8 @@
 	// Deriveds keep their value when it is equal, so a pan (a new editor state) recomputes nothing below.
 	let currentHandle = $derived($editor.handle);
 	let currentKind = $derived($editor.info?.kind ?? null);
+	/** `[` / `]` resize the brush while the brush or the eraser is in hand, and step images otherwise (keys.ts). */
+	let brushing = $derived($editor.tool === 'brush' || $editor.tool === 'erase');
 	let cells = $derived($editor.cells?.ready ? $editor.cells.cells : NO_CELLS);
 	let selection = $derived($editor.selection);
 	let flags = $derived(flagInfo && flagInfo.handle === currentHandle ? flagInfo.flags : NO_FLAGS);
@@ -533,9 +535,11 @@
 					{/if}
 				</div>
 				{#if selectedImage}
-					<div class="canvas-hints font-ui" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'}>
+					<div class="canvas-hints font-ui" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'} data-brushing={brushing ? 'on' : 'off'}>
 						{#if cellStepping}
 							Cell stepping — Tab / Shift+Tab: next / previous cell · Esc: stop (Tab then moves between controls)
+						{:else if brushing}
+							Brush or eraser: [ / ]: brush size · PgDn / PgUp: next / previous image · Ctrl+PgDn / Ctrl+PgUp: condition
 						{:else}
 							Tab on the image with a cell selected: step through cells · ] / [: next / previous image · Ctrl+] / Ctrl+[: condition
 						{/if}
