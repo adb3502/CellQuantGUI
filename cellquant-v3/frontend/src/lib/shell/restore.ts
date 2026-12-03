@@ -18,8 +18,15 @@ export const fijiPath: Writable<string | null> = persisted<string | null>('fijiP
 /** The Phase 2 editor's key. */
 export const LEGACY_FIJI_KEY = 'cq.fijiPath';
 
-/** Once: moves localStorage['cq.fijiPath'] into this login's fijiPath and removes the old key. */
-export function migrateFijiPath(): void {
+/**
+ * The Phase 2 EditorToolbar still reads localStorage['cq.fijiPath'] (the editor is not
+ * changed in this branch), so the old key is copied, not removed, until it reads fijiPath.
+ * INTEGRATION (editor merge): switch EditorToolbar to `fijiPath` and set this to true.
+ */
+export const REMOVE_LEGACY_FIJI_KEY = false;
+
+/** Once: copies localStorage['cq.fijiPath'] into this login's fijiPath (and removes it once the editor reads fijiPath). */
+export function migrateFijiPath(removeLegacy: boolean = REMOVE_LEGACY_FIJI_KEY): void {
 	let old: string | null = null;
 	try {
 		old = localStorage.getItem(LEGACY_FIJI_KEY);
@@ -28,6 +35,7 @@ export function migrateFijiPath(): void {
 	}
 	if (old === null) return;
 	if (get(fijiPath) === null && old.trim()) fijiPath.set(old);
+	if (!removeLegacy) return;
 	try {
 		localStorage.removeItem(LEGACY_FIJI_KEY);
 	} catch {
