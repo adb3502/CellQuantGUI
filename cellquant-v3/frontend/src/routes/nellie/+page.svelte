@@ -1,7 +1,26 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import { Activity, Play, RotateCcw, ChevronDown, ChevronRight, ChevronLeft, Info, FolderOpen } from 'lucide-svelte';
+	import { Activity, Play, RotateCcw, ChevronRight, ChevronLeft, FolderOpen, History } from 'lucide-svelte';
+	import { goto } from '$app/navigation';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import NumberField from '$lib/ui/NumberField.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Checkbox from '$lib/ui/Checkbox.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import VirtualTable, { type Column } from '$lib/ui/VirtualTable.svelte';
+	import { arraySource, pagedSource, type Row } from '$lib/ui/sources';
+	import ParamRow from '$lib/components/workspace/ParamRow.svelte';
+	import TextField from '$lib/components/workspace/TextField.svelte';
 	import { runNellie, getNellieSummary, getNellieResultsPage, maskRenderUrl, openResultFolder } from '$api/client';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
@@ -216,6 +235,8 @@
 			totalCells = summary.total_cells;
 			resultColumns = page.columns;
 			resultRows = page.data;
+			resultTotal = page.total_rows;
+			resultsEpoch++;
 		} catch {
 			// No results yet
 		} finally {
@@ -271,769 +292,379 @@
 	onDestroy(() => {
 		disconnectWebSocket();
 	});
+
+	// ── Studio Panels ─────────────────────────────────────────────
+	/** Rows in the per-cell table and the load they came from (a new load replaces the source). */
+	let resultTotal = $state(0);
+	let resultsEpoch = $state(0);
+
+	const canRun = $derived(!$nellieRunning && !!$sessionId && !$projectAccess.readOnly);
+
+	onMount(() =>
+		registerCommands([{ id: 'run.main', title: 'Run Nellie', group: 'Analyze', run: handleRun, enabled: () => canRun }])
+	);
+
+	const fmtNum = (d: number) => (v: unknown) => (typeof v === 'number' ? v.toFixed(d) : v == null ? '—' : String(v));
+
+	// Per-cell features: every row, fetched a page at a time from the existing endpoint (was the first 500).
+	const featureColumns = $derived<Column[]>(
+		resultColumns.map((col) => ({
+			id: col,
+			label: prettyCol(col),
+			width: Math.max(80, Math.min(180, prettyCol(col).length * 7 + 16)),
+			align: 'right' as const,
+			mono: true,
+			format: fmtNum(3),
+			explain: { kind: 'column' as const, id: col, label: prettyCol(col) }
+		}))
+	);
+	const featureSource = $derived.by(() => {
+		const sid = $sessionId;
+		const epoch = resultsEpoch;
+		if (!sid || epoch === 0) return arraySource([]);
+		return pagedSource(
+			async (page, perPage) => {
+				const res = await getNellieResultsPage(sid, page, perPage);
+				return { rows: res.data as Row[], total: res.total_rows, version: String(epoch) };
+			},
+			{ perPage: 500 }
+		);
+	});
+
+	const summaryColumns = $derived<Column[]>([
+		{ id: 'condition', label: 'Condition', width: 130 },
+		{ id: 'n_cells', label: 'Cells', width: 56, align: 'right', mono: true },
+		{ id: 'mean_n_organelles', label: 'Organelles / cell', width: 110, align: 'right', mono: true, format: fmtNum(1) },
+		...summaryNellieKeys.slice(2).map((key) => ({ id: key, label: prettyCol(key), width: 110, align: 'right' as const, mono: true, format: fmtNum(3) }))
+	]);
+	const summarySource = $derived(arraySource((summaryData ?? []) as Row[]));
+
+	const deviceOptions = [
+		{ value: 'auto', label: 'Auto (GPU if available, else CPU)' },
+		{ value: 'cpu', label: 'CPU' },
+		{ value: 'gpu', label: 'GPU (CUDA)' }
+	];
+	const channelOptions = $derived([{ value: '', label: 'Auto (first available)' }, ...availableChannels.map((c: string) => ({ value: c, label: c }))]);
+	const optNum = (s: string) => (s ? parseFloat(s) : null);
+	const fromNum = (v: number | null) => (v === null ? '' : String(v));
+
+	useContextBar(contextBar);
 </script>
 
-<div class="page-nellie">
-	<div class="two-col">
-		<!-- Settings Panel -->
-		<section class="panel">
-			<h2 class="section-header">Nellie Organelle Analysis</h2>
-
-			<div class="form-grid">
-				<!-- Channel selection -->
-				<div class="form-field">
-					<label class="field-label font-ui" for="channel-suffix">Organelle Channel</label>
-					{#if availableChannels.length > 0}
-						<select id="channel-suffix" class="field-input font-ui" bind:value={channelSuffix}>
-							<option value="">Auto (first available)</option>
-							{#each availableChannels as ch}
-								<option value={ch}>{ch}</option>
-							{/each}
-						</select>
-					{:else}
-						<input
-							id="channel-suffix"
-							type="text"
-							class="field-input font-mono"
-							bind:value={channelSuffix}
-							placeholder="e.g. C1, mito, GFP"
-						/>
-					{/if}
-					<span class="field-hint font-ui">Channel containing the organelle signal</span>
-				</div>
-
-				<!-- Hierarchy levels -->
-				<div class="form-field">
-					<span class="field-label font-ui">Feature Levels</span>
-					<div class="checkbox-group">
-						<label class="toggle-row font-ui">
-							<input type="checkbox" bind:checked={includeOrganelle} />
-							<span>Organelle-level (area, shape, solidity per organelle)</span>
-						</label>
-						<label class="toggle-row font-ui">
-							<input type="checkbox" bind:checked={includeBranch} />
-							<span>Branch-level (network connectivity, skeleton metrics)</span>
-						</label>
-					</div>
-				</div>
-
-				<!-- Device -->
-				<div class="form-field">
-					<label class="field-label font-ui" for="device">Compute Device</label>
-					<select id="device" class="field-input font-ui" bind:value={device}>
-						<option value="auto">Auto (GPU if available, else CPU)</option>
-						<option value="cpu">CPU</option>
-						<option value="gpu">GPU (CUDA)</option>
-					</select>
-				</div>
-
-				<!-- Advanced options -->
-				<div class="collapsible">
-					<button
-						class="collapsible-header font-ui"
-						onclick={() => (advancedExpanded = !advancedExpanded)}
-					>
-						<Info size={14} />
-						<span>Advanced Options</span>
-						{#if advancedExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-					</button>
-					{#if advancedExpanded}
-						<div class="collapsible-body">
-							<label class="toggle-row font-ui">
-								<input type="checkbox" bind:checked={removeEdges} />
-								<span>Remove edge organelles</span>
-							</label>
-							<label class="toggle-row font-ui">
-								<input type="checkbox" bind:checked={otsuThresh} />
-								<span>Use Otsu thresholding (instead of adaptive)</span>
-							</label>
-							<label class="toggle-row font-ui">
-								<input type="checkbox" bind:checked={lowMemory} />
-								<span>Low-memory mode (slower, use for large images)</span>
-							</label>
-						</div>
-					{/if}
-				</div>
-
-				<!-- Pixel size overrides -->
-				<div class="collapsible">
-					<button
-						class="collapsible-header font-ui"
-						onclick={() => (pixelExpanded = !pixelExpanded)}
-					>
-						<Info size={14} />
-						<span>Pixel Size Override</span>
-						{#if pixelSizeXY || pixelSizeZ || timeInterval}
-							<span class="badge font-mono">Set</span>
-						{/if}
-						{#if pixelExpanded}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-					</button>
-					{#if pixelExpanded}
-						<div class="collapsible-body">
-							<p class="pp-hint font-ui">
-								Leave blank to auto-detect from OME-TIFF / ND2 metadata. Required for plain TIFFs.
-							</p>
-							<div class="form-field">
-								<label class="field-label font-ui" for="pxy">XY pixel size (µm)</label>
-								<input id="pxy" type="number" class="field-input font-mono"
-									bind:value={pixelSizeXY} placeholder="e.g. 0.108" step="0.001" min="0" />
-							</div>
-							<div class="form-field">
-								<label class="field-label font-ui" for="pz">Z step size (µm, 3D only)</label>
-								<input id="pz" type="number" class="field-input font-mono"
-									bind:value={pixelSizeZ} placeholder="e.g. 0.3" step="0.01" min="0" />
-							</div>
-							<div class="form-field">
-								<label class="field-label font-ui" for="ti">Time interval (s, timelapse only)</label>
-								<input id="ti" type="number" class="field-input font-mono"
-									bind:value={timeInterval} placeholder="e.g. 30" step="1" min="0" />
-							</div>
-						</div>
-					{/if}
-				</div>
-
-				<!-- Info card -->
-				<div class="info-card">
-					<h4 class="info-title font-ui">Nellie Pipeline</h4>
-					<p class="info-desc font-ui">
-						Full nellie pipeline (Nature Methods 2025): adaptive filtering → instance labelling →
-						network skeleton → motion capture → Hu-moment tracking → hierarchical feature extraction.
-						Features are aggregated per cell and merged into the results table alongside CTCF data.
-					</p>
-					<p class="info-desc font-ui" style="margin-top:6px; color: var(--accent);">
-						Supports 2D, 3D, timelapse — mitochondria, ER, and other network organelles.
-					</p>
-				</div>
-			</div>
-
-			<div class="action-row">
-				<button
-					class="btn btn-primary font-ui"
-					onclick={handleRun}
-					disabled={$nellieRunning || !$sessionId || $projectAccess.readOnly}
-					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-				>
-					<Play size={16} />
-					Run Nellie
-				</button>
-				{#if !$nellieRunning && $nellieWsStatus !== 'pending'}
-					<button class="btn btn-secondary font-ui" onclick={handleReset}>
-						<RotateCcw size={16} />
-						Reset
-					</button>
-				{/if}
-				{#if !$nellieRunning && $nellieWsStatus === 'pending' && !summaryData}
-					<button class="btn btn-secondary font-ui" onclick={loadResults} disabled={loadingResults}>
-						Load Previous
-					</button>
-				{/if}
-			</div>
-		</section>
-
-		<!-- Status + Preview Panel -->
-		<section class="panel preview-panel">
-			<h2 class="section-header">Analysis Status</h2>
-
-			{#if $nellieTaskId}
-				<TaskStatus
-					taskId={$nellieTaskId}
-					status={$nellieWsStatus}
-					progress={$nellieProgress}
-					message={$nellieMessage}
-					stage={$nellieStage}
-					elapsed={$nellieElapsed}
-					result={$nellieResult}
-					oncancelled={handleCancelledWaiting}
-				/>
-
-				<!-- Image preview carousel -->
-				{#if $nellieCompletedImages.length > 0}
-					<div class="seg-preview">
-						<h3 class="seg-preview-header font-ui">
-							Cell Preview
-							<span class="seg-preview-count font-mono">{$nellieCompletedImages.length} processed</span>
-							<span class="style-toggle">
-								<button class="style-btn font-ui" class:active={overlayStyle === 'filled'}
-									onclick={() => { overlayStyle = 'filled'; }}>Filled</button>
-								<button class="style-btn font-ui" class:active={overlayStyle === 'outline'}
-									onclick={() => { overlayStyle = 'outline'; }}>Outline</button>
-							</span>
-						</h3>
-
-						<!-- Condition tabs -->
-						{#if previewConditions.length > 1}
-							<div class="preview-tabs">
-								{#each previewConditions as cName}
-									<button class="preview-tab font-ui" class:active={activeCondition === cName}
-										onclick={() => { activeCondition = cName; previewIndex = 0; }}>
-										{cName}
-									</button>
-								{/each}
-							</div>
-						{/if}
-
-						<!-- Preview frame -->
-						<div class="preview-frame">
-							{#if previewSrc}
-								{#key previewSrc}
-									<img src={previewSrc} alt="{currentPreview?.condition}/{currentPreview?.baseName}" class="preview-img" />
-								{/key}
-							{/if}
-						</div>
-
-						<!-- Navigation -->
-						<div class="preview-nav">
-							<button class="icon-btn" onclick={prevPreview} disabled={previewIndex === 0}>
-								<ChevronLeft size={18} />
-							</button>
-							<span class="preview-label font-ui">
-								{currentPreview?.condition} / {currentPreview?.baseName}
-								<span class="preview-count font-mono">({previewIndex + 1}/{filteredImages.length})</span>
-							</span>
-							<button class="icon-btn" onclick={nextPreview} disabled={previewIndex >= filteredImages.length - 1}>
-								<ChevronRight size={18} />
-							</button>
-							<button
-								class="icon-btn folder-btn"
-								title="Open result folder"
-								onclick={() => {
-									if (currentPreview && $sessionId) {
-										openResultFolder($sessionId, currentPreview.condition, currentPreview.baseName);
-									}
-								}}
-								disabled={!currentPreview}
-							>
-								<FolderOpen size={16} />
-							</button>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Terminal log -->
-				<details class="log-panel">
-					<summary class="log-summary font-ui">
-						Terminal Output
-						{#if $nellieLogs.length > 0}
-							<span class="log-count">{$nellieLogs.length} lines</span>
-						{/if}
-					</summary>
-					<pre class="log-output font-mono" bind:this={logPre}>{$nellieLogs.length > 0 ? $nellieLogs.join('\n') : 'Waiting for output...'}</pre>
-				</details>
-
-			{:else}
-				<div class="placeholder font-ui">
-					<Activity size={48} strokeWidth={1} />
-					<p>Configure and run Nellie organelle analysis</p>
-					<p class="hint">Results merge into the Results page alongside CTCF data</p>
-				</div>
-			{/if}
-		</section>
-	</div>
-
-	<!-- Summary table -->
-	{#if summaryData && summaryData.length > 0}
-		<section class="panel summary-panel">
-			<h2 class="section-header">Per-Condition Summary ({totalCells} cells)</h2>
-			<div class="table-wrap">
-				<table class="summary-table font-mono">
-					<thead>
-						<tr>
-							<th>Condition</th>
-							<th>Cells</th>
-							<th>Organelles / cell</th>
-							{#each summaryNellieKeys.slice(2) as key}
-								<th>{prettyCol(key)}</th>
-							{/each}
-						</tr>
-					</thead>
-					<tbody>
-						{#each summaryData as row}
-							<tr>
-								<td class="font-ui">{row.condition}</td>
-								<td>{row.n_cells}</td>
-								<td>{typeof row.mean_n_organelles === 'number' ? (row.mean_n_organelles as number).toFixed(1) : '—'}</td>
-								{#each summaryNellieKeys.slice(2) as key}
-									<td>{typeof row[key] === 'number' ? (row[key] as number).toFixed(3) : '—'}</td>
-								{/each}
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		</section>
+{#snippet contextBar()}
+	<span class="ctx-count">{$nellieCompletedImages.length} images processed</span>
+	{#if summaryData}<span class="ctx-count">{totalCells} cells</span>{/if}
+	<span class="ctx-spacer"></span>
+	{#if !$nellieRunning && $nellieWsStatus === 'pending' && !summaryData}
+		<span data-fold><Button icon={History} onclick={loadResults} disabled={loadingResults}>Load previous</Button></span>
 	{/if}
+	{#if !$nellieRunning && $nellieWsStatus !== 'pending'}
+		<span data-fold><Button icon={RotateCcw} onclick={handleReset}>Reset</Button></span>
+	{/if}
+	<Button
+		variant="primary"
+		icon={Play}
+		keys="Ctrl+R"
+		onclick={handleRun}
+		disabled={!canRun}
+		title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		data-testid="nellie-run"
+	>Run Nellie</Button>
+{/snippet}
 
-	<!-- Per-cell results preview -->
-	{#if resultRows.length > 0}
-		<section class="panel">
-			<h2 class="section-header">Per-Cell Features (first 500 rows)</h2>
-			<div class="table-wrap">
-				<table class="results-table font-mono">
-					<thead>
-						<tr>
-							{#each resultColumns.slice(0, 12) as col}
-								<th title={col}>{prettyCol(col)}</th>
-							{/each}
-							{#if resultColumns.length > 12}
-								<th>+{resultColumns.length - 12} more</th>
-							{/if}
-						</tr>
-					</thead>
-					<tbody>
-						{#each resultRows.slice(0, 50) as row}
-							<tr>
-								{#each resultColumns.slice(0, 12) as col}
-									<td>
-										{#if typeof row[col] === 'number'}
-											{(row[col] as number).toFixed(3)}
-										{:else}
-											{row[col] ?? '—'}
-										{/if}
-									</td>
-								{/each}
-								{#if resultColumns.length > 12}
-									<td class="text-muted">…</td>
+<Workspace id="nellie">
+	{#if !$sessionId}
+		<div class="whole">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
+		</div>
+	{:else}
+		<WorkspaceDock id="nellie" sides={['params', 'summary']}>
+			<DockColumn id="params" size={300} min={240} max={440} collapsible label="Parameters">
+				<Panel id="params" title="Parameters" data-testid="nellie-params">
+					<div class="scroll">
+						<KeyValue>
+							<ParamRow key="Organelle channel" control="nellie.channel_suffix" value={channelSuffix}>
+								{#if availableChannels.length > 0}
+									<Select id="channel-suffix" label="Organelle channel" value={channelSuffix} options={channelOptions} onchange={(v) => (channelSuffix = v)} />
+								{:else}
+									<TextField id="channel-suffix" label="Organelle channel" mono value={channelSuffix} placeholder="e.g. C1, mito, GFP" oninput={(v) => (channelSuffix = v)} />
 								{/if}
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-			{#if resultRows.length > 50}
-				<p class="table-hint font-ui">Showing 50 of {resultRows.length} rows. Export from Results page for full data.</p>
-			{/if}
-		</section>
+							</ParamRow>
+							<ParamRow key="Device" control="nellie.device" value={device}>
+								<Select id="device" label="Compute device" value={device} options={deviceOptions} onchange={(v) => (device = v)} />
+							</ParamRow>
+						</KeyValue>
+						<div class="group" data-cq-control="nellie.include_levels">
+							<h3 class="group-title">Feature levels</h3>
+							<Checkbox label="Organelle-level (area, shape, solidity per organelle)" checked={includeOrganelle} onchange={(v) => (includeOrganelle = v)} />
+							<Checkbox label="Branch-level (network connectivity, skeleton metrics)" checked={includeBranch} onchange={(v) => (includeBranch = v)} />
+						</div>
+						<div class="group">
+							<h3 class="group-title">Advanced</h3>
+							<span data-cq-control="nellie.remove_edges"><Checkbox label="Remove edge organelles" checked={removeEdges} onchange={(v) => (removeEdges = v)} /></span>
+							<span data-cq-control="nellie.otsu_thresh_intensity"><Checkbox label="Use Otsu thresholding (instead of adaptive)" checked={otsuThresh} onchange={(v) => (otsuThresh = v)} /></span>
+							<span data-cq-control="nellie.low_memory"><Checkbox label="Low-memory mode (slower, for large images)" checked={lowMemory} onchange={(v) => (lowMemory = v)} /></span>
+						</div>
+						<div class="group">
+							<h3 class="group-title">Pixel size override</h3>
+							<p class="hint">Leave blank to read OME-TIFF / ND2 metadata. Required for plain TIFFs.</p>
+						</div>
+						<KeyValue>
+							<ParamRow key="XY pixel size" control="nellie.pixel_size_xy" value={pixelSizeXY}>
+								<NumberField id="pxy" label="XY pixel size (µm)" value={optNum(pixelSizeXY)} allowEmpty min={0} step={0.001} unit="µm" placeholder="e.g. 0.108" onchange={(v) => (pixelSizeXY = fromNum(v))} />
+							</ParamRow>
+							<ParamRow key="Z step" control="nellie.pixel_size_z" value={pixelSizeZ}>
+								<NumberField id="pz" label="Z step size (µm, 3D only)" value={optNum(pixelSizeZ)} allowEmpty min={0} step={0.01} unit="µm" placeholder="e.g. 0.3" onchange={(v) => (pixelSizeZ = fromNum(v))} />
+							</ParamRow>
+							<ParamRow key="Time interval" control="nellie.time_interval" value={timeInterval}>
+								<NumberField id="ti" label="Time interval (s, timelapse only)" value={optNum(timeInterval)} allowEmpty min={0} step={1} unit="s" placeholder="e.g. 30" onchange={(v) => (timeInterval = fromNum(v))} />
+							</ParamRow>
+						</KeyValue>
+						<p class="about">
+							Full nellie pipeline (Nature Methods 2025): adaptive filtering → instance labelling → network skeleton →
+							motion capture → Hu-moment tracking → hierarchical feature extraction. Features are aggregated per cell
+							and merged into the results table alongside CTCF data. Supports 2D, 3D and timelapse — mitochondria, ER
+							and other network organelles.
+						</p>
+					</div>
+				</Panel>
+			</DockColumn>
+			<DockColumn id="centre" fill label="Status and preview">
+				<DockStack id="centre">
+					<Panel id="status" title="Status" fill data-testid="nellie-status">
+						{#snippet actions()}
+							{#if $nellieCompletedImages.length > 0}
+								<span class="seg" role="group" aria-label="Overlay style">
+									<button type="button" aria-pressed={overlayStyle === 'filled'} onclick={() => (overlayStyle = 'filled')}>Filled</button>
+									<button type="button" aria-pressed={overlayStyle === 'outline'} onclick={() => (overlayStyle = 'outline')}>Outline</button>
+								</span>
+							{/if}
+						{/snippet}
+						{#if $nellieTaskId}
+							<div class="status-body">
+								<div class="task">
+									<TaskStatus
+										taskId={$nellieTaskId}
+										status={$nellieWsStatus}
+										progress={$nellieProgress}
+										message={$nellieMessage}
+										stage={$nellieStage}
+										elapsed={$nellieElapsed}
+										result={$nellieResult}
+										oncancelled={handleCancelledWaiting}
+									/>
+								</div>
+								{#if $nellieCompletedImages.length > 0}
+									{#if previewConditions.length > 1}
+										<div class="cond-tabs" role="tablist" aria-label="Preview condition">
+											{#each previewConditions as cName (cName)}
+												<button type="button" role="tab" aria-selected={activeCondition === cName} onclick={() => { activeCondition = cName; previewIndex = 0; }}>{cName}</button>
+											{/each}
+										</div>
+									{/if}
+									<div class="preview-frame">
+										{#if previewSrc}
+											{#key previewSrc}
+												<img src={previewSrc} alt="{currentPreview?.condition}/{currentPreview?.baseName}" class="preview-img" />
+											{/key}
+										{/if}
+									</div>
+									<div class="preview-nav">
+										<IconButton label="Previous image" icon={ChevronLeft} onclick={prevPreview} disabled={previewIndex === 0} />
+										<span class="preview-label">{currentPreview?.condition} / {currentPreview?.baseName}</span>
+										<span class="ctx-count">{previewIndex + 1}/{filteredImages.length}</span>
+										<IconButton label="Next image" icon={ChevronRight} onclick={nextPreview} disabled={previewIndex >= filteredImages.length - 1} />
+										<IconButton
+											label="Open result folder"
+											icon={FolderOpen}
+											disabled={!currentPreview}
+											onclick={() => {
+												if (currentPreview && $sessionId) openResultFolder($sessionId, currentPreview.condition, currentPreview.baseName);
+											}}
+										/>
+									</div>
+								{/if}
+								<details class="log-panel">
+									<summary>Terminal output {#if $nellieLogs.length > 0}<span class="ctx-count">{$nellieLogs.length} lines</span>{/if}</summary>
+									<pre class="log-output" bind:this={logPre}>{$nellieLogs.length > 0 ? $nellieLogs.join('\n') : 'Waiting for output...'}</pre>
+								</details>
+							</div>
+						{:else}
+							<div class="placeholder">
+								<Activity size={32} strokeWidth={1} aria-hidden="true" />
+								<p>Configure and run Nellie organelle analysis.</p>
+								<p class="hint">Results merge into the Results page alongside CTCF data.</p>
+							</div>
+						{/if}
+					</Panel>
+					<Panel id="features" title="Per-cell features" meta={resultTotal ? `${resultTotal.toLocaleString()} rows · ${resultColumns.length} columns` : undefined} size={240} min={100} collapsible data-testid="nellie-features">
+						<PanelState
+							state={loadingResults && resultsEpoch === 0 ? 'loading' : resultsEpoch === 0 || resultColumns.length === 0 ? 'empty' : 'ready'}
+							empty={{ title: 'No per-cell features yet', body: 'Run Nellie, or load the previous results.' }}
+						>
+							{#key featureSource}
+								<VirtualTable id="nellie.features" label="Per-cell features" columns={featureColumns} source={featureSource} data-testid="nellie-features-table" />
+							{/key}
+						</PanelState>
+					</Panel>
+				</DockStack>
+			</DockColumn>
+			<DockColumn id="summary" size={340} min={240} max={560} collapsible label="Per-condition summary">
+				<Panel id="summary" title="Per-condition summary" meta={summaryData ? `${totalCells} cells` : undefined} data-testid="nellie-summary">
+					<PanelState
+						state={summaryData && summaryData.length > 0 ? 'ready' : 'empty'}
+						empty={{ title: 'No summary yet', body: 'The per-condition summary appears when Nellie finishes.' }}
+					>
+						<VirtualTable id="nellie.summary" label="Per-condition summary" columns={summaryColumns} source={summarySource} />
+					</PanelState>
+				</Panel>
+			</DockColumn>
+		</WorkspaceDock>
 	{/if}
-</div>
+</Workspace>
 
 <style>
-	.page-nellie {
-		max-width: 1200px;
+	.whole {
 		display: flex;
 		flex-direction: column;
-		gap: 24px;
-	}
-
-	.two-col {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 24px;
-		align-items: start;
-	}
-
-	.panel {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		padding: 24px;
-		box-shadow: var(--shadow-card);
-		transition: var(--transition-theme);
-	}
-
-	:global(.dark) .panel {
-		box-shadow: none;
-	}
-
-	.preview-panel {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
-
-	.summary-panel { overflow: auto; }
-
-	.form-grid {
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
-	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-
-	.field-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--text);
-	}
-
-	:global(.dark) .field-label {
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		font-size: 11px;
-	}
-
-	.field-input {
-		padding: 10px 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 13px;
-	}
-
-	.field-input:focus {
-		border-color: var(--accent);
-		outline: none;
-		box-shadow: 0 0 0 3px var(--accent-soft);
-	}
-
-	.field-hint { font-size: 11px; color: var(--text-faint); }
-
-	.checkbox-group {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.toggle-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 12px;
-		color: var(--text);
-		cursor: pointer;
-	}
-
-	.toggle-row input[type='checkbox'] { accent-color: var(--accent); }
-
-	.collapsible {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		overflow: hidden;
-	}
-
-	.collapsible-header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		width: 100%;
-		padding: 10px 14px;
-		background: var(--bg);
-		border: none;
-		color: var(--text);
-		font-size: 12px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: background 0.15s;
-	}
-
-	.collapsible-header:hover { background: var(--accent-soft); }
-
-	.collapsible-header .badge {
-		margin-left: auto;
-		margin-right: 4px;
-		padding: 2px 8px;
-		background: var(--accent);
-		color: white;
-		border-radius: var(--radius-pill);
-		font-size: 10px;
-		font-weight: 500;
-	}
-
-	:global(.dark) .collapsible-header .badge { color: #000; }
-
-	.collapsible-body {
-		padding: 14px;
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		border-top: 1px solid var(--border);
-	}
-
-	.pp-hint {
-		font-size: 11px;
-		color: var(--text-muted);
-		margin: 0;
-		line-height: 1.5;
-	}
-
-	.info-card {
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 14px;
-	}
-
-	.info-title {
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--accent);
-		margin: 0 0 8px 0;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-
-	.info-desc {
-		font-size: 12px;
-		color: var(--text-muted);
-		margin: 0;
-		line-height: 1.5;
-	}
-
-	.action-row {
-		display: flex;
-		gap: 10px;
-		margin-top: 24px;
-	}
-
-	.btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 10px 20px;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		border: none;
-	}
-
-	.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-	.btn-primary { background: var(--accent); color: white; }
-	:global(.dark) .btn-primary { color: #000; }
-	.btn-primary:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
-
-	.btn-secondary {
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-
-	.btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
-
-	.placeholder {
-		text-align: center;
-		color: var(--text-faint);
-		padding: 40px 0;
-	}
-
-	.placeholder p { margin-top: 12px; font-size: 13px; }
-	.placeholder .hint { font-size: 11px; margin-top: 4px; }
-
-	/* ── Image preview (same as segmentation tab) ── */
-	.seg-preview {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 14px;
-		background: var(--bg);
-	}
-
-	.seg-preview-header {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0;
-		flex-wrap: wrap;
-	}
-
-	.seg-preview-count {
-		font-size: 11px;
-		color: var(--text-faint);
-		font-weight: 400;
-	}
-
-	.style-toggle {
-		display: inline-flex;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-		margin-left: auto;
-	}
-
-	.style-btn {
-		padding: 3px 10px;
-		font-size: 11px;
-		background: none;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: background 0.1s, color 0.1s;
-	}
-
-	.style-btn.active {
-		background: var(--accent);
-		color: white;
-	}
-
-	:global(.dark) .style-btn.active { color: #000; }
-
-	.preview-tabs {
-		display: flex;
-		gap: 4px;
-		flex-wrap: wrap;
-	}
-
-	.preview-tab {
-		padding: 4px 12px;
-		font-size: 11px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.preview-tab.active {
-		background: var(--accent-soft);
-		color: var(--accent);
-		border-color: var(--accent);
-	}
-
-	.preview-frame {
-		width: 100%;
-		aspect-ratio: 1;
-		background: #111;
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.preview-img {
-		width: 100%;
 		height: 100%;
+		background: var(--cq-p1);
+	}
+	.ctx-count {
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		flex: none;
+	}
+	.ctx-spacer {
+		flex: 1;
+	}
+	.scroll,
+	.status-body {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
+	.group {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: var(--cq-s3) 8px var(--cq-s4);
+		border-bottom: 1px solid var(--cq-line-2);
+	}
+	.group-title {
+		margin: 0 0 2px;
+		font-size: var(--cq-fs-base);
+		font-weight: 500;
+		color: var(--cq-muted);
+	}
+	.hint,
+	.about {
+		margin: 0;
+		color: var(--cq-faint-aa);
+		line-height: 1.4;
+	}
+	.about {
+		padding: var(--cq-s5) 8px;
+	}
+	.task {
+		padding: var(--cq-s4) 8px;
+	}
+	.seg {
+		display: inline-flex;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
+		overflow: hidden;
+	}
+	.seg button,
+	.cond-tabs button {
+		height: 18px;
+		padding: 0 7px;
+		border: 0;
+		background: transparent;
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-xs);
+		cursor: default;
+	}
+	.seg button[aria-pressed='true'],
+	.cond-tabs button[aria-selected='true'] {
+		background: var(--cq-p3);
+		color: var(--cq-ink);
+	}
+	.cond-tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px;
+		padding: 0 8px var(--cq-s3);
+	}
+	.preview-frame {
+		margin: 0 8px;
+		height: clamp(160px, 40vh, 520px);
+		display: grid;
+		place-items: center;
+		background: var(--cq-canvas);
+		overflow: hidden;
+	}
+	.preview-img {
+		max-width: 100%;
+		max-height: 100%;
 		object-fit: contain;
 	}
-
 	.preview-nav {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--cq-s3);
+		padding: var(--cq-s3) 8px;
 	}
-
-	.icon-btn {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 30px;
-		height: 30px;
-		border-radius: var(--radius-sm);
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all 0.15s;
-		flex-shrink: 0;
-	}
-
-	.icon-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-	.icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-
-	.folder-btn { margin-left: auto; }
-
 	.preview-label {
-		flex: 1;
-		font-size: 11px;
-		color: var(--text-muted);
-		text-align: center;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		color: var(--cq-ink);
 	}
-
-	.preview-count { color: var(--text-faint); }
-
-	/* ── Terminal log (same as segmentation tab) ── */
 	.log-panel {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		overflow: hidden;
+		margin: var(--cq-s4) 8px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
 	}
-
-	.log-summary {
-		padding: 8px 14px;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text-muted);
-		cursor: pointer;
-		background: var(--bg);
+	.log-panel summary {
 		display: flex;
+		gap: var(--cq-s4);
 		align-items: center;
-		gap: 8px;
-		list-style: none;
-		transition: background 0.15s;
+		height: var(--cq-h-th);
+		padding: 0 8px;
+		color: var(--cq-muted);
+		cursor: default;
 	}
-
-	.log-summary:hover { background: var(--accent-soft); color: var(--text); }
-
-	.log-count {
-		font-size: 10px;
-		padding: 1px 6px;
-		background: var(--border);
-		border-radius: var(--radius-pill);
-		color: var(--text-faint);
-	}
-
 	.log-output {
 		margin: 0;
-		padding: 12px 14px;
-		font-size: 11px;
-		line-height: 1.6;
-		color: var(--text-muted);
-		background: var(--bg);
-		border-top: 1px solid var(--border);
-		max-height: 260px;
-		overflow-y: auto;
+		max-height: 240px;
+		overflow: auto;
+		padding: var(--cq-s4) 8px;
+		background: var(--cq-p0);
+		color: var(--cq-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		line-height: 1.5;
 		white-space: pre-wrap;
-		word-break: break-all;
+		user-select: text;
 	}
-
-	/* ── Tables ── */
-	.table-wrap { overflow-x: auto; }
-
-	.summary-table, .results-table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 12px;
+	.placeholder {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--cq-s3);
+		color: var(--cq-faint-aa);
 	}
-
-	.summary-table th, .results-table th {
-		text-align: left;
-		padding: 8px 10px;
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		border-bottom: 1px solid var(--border);
-		white-space: nowrap;
-	}
-
-	.summary-table td, .results-table td {
-		padding: 7px 10px;
-		border-bottom: 1px solid var(--border);
-		color: var(--text);
-		font-size: 12px;
-		white-space: nowrap;
-	}
-
-	.summary-table tbody tr:hover,
-	.results-table tbody tr:hover { background: var(--bg-hover); }
-
-	.text-muted { color: var(--text-faint); }
-
-	.table-hint {
-		font-size: 11px;
-		color: var(--text-faint);
-		margin-top: 10px;
-	}
-
-	@media (max-width: 800px) {
-		.two-col { grid-template-columns: 1fr; }
+	.placeholder p {
+		margin: 0;
 	}
 </style>
