@@ -545,7 +545,9 @@ def _check_upright(page, project, condition: str, base: str) -> dict:
     info = page.eval("window.__cqEditor.info()")
     renderer = page.eval("window.__cqEditor.rendererName()")
     channel = info["channels"][0]["name"]
-    sources = sorted((project.folder / condition).glob(f"{base}*{channel}*.tif*"))
+    # The engine's base name has the file name's spaces as underscores ("24 WELL DCFDA_A04…" -> "24_WELL_DCFDA_A04…").
+    sources = sorted(p for p in (project.folder / condition).glob(f"*{channel}*.tif*")
+                     if p.name.replace(" ", "_").startswith(base))
     assert len(sources) == 1, (condition, base, channel, sources)
     image = tifffile.imread(sources[0]).astype(float)
     labels = np.load(project.output / "masks" / condition / f"{base}_masks.npy")
