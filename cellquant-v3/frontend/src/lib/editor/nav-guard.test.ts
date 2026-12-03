@@ -163,6 +163,25 @@ describe('NavGuard: every leave path × every state', () => {
 		expect(setup().guard.stepAllowed()).toBe(true);
 	});
 
+	it('a kind switch (Task 11) is guarded like any leave: refused mid-stroke and during a Mask operation', async () => {
+		for (const opts of [{ busy: true }, { operating: true }]) {
+			const { guard, deps } = setup({ ...opts, save: 'dirty' });
+			expect(await guard.navigate({ condition: 'c', base: 'a', kind: 'nuclear' }, 'kind')).toBe('refused');
+			expect(deps.apply).not.toHaveBeenCalled();
+		}
+	});
+
+	it('an applied kind switch carries the kind, and the switcher (not the guard) reports the kind left', async () => {
+		const { guard, deps } = setup({ save: 'error' });
+		expect(await guard.navigate({ condition: 'c', base: 'a', kind: 'nuclear' }, 'kind')).toBe('applied');
+		expect(deps.apply).toHaveBeenCalledWith({ condition: 'c', base: 'a', kind: 'nuclear' });
+		expect(guard.notices(2)).toEqual([]);
+		// Any other way of leaving still lists a failing save.
+		const other = setup({ save: 'error' });
+		await other.guard.navigate({ condition: 'c', base: 'b' }, 'link');
+		expect(other.guard.notices(2)).toHaveLength(1);
+	});
+
 	it('a cell step while a Mask-menu operation runs is allowed (it edits nothing)', () => {
 		const { guard, deps } = setup({ operating: true });
 		expect(guard.stepAllowed()).toBe(true);

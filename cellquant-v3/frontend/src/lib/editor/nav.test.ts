@@ -16,6 +16,7 @@ import {
 	cellNavAllowed,
 	cellOrder,
 	centreOnCell,
+	deepLinkTarget,
 	flagMap,
 	flagsNote,
 	imageList,
@@ -405,5 +406,30 @@ describe('preload', () => {
 		await flush();
 		expect(core.closeImage).toHaveBeenCalledTimes(2);
 		expect(p.size).toBe(0);
+	});
+});
+
+describe('deepLinkTarget: an editor link becomes a guarded step (Task 11 links through navigation)', () => {
+	const project = [cond('cond A', ['img1', 'img2'])];
+	const url = (q: string) => new URL(`http://tauri.localhost/editor${q}`);
+
+	it('no link parameters: nothing to do', () => {
+		expect(deepLinkTarget(url(''), project)).toBeNull();
+	});
+
+	it('a link to an image of the project: a target with its kind (cell when absent)', () => {
+		expect(deepLinkTarget(url('?condition=cond+A&base=img2&kind=video'), project)).toEqual({
+			ok: true,
+			target: { condition: 'cond A', base: 'img2', kind: 'video' }
+		});
+		expect(deepLinkTarget(url('?condition=cond+A&base=img1'), project)).toMatchObject({ target: { kind: 'cell' } });
+	});
+
+	it('anything else: the plain message, never a target', () => {
+		expect(deepLinkTarget(url('?condition=cond+A&base=nope'), project)).toEqual({
+			ok: false,
+			message: 'Condition "cond A" has no image "nope".'
+		});
+		expect(deepLinkTarget(url('?condition=..&base=x'), project)).toMatchObject({ ok: false });
 	});
 });
