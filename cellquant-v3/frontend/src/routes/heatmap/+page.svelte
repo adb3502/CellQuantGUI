@@ -357,13 +357,16 @@
 					{#each PANELS as panel (panel.metric)}
 						{@const panelUrl = heatmapUrl(panel.metric)}
 						{@const range = rangeOf(panel.metric)}
-						<Panel id="heatmap-{panel.metric}" title={panel.label} meta={range || undefined} data-testid="heatmap-{panel.metric}">
+						<Panel id="heatmap-{panel.metric}" title={panel.label} data-testid="heatmap-{panel.metric}">
 							{#snippet actions()}
+								<Button variant="ghost" icon={Download} onclick={() => downloadImage(panel.metric)} disabled={!panelUrl}>Save PNG…</Button>
+							{/snippet}
+							<div class="legend-strip">
+								<span class="range">{range || '—'}</span>
 								<span class="colorbar-row" aria-hidden="true">
 									<span>low</span><span class="colorbar {panel.cmap}"></span><span>high</span>
 								</span>
-								<Button variant="ghost" icon={Download} onclick={() => downloadImage(panel.metric)} disabled={!panelUrl}>Save PNG…</Button>
-							{/snippet}
+							</div>
 							<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 							<div
 								class="heat-body"
@@ -446,6 +449,25 @@
 		min-height: 0;
 		background: var(--cq-gutter);
 		overflow: auto;
+	}
+	.legend-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--cq-s4);
+		height: var(--cq-h-th);
+		padding: 0 8px;
+		border-bottom: 1px solid var(--cq-line-2);
+		flex: none;
+		min-width: 0;
+	}
+	.range {
+		color: var(--cq-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.colorbar-row {
 		display: inline-flex;

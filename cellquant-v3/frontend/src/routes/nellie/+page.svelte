@@ -550,7 +550,21 @@
 		min-height: 0;
 		overflow: auto;
 	}
+	.scroll {
+		overflow-x: hidden;
+	}
+	/* Long option labels end in an ellipsis instead of widening the column. */
+	.group :global(.cq-check) {
+		max-width: 100%;
+		min-width: 0;
+	}
+	.group :global(.cq-check-label) {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.group {
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
