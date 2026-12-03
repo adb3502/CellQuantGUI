@@ -1,10 +1,25 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { sessionId } from '$stores/session';
 	import { apiUrl, launchHeaders } from '$api/base';
 	import { engineFetch } from '$api/client';
 	import { conditions as conditionsStore } from '$stores/experiment';
-	import { Download, RefreshCw, Info, ChevronLeft, ChevronRight } from 'lucide-svelte';
+	import { Download, RefreshCw, ChevronLeft, ChevronRight, X } from 'lucide-svelte';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import KVRow from '$lib/ui/KVRow.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Tag from '$lib/ui/Tag.svelte';
+	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
 
 	// ── Selectors ─────────────────────────────────────────────────
 	let conditionNames = $derived($conditionsStore.map(c => c.name));
@@ -265,15 +280,52 @@
 	function metricLabel(key: string): string {
 		return key.replace(/^[^_]+_/, '').replace(/([A-Z])/g, ' $1').trim();
 	}
+
+	// ── Studio Panels ─────────────────────────────────────────────
+	onMount(() =>
+		registerCommands([
+			{ id: 'image.next', title: 'Next image set', group: 'Image', run: nextImageSet, enabled: () => imageSetIndex < imageSets.length - 1 },
+			{ id: 'image.prev', title: 'Previous image set', group: 'Image', run: prevImageSet, enabled: () => imageSetIndex > 0 }
+		])
+	);
+
+	const channelOptions = $derived((quantifiedChannels.length > 0 ? quantifiedChannels : channels()).map((c) => ({ value: c, label: c })));
+
+	const PANELS = [
+		{ metric: 'mean', label: 'Mean intensity', cmap: 'cb-viridis' },
+		{ metric: 'ctcf', label: 'CTCF', cmap: 'cb-viridis' },
+		{ metric: 'background', label: 'Background regions', cmap: 'cb-rdylbu' }
+	] as const;
+	const rangeOf = (m: string) => (m === 'mean' ? meanRange : m === 'ctcf' ? ctcfRange : bgRange);
+	const loadingOf = (m: string) => (m === 'mean' ? loadingMean : m === 'ctcf' ? loadingCtcf : loadingBg);
+
+	useContextBar(contextBar);
 </script>
+
+{#snippet contextBar()}
+	<CtxItem label="Condition">
+		<Select label="Condition" value={selectedCondition} options={conditionNames.map((c) => ({ value: c, label: c }))} onchange={(v) => (selectedCondition = v)} data-testid="heatmap-condition" />
+	</CtxItem>
+	<CtxItem label="Image set">
+		<IconButton label="Previous image set" icon={ChevronLeft} onclick={prevImageSet} disabled={imageSetIndex <= 0} />
+		<Select label="Image set" value={selectedImageSet} options={imageSets.map((s) => ({ value: s, label: s }))} onchange={(v) => (selectedImageSet = v)} data-testid="heatmap-imageset" />
+		<IconButton label="Next image set" icon={ChevronRight} onclick={nextImageSet} disabled={imageSetIndex >= imageSets.length - 1} />
+		<span class="ctx-count">{imageSetIndex + 1} / {imageSets.length}</span>
+	</CtxItem>
+	<CtxItem label="Channel">
+		<Select label="Channel" value={selectedChannel} options={channelOptions} onchange={(v) => (selectedChannel = v)} data-testid="heatmap-channel" />
+	</CtxItem>
+	<span class="ctx-spacer"></span>
+	<CtxItem fold>
+		<span class="ctx-hint">Hover to inspect · click to select · IDs match the Results CellID</span>
+	</CtxItem>
+	<Button icon={RefreshCw} onclick={reload} data-testid="heatmap-reload">Reload</Button>
+{/snippet}
 
 <!-- Tooltip -->
 {#if showTooltip && hoveredCellId > 0}
-	<div
-		class="cell-tooltip font-mono"
-		style="left: {tooltipX + 14}px; top: {tooltipY - 10}px"
-	>
-		Cell {hoveredCellId}
+	<div class="cell-tooltip" style:left="{tooltipX + 14}px" style:top="{tooltipY - 10}px">
+		<span class="tt-head">Cell {hoveredCellId}</span>
 		{#if cellData[String(hoveredCellId)]}
 			{@const cell = cellData[String(hoveredCellId)]}
 			{#each KEY_METRICS as m}
@@ -288,321 +340,210 @@
 	</div>
 {/if}
 
-<div class="page-heatmap">
-	<div class="page-header">
-		<div>
-			<h1 class="page-title font-display">Cell Heatmaps</h1>
-			<p class="page-subtitle font-ui">Hover to inspect cells · click to select · values match Results table Cell IDs</p>
+<Workspace id="heatmaps">
+	{#if !$sessionId}
+		<div class="whole">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
 		</div>
-	</div>
-
-	<!-- Selectors + navigation -->
-	<div class="selector-bar">
-		<div class="selector-group">
-			<label class="selector-label font-ui">Condition</label>
-			<select class="selector font-ui" bind:value={selectedCondition}>
-				{#each conditionNames as c}<option value={c}>{c}</option>{/each}
-			</select>
-		</div>
-		<div class="selector-group">
-			<label class="selector-label font-ui">Image Set</label>
-			<div class="img-set-nav">
-				<button class="nav-btn" onclick={prevImageSet} disabled={imageSetIndex <= 0}>
-					<ChevronLeft size={16} />
-				</button>
-				<select class="selector font-ui" bind:value={selectedImageSet}>
-					{#each imageSets as s}<option value={s}>{s}</option>{/each}
-				</select>
-				<button class="nav-btn" onclick={nextImageSet} disabled={imageSetIndex >= imageSets.length - 1}>
-					<ChevronRight size={16} />
-				</button>
-				<span class="img-set-counter font-mono">
-					{imageSetIndex + 1} / {imageSets.length}
-				</span>
-			</div>
-		</div>
-		<div class="selector-group">
-			<label class="selector-label font-ui">Channel</label>
-			<select class="selector font-ui" bind:value={selectedChannel}>
-				{#each (quantifiedChannels.length > 0 ? quantifiedChannels : channels()) as ch}
-					<option value={ch}>{ch}</option>
-				{/each}
-			</select>
-		</div>
-		<button class="reload-btn font-ui" onclick={reload}>
-			<RefreshCw size={14} /> Reload
-		</button>
-	</div>
-
-	<div class="main-layout">
-		<!-- Three panels -->
-		<div class="heatmap-grid">
-			{#each [
-				{ metric: 'mean',       label: 'Mean Intensity',  range: meanRange,  loading: loadingMean,  cmap: 'cb-viridis' },
-				{ metric: 'ctcf',       label: 'CTCF',            range: ctcfRange,  loading: loadingCtcf,  cmap: 'cb-viridis' },
-				{ metric: 'background', label: 'Background Regions', range: bgRange,  loading: loadingBg,    cmap: 'cb-rdylbu'  },
-			] as panel}
-				{@const panelUrl = heatmapUrl(panel.metric)}
-				<div class="heatmap-panel">
-					<div class="panel-header">
-						<div class="panel-title font-ui">
-							{panel.label}
-							{#if panel.range}
-								<span class="range-badge font-mono">{panel.range}</span>
-							{/if}
-						</div>
-						<div class="panel-actions">
-							<div class="colorbar-row font-ui">
-								<span class="cb-low">low</span>
-								<div class="colorbar {panel.cmap}"></div>
-								<span class="cb-high">high</span>
-							</div>
-							<button class="dl-btn" onclick={() => downloadImage(panel.metric)} title="Download PNG">
-								<Download size={13} />
-							</button>
-						</div>
-					</div>
-
-					<div
-						class="panel-body"
-						onmousemove={handleMouseMove}
-						onmouseleave={handleMouseLeave}
-						onclick={handleClick}
-						role="img"
-						aria-label="{panel.label} heatmap"
-					>
-						{#if panelUrl}
-							<div class="img-wrap" class:loading={panel.loading}>
-								<img
-									src={panelUrl}
-									alt="{panel.label} heatmap"
-									class="heatmap-img"
-									draggable="false"
-								/>
-								{#if panel.loading}
-									<div class="img-spinner"></div>
-								{/if}
-								<!-- Cell highlight overlay (CSS outline trick via data attr) -->
-								{#if hoveredCellId > 0}
-									<div class="hover-badge font-mono">Cell {hoveredCellId}</div>
+	{:else}
+		<WorkspaceDock id="heatmaps" sides={['inspector']}>
+			<DockColumn id="centre" fill label="Heatmaps">
+				<div class="grid" data-testid="heatmap-grid">
+					{#each PANELS as panel (panel.metric)}
+						{@const panelUrl = heatmapUrl(panel.metric)}
+						{@const range = rangeOf(panel.metric)}
+						<Panel id="heatmap-{panel.metric}" title={panel.label} meta={range || undefined} data-testid="heatmap-{panel.metric}">
+							{#snippet actions()}
+								<span class="colorbar-row" aria-hidden="true">
+									<span>low</span><span class="colorbar {panel.cmap}"></span><span>high</span>
+								</span>
+								<Button variant="ghost" icon={Download} onclick={() => downloadImage(panel.metric)} disabled={!panelUrl}>Save PNG…</Button>
+							{/snippet}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<div
+								class="heat-body"
+								onmousemove={handleMouseMove}
+								onmouseleave={handleMouseLeave}
+								onclick={handleClick}
+								role="img"
+								aria-label="{panel.label} heatmap"
+							>
+								{#if panelUrl}
+									<div class="img-wrap" class:loading={loadingOf(panel.metric)}>
+										<img src={panelUrl} alt="{panel.label} heatmap" class="heatmap-img" draggable="false" />
+										{#if hoveredCellId > 0}<span class="hover-badge">Cell {hoveredCellId}</span>{/if}
+									</div>
+								{:else}
+									<p class="hint">Select a condition, image set and channel.</p>
 								{/if}
 							</div>
-						{:else}
-							<div class="panel-empty font-ui">Select condition, image set and channel</div>
-						{/if}
-					</div>
-				</div>
-			{/each}
-		</div>
-
-		<!-- Selected cell sidebar -->
-		{#if selectedCellId > 0 && selectedCell}
-			<div class="cell-sidebar">
-				<div class="sidebar-header font-ui">
-					Cell <span class="cell-id-badge font-mono">#{selectedCellId}</span>
-					<button class="close-btn" onclick={() => selectedCellId = 0}>×</button>
-				</div>
-				<div class="sidebar-body">
-					{#each Object.entries(selectedCell) as [key, val]}
-						{@const isFlag = typeof val === 'boolean'}
-						<div class="metric-row" class:flag-row={isFlag && val === true}>
-							<span class="metric-key font-ui">{key}</span>
-							<span class="metric-val font-mono" class:flag-true={isFlag && val === true}>{fmt(val)}</span>
-						</div>
+						</Panel>
 					{/each}
 				</div>
-			</div>
-		{:else if selectedCellId > 0}
-			<div class="cell-sidebar">
-				<div class="sidebar-header font-ui">
-					Cell <span class="cell-id-badge font-mono">#{selectedCellId}</span>
-					<button class="close-btn" onclick={() => selectedCellId = 0}>×</button>
-				</div>
-				<div class="sidebar-empty font-ui">
-					{cellDataError || 'No data — run quantification first'}
-				</div>
-			</div>
-		{/if}
-	</div>
-
-	<div class="legend-note font-ui">
-		<Info size={13} />
-		Cell IDs match the CellID column in the Results table.
-		Viridis: dark purple = low, yellow = high.
-		RdYlBu: blue = low background, red = high.
-	</div>
-</div>
+			</DockColumn>
+			<DockColumn id="inspector" size={300} min={220} max={440} collapsible label="Cell inspector">
+				<Panel id="inspector" title="Cell inspector" meta={selectedCellId > 0 ? `Cell #${selectedCellId}` : undefined} data-testid="heatmap-inspector">
+					{#snippet actions()}
+						{#if selectedCellId > 0}<IconButton label="Clear the selected cell" icon={X} size={12} onclick={() => (selectedCellId = 0)} />{/if}
+					{/snippet}
+					<div class="inspector">
+						{#if selectedCellId > 0 && selectedCell}
+							<KeyValue>
+								{#each Object.entries(selectedCell) as [key, val] (key)}
+									<KVRow {key} mono={typeof val !== 'boolean'}>
+										{#if typeof val === 'boolean'}
+											{#if val}<Tag tone="bad">TRUE</Tag>{:else}<span class="muted">false</span>{/if}
+										{:else}{fmt(val)}{/if}
+									</KVRow>
+								{/each}
+							</KeyValue>
+						{:else if selectedCellId > 0}
+							<p class="hint">{cellDataError || 'No data — run quantification first'}</p>
+						{:else}
+							<p class="hint">Click a cell in any heatmap to see its values.</p>
+						{/if}
+						<p class="legend">
+							Viridis: dark purple = low, yellow = high. RdYlBu: blue = low background, red = high.
+						</p>
+					</div>
+				</Panel>
+			</DockColumn>
+		</WorkspaceDock>
+	{/if}
+</Workspace>
 
 <style>
-	/* ── Layout ───────────────────────────────────── */
-	.page-heatmap { display: flex; flex-direction: column; gap: 16px; }
-
-	.page-header { margin-bottom: 4px; }
-	.page-title { font-size: 22px; font-weight: 600; color: var(--text); margin: 0 0 4px 0; }
-	:global(.dark) .page-title { font-weight: 400; }
-	.page-subtitle { font-size: 12px; color: var(--text-muted); margin: 0; }
-
-	/* ── Selectors ────────────────────────────────── */
-	.selector-bar {
-		display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap;
-		padding: 14px 16px; background: var(--bg-elevated);
-		border: 1px solid var(--border); border-radius: var(--radius-lg);
+	.whole {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		background: var(--cq-p1);
 	}
-	.selector-group { display: flex; flex-direction: column; gap: 4px; }
-	.selector-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
-	.selector {
-		padding: 6px 10px; background: var(--bg); border: 1px solid var(--border);
-		border-radius: var(--radius-sm); color: var(--text); font-size: 13px; min-width: 140px; cursor: pointer;
+	.ctx-count,
+	.ctx-hint {
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 	}
-	.selector:focus { border-color: var(--accent); outline: none; }
-
-	.img-set-nav { display: flex; align-items: center; gap: 4px; }
-	.nav-btn {
-		display: flex; align-items: center; justify-content: center;
-		padding: 5px; background: var(--bg); border: 1px solid var(--border);
-		border-radius: var(--radius-sm); color: var(--text-muted); cursor: pointer;
-		transition: all 0.15s; flex-shrink: 0;
+	.ctx-hint {
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-base);
 	}
-	.nav-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-	.nav-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-	.img-set-counter { font-size: 11px; color: var(--text-faint); white-space: nowrap; padding: 0 4px; }
-
-	.reload-btn {
-		display: inline-flex; align-items: center; gap: 6px;
-		padding: 7px 14px; background: var(--bg); border: 1px solid var(--border);
-		border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px;
-		font-weight: 500; cursor: pointer; transition: all 0.15s; align-self: flex-end;
+	.ctx-spacer {
+		flex: 1;
 	}
-	.reload-btn:hover { border-color: var(--accent); color: var(--accent); }
-
-	/* ── Main layout ──────────────────────────────── */
-	.main-layout { display: flex; gap: 14px; align-items: flex-start; }
-	.heatmap-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; flex: 1; min-width: 0; }
-	@media (max-width: 1200px) { .heatmap-grid { grid-template-columns: repeat(2, 1fr); } }
-	@media (max-width: 700px)  { .heatmap-grid { grid-template-columns: 1fr; } }
-
-	/* ── Panel ────────────────────────────────────── */
-	.heatmap-panel {
-		background: var(--bg-elevated); border: 1px solid var(--border);
-		border-radius: var(--radius-lg); overflow: hidden;
-		display: flex; flex-direction: column;
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+		grid-auto-rows: minmax(0, 1fr);
+		gap: 1px;
+		flex: 1;
+		min-height: 0;
+		background: var(--cq-gutter);
+		overflow: auto;
 	}
-	.panel-header {
-		display: flex; align-items: center; justify-content: space-between;
-		padding: 10px 14px; border-bottom: 1px solid var(--border); gap: 8px;
+	.colorbar-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-xs);
 	}
-	.panel-title {
-		font-size: 13px; font-weight: 600; color: var(--text);
-		display: flex; align-items: center; gap: 8px;
+	.colorbar {
+		width: 40px;
+		height: 8px;
+		border-radius: 2px;
 	}
-	:global(.dark) .panel-title { font-weight: 500; }
-	.range-badge {
-		font-size: 10px; font-weight: 400; color: var(--text-muted);
-		background: var(--bg); border: 1px solid var(--border);
-		border-radius: var(--radius-sm); padding: 1px 6px;
+	/* Colormap legends are data (the engine's LUTs), not chrome. */
+	.cb-viridis {
+		background: linear-gradient(to right, #440154, #482878, #3e4989, #31688e, #26828e, #1f9e89, #35b779, #6dcd59, #b4de2c, #fde725);
 	}
-	.panel-actions { display: flex; align-items: center; gap: 8px; }
-	.colorbar-row { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text-faint); }
-	.colorbar { width: 48px; height: 10px; border-radius: 2px; }
-	.cb-viridis { background: linear-gradient(to right, #440154, #482878, #3e4989, #31688e, #26828e, #1f9e89, #35b779, #6dcd59, #b4de2c, #fde725); }
-	.cb-rdylbu  { background: linear-gradient(to right, #4575b4, #74add1, #abd9e9, #e0f3f8, #ffffbf, #fee090, #fdae61, #f46d43, #d73027); }
-	.cb-low, .cb-high { font-size: 9px; color: var(--text-faint); }
-	.dl-btn {
-		display: flex; align-items: center; padding: 4px; background: none;
-		border: 1px solid transparent; border-radius: var(--radius-sm);
-		color: var(--text-faint); cursor: pointer; transition: all 0.15s;
+	.cb-rdylbu {
+		background: linear-gradient(to right, #4575b4, #74add1, #abd9e9, #e0f3f8, #ffffbf, #fee090, #fdae61, #f46d43, #d73027);
 	}
-	.dl-btn:hover { border-color: var(--border); color: var(--text-muted); }
-
-	/* ── Panel body / image ───────────────────────── */
-	.panel-body {
-		flex: 1; display: flex; align-items: center; justify-content: center;
-		min-height: 180px; background: #111; cursor: crosshair; position: relative;
+	.heat-body {
+		flex: 1;
+		min-height: 0;
+		display: grid;
+		place-items: center;
+		background: var(--cq-canvas);
+		cursor: crosshair;
+		overflow: hidden;
 	}
 	.img-wrap {
-		width: 100%; position: relative;
-		display: flex; align-items: center; justify-content: center;
+		position: relative;
+		max-width: 100%;
+		max-height: 100%;
+		display: flex;
 	}
-	.img-wrap.loading { opacity: 0.4; }
-	.heatmap-img { width: 100%; height: auto; display: block; image-rendering: pixelated; user-select: none; }
-	.img-spinner {
-		position: absolute; width: 28px; height: 28px;
-		border: 3px solid rgba(255,255,255,0.15); border-top-color: rgba(255,255,255,0.7);
-		border-radius: 50%; animation: spin 0.8s linear infinite;
+	.img-wrap.loading {
+		opacity: 0.5;
 	}
-	@keyframes spin { to { transform: rotate(360deg); } }
-
+	.heatmap-img {
+		max-width: 100%;
+		max-height: 100%;
+		object-fit: contain;
+		image-rendering: pixelated;
+		user-select: none;
+	}
 	.hover-badge {
-		position: absolute; top: 6px; left: 6px;
-		background: rgba(0,0,0,0.72); color: #fff;
-		font-size: 11px; padding: 2px 8px; border-radius: 4px;
-		pointer-events: none; letter-spacing: 0.02em;
-	}
-
-	.panel-empty {
-		font-size: 12px; color: var(--text-faint); text-align: center; padding: 40px 20px;
-	}
-
-	/* ── Tooltip ──────────────────────────────────── */
-	.cell-tooltip {
-		position: fixed; z-index: 9999;
-		background: rgba(12, 12, 18, 0.92);
-		color: #e8e8e8;
-		border: 1px solid rgba(255,255,255,0.12);
-		border-radius: 6px;
-		padding: 6px 10px;
-		font-size: 11px;
+		position: absolute;
+		left: 6px;
+		top: 6px;
+		padding: 1px 6px;
+		border-radius: var(--cq-r-xs);
+		background: var(--cq-hint);
+		color: var(--cq-ink);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 		pointer-events: none;
-		display: flex; flex-direction: column; gap: 2px;
-		max-width: 200px;
-		box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+	}
+	.inspector {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
+	.hint,
+	.legend {
+		margin: 0;
+		padding: var(--cq-s5) 8px;
+		color: var(--cq-faint-aa);
 		line-height: 1.4;
 	}
-	.tt-val { color: rgba(255,255,255,0.65); font-size: 10px; }
-	.tt-err { color: #f88; }
-
-	/* ── Cell sidebar ─────────────────────────────── */
-	.cell-sidebar {
-		width: 220px; flex-shrink: 0;
-		background: var(--bg-elevated); border: 1px solid var(--border);
-		border-radius: var(--radius-lg); overflow: hidden;
-		display: flex; flex-direction: column;
-		max-height: 600px;
+	.legend {
+		border-top: 1px solid var(--cq-line-2);
+		font-size: var(--cq-fs-xs);
 	}
-	.sidebar-header {
-		display: flex; align-items: center; gap: 8px;
-		padding: 10px 14px; border-bottom: 1px solid var(--border);
-		font-size: 13px; font-weight: 600; color: var(--text);
+	.muted {
+		color: var(--cq-faint-aa);
 	}
-	:global(.dark) .sidebar-header { font-weight: 500; }
-	.cell-id-badge {
-		background: var(--accent-soft); color: var(--accent);
-		border-radius: 4px; padding: 1px 7px; font-size: 12px;
+	.cell-tooltip {
+		position: fixed;
+		z-index: var(--cq-z-tooltip);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		max-width: 220px;
+		padding: 5px 8px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-md);
+		background: var(--cq-tooltip);
+		box-shadow: var(--cq-e1);
+		color: var(--cq-ink);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		pointer-events: none;
+		line-height: 1.4;
 	}
-	.close-btn {
-		margin-left: auto; background: none; border: none;
-		color: var(--text-faint); font-size: 18px; cursor: pointer;
-		padding: 0 4px; line-height: 1;
+	.tt-val {
+		color: var(--cq-muted);
 	}
-	.close-btn:hover { color: var(--text); }
-	.sidebar-body { overflow-y: auto; flex: 1; }
-	.sidebar-empty { padding: 20px 14px; font-size: 12px; color: var(--text-faint); }
-
-	.metric-row {
-		display: flex; justify-content: space-between; align-items: center;
-		padding: 5px 14px; border-bottom: 1px solid var(--border); gap: 8px;
-	}
-	.metric-row:last-child { border-bottom: none; }
-	.flag-row { background: rgba(255, 60, 60, 0.07); }
-	.metric-key { font-size: 11px; color: var(--text-muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.metric-val { font-size: 11px; color: var(--text); flex-shrink: 0; }
-	.flag-true { color: #e44; font-weight: 600; }
-
-	/* ── Legend ───────────────────────────────────── */
-	.legend-note {
-		display: flex; align-items: center; gap: 6px;
-		font-size: 11px; color: var(--text-faint);
-		padding: 8px 12px; background: var(--bg-elevated);
-		border: 1px solid var(--border); border-radius: var(--radius-md);
+	.tt-err {
+		color: var(--cq-bad);
 	}
 </style>
