@@ -364,7 +364,7 @@
 								</span>
 								<Button variant="ghost" icon={Download} onclick={() => downloadImage(panel.metric)} disabled={!panelUrl}>Save PNG…</Button>
 							{/snippet}
-							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 							<div
 								class="heat-body"
 								onmousemove={handleMouseMove}

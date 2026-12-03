@@ -221,7 +221,8 @@ describe('legacy bridge: readable accent buttons', () => {
 	const bridgeRule = appCss.match(/\/\* accent-buttons \*\/([^{]+)\{([^}]*)\}/);
 
 	it('finds the unmigrated white-on-amber buttons', () => {
-		expect(whiteOnAccent.length).toBeGreaterThan(10);
+		// The scanner must still find some; the number shrinks as screens migrate (Tasks 11–23).
+		expect(whiteOnAccent.length).toBeGreaterThan(0);
 	});
 
 	it('gives every white-on-accent button dark text until its screen migrates', () => {

@@ -1,5 +1,7 @@
 <script lang="ts">
 	// A 21 px text input in the Studio Panels style (the kit has none of its own yet).
+	import type { HTMLInputAttributes } from 'svelte/elements';
+
 	let {
 		value,
 		label,
@@ -21,7 +23,7 @@
 		disabled?: boolean;
 		id?: string;
 		type?: 'text' | 'password' | 'email' | 'search' | 'date';
-		autocomplete?: string;
+		autocomplete?: HTMLInputAttributes['autocomplete'];
 		mono?: boolean;
 		oninput?: (v: string) => void;
 		onchange?: (v: string) => void;
