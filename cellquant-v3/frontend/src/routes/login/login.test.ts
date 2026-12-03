@@ -8,10 +8,6 @@ const { api, gotoMock, pickFileMock, invokeMock } = vi.hoisted(() => ({
 	invokeMock: vi.fn()
 }));
 vi.mock('$api/client', async () => ({ ...(await vi.importActual<object>('$api/client')), ...api }));
-vi.mock('$stores/ui', async () => {
-	const { writable } = await import('svelte/store');
-	return { theme: { ...writable('light'), toggle: () => {} } };
-});
 vi.mock('$app/navigation', () => ({ goto: gotoMock }));
 vi.mock('$lib/desktop', () => ({ pickFile: pickFileMock }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
@@ -65,6 +61,49 @@ describe('login page', () => {
 		expect(find('#username')).not.toBeNull();
 		expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(true);
 		expect(api.getSetupStatus).not.toHaveBeenCalled();
+	});
+
+	it('login has no theme toggle and keeps its form ids and button labels', async () => {
+		api.getSetupStatus.mockResolvedValue({ needs_setup: false });
+		await render();
+		expect(target.querySelector('[aria-label="Toggle theme"]')).toBeNull();
+		expect(find('h2.form-title').textContent?.trim()).toBe('Sign in');
+		for (const id of ['#username', '#password', '#remember']) expect(find(id)).not.toBeNull();
+		expect(find('button.login-btn[type=submit]').textContent?.trim()).toBe('Sign in');
+		unmount(app);
+		api.getSetupStatus.mockResolvedValue({ needs_setup: true });
+		await render();
+		expect(find('h2.form-title').textContent?.trim()).toBe('Create the administrator account');
+		for (const id of ['#username', '#email', '#password', '#confirm']) expect(find(id)).not.toBeNull();
+		expect(find('button.login-btn[type=submit]').textContent?.trim()).toBe('Create account');
+	});
+
+	it('while the engine starts, the form is inert and says Starting engine…', async () => {
+		await render('Starting');
+		expect(find('form').getAttribute('aria-busy')).toBe('true');
+		expect(target.textContent).toContain('Starting engine…');
+	});
+
+	it('the form becomes usable on Ready and marks login-usable', async () => {
+		localStorage.setItem('cq.perf', '1');
+		type PerfRec = { marks: { name: string }[]; frames: number[] };
+		const w = window as unknown as { __cqPerf?: PerfRec };
+		const marks = (): string[] => ((w.__cqPerf as PerfRec | undefined)?.marks ?? []).map((m) => m.name);
+		delete w.__cqPerf;
+		try {
+			api.getSetupStatus.mockResolvedValue({ needs_setup: false });
+			await render('Starting');
+			expect(marks()).toEqual([]);
+			setEngineForTest(engine('Ready'));
+			await settle();
+			await new Promise((r) => setTimeout(r, 30)); // the mark closes on the next frame
+			expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(false);
+			expect(marks()).toContain('login-usable');
+			expect(target.textContent).not.toContain('Starting engine…');
+		} finally {
+			localStorage.removeItem('cq.perf');
+			delete w.__cqPerf;
+		}
 	});
 
 	it('offers "Stay signed in", unchecked, with its helper text', async () => {

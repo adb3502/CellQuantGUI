@@ -15,6 +15,11 @@
 	import { currentWorkspace } from './workspaces';
 	import JobsPopover from './JobsPopover.svelte';
 	import { activeJobs } from './status';
+	import { onMount } from 'svelte';
+	import { markShell } from './perf';
+
+	// The first frame of the shell (login or engine start): the launch budget ends here.
+	onMount(() => markShell('shell-painted'));
 
 	let {
 		children,
