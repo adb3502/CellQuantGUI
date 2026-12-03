@@ -1,6 +1,6 @@
 """Schemas for the ROI editor endpoints."""
 
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -77,3 +77,19 @@ class OpRequest(BaseModel):
 class OpResponse(BaseModel):
     # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the op.
     staged_path: str
+
+
+class CellFlagsResponse(BaseModel):
+    # The image has result rows.
+    quantified: bool
+    # Its masks were edited since quantification (or a save is pending).
+    stale: bool
+    # cell id -> ["outlier:<x>", ...] or ["qc_rejected"]; JSON keys are strings.
+    flags: Dict[int, List[str]]
+    # The project has CTCF results at all: an image without rows in a quantified
+    # project may have had every cell rejected by QC (nothing records which).
+    project_quantified: bool
+    # "ctcf", "other" (results without CTCF columns: Nellie's alone) or None.
+    results_source: Optional[str] = None
+    # The saved mask is newer than the results (or they cannot be dated): stale.
+    results_older_than_mask: bool = False

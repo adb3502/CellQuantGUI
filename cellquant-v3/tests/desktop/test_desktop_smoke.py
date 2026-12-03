@@ -1046,6 +1046,324 @@ def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset,
     assert json.loads(capsys.readouterr().out)["identity"]["passed"] is True
 
 
+# ── Task 9: cell list, flags, Tab, images, conditions, preload ───────────────────────────────────────────
+
+CELL_COUNT = "document.querySelector('[data-testid=\"cell-list-count\"]')?.innerText.trim()"
+SELECTED_ROWS = "[...document.querySelectorAll('.cell-list .row.selected')].map(r => Number(r.dataset.id))"
+
+
+def _open_stores(page) -> int:
+    """How many label stores Rust holds open (the image, its previews, stores kept to finish a save)."""
+    return page.eval("window.__TAURI_INTERNALS__.invoke('editor_mem_stats', {}).then(m => m.open_stores)")
+
+
+def _wait_stores(page, n: int, what: str, timeout: float = 60):
+    """Wait until Rust holds exactly `n` stores, and they stay `n` (a preload never goes past it)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if _open_stores(page) == n:
+            settle = time.monotonic() + 1.0
+            while time.monotonic() < settle and _open_stores(page) == n:
+                time.sleep(0.1)
+            if _open_stores(page) == n:
+                return
+        time.sleep(0.2)
+    raise AssertionError(f"{what}: {_open_stores(page)} stores open, not {n}")
+
+
+def _key_on_focus(page, key: str, code: str, shift: bool = False, ctrl: bool = False) -> bool:
+    """A key pressed where focus is (it bubbles to the window like a real one); True when its default was prevented."""
+    return not page.eval("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: %s, code: %s,"
+                         " shiftKey: %s, ctrlKey: %s, bubbles: true, cancelable: true}))"
+                         % (json.dumps(key), json.dumps(code), json.dumps(shift), json.dumps(ctrl)))
+
+
+def _bbox_centre(labels, cell: int) -> tuple[float, float]:
+    import numpy as np
+
+    ys, xs = np.nonzero(labels == cell)
+    return (xs.min() + xs.max() + 1) / 2, (ys.min() + ys.max() + 1) / 2
+
+
+def test_editor_cell_list_flags_tab_and_conditions(app, project):
+    """The cell list shows the image's cells and its engine flags; Tab / Shift+Tab on the image step through
+    the list's order and centre on the cell; Tab elsewhere keeps its
+    default; Ctrl+] / Ctrl+[ open the next / previous condition's first image."""
+    import numpy as np
+
+    page = app.page
+    _open_experiment(page, project.folder)  # the baseline capture before this test replaced the window's session
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    labels = np.load(project.output / "masks" / condition / f"{base}_masks.npy")
+    ids, areas = np.unique(labels[labels > 0], return_counts=True)
+    count = page.wait_for(f"/^\\d+ cells · \\d+ flagged$/.test({CELL_COUNT}) && {CELL_COUNT}", "the cell list")
+    assert int(count.split()[0]) == len(ids), count
+    flags_calls = page.wait_for_responses(r"/api/v1/editor/[^/]+/flags\?", "the cell flags")
+    assert all(status == 200 for status, _ in flags_calls), flags_calls
+    # Quantified; edited and saved by the tests above (when they ran), so then out of date: no QC rejections.
+    note = page.eval("document.querySelector('[data-testid=\"cell-list-note\"]')?.innerText ?? ''")
+    assert note == "" or "out of date" in note or "older than this mask" in note, note
+    flagged = int(count.split("·")[1].split()[0])
+    # Flagged first: the top `flagged` rows carry flags (outliers, or QC-rejected border cells), the rest none.
+    sort = ("(v) => { const s = document.querySelector('.cell-list select'); s.value = v;"
+            " s.dispatchEvent(new Event('change', {bubbles: true})); }")
+    page.eval(f"({sort})('flag')")
+    page.wait_for("(() => { const r = [...document.querySelectorAll('.cell-list .row')];"
+                  f" const k = {flagged}; return r.length > 0 && r.every((row, i) =>"
+                  " row.classList.contains('flagged') === (i < k) && (i >= k || row.querySelector('.flags').innerText.length > 0)); })()",
+                  "flagged cells first, with their flags as text")
+    page.eval(f"({sort})('id')")
+
+    # Tab on the image with nothing selected moves focus: no trap.
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
+    assert not _key_on_focus(page, "Tab", "Tab"), "nothing selected: Tab is the browser's"
+    # A cell picked in the list: Tab on the image starts cell stepping (said aloud) and steps in list order.
+    page.eval(f"document.querySelector('.cell-list [data-id=\"{int(ids[0])}\"]').click()")
+    page.wait_for(f"{SELECTED_ROWS}.length === 1 && {SELECTED_ROWS}[0] === {int(ids[0])}", "the first cell selected")
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
+    assert _key_on_focus(page, "Tab", "Tab"), "Tab with a cell selected steps"
+    page.wait_for(f"{SELECTED_ROWS}[0] === {int(ids[1])}", "the next cell")
+    page.wait_for("document.querySelector('[data-testid=\"canvas-hints\"]').dataset.stepping === 'on'", "the stepping hint")
+    assert "Cell stepping on" in page.eval("document.querySelector('[data-testid=\"stepping-status\"]').innerText")
+    page.wait_for(f"(() => {{ const v = window.__cqEditor.viewport(); return v.cx === {_bbox_centre(labels, int(ids[1]))[0]}"
+                  f" && v.cy === {_bbox_centre(labels, int(ids[1]))[1]}; }})()", "centred on it")
+    assert _key_on_focus(page, "Tab", "Tab", shift=True)
+    assert _key_on_focus(page, "Tab", "Tab", shift=True)
+    page.wait_for(f"{SELECTED_ROWS}[0] === {int(ids[-1])}", "Shift+Tab to wrap to the last cell")
+    page.wait_for(f"(() => {{ const v = window.__cqEditor.viewport(); return v.cx === {_bbox_centre(labels, int(ids[-1]))[0]}"
+                  f" && v.cy === {_bbox_centre(labels, int(ids[-1]))[1]}; }})()", "centred on the last cell")
+    assert page.eval("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)")
+    # Esc ends cell stepping (the selection stays), and Tab moves focus again; F6 is never taken.
+    assert not _key_on_focus(page, "F6", "F6")
+    assert _key_on_focus(page, "Escape", "Escape")
+    page.wait_for("document.querySelector('[data-testid=\"stepping-status\"]').innerText"
+                  ".startsWith('Cell stepping off')", "the off announcement")
+    assert page.eval(f"{SELECTED_ROWS}[0]") == int(ids[-1])
+
+    # Sorted by area (smallest first): Tab from the last id goes to the next cell in that order.
+    page.eval(f"({sort})('area')")
+    by_area = [int(i) for i, _ in sorted(zip(ids, areas), key=lambda p: (p[1], p[0]))]
+    want = by_area[(by_area.index(int(ids[-1])) + 1) % len(by_area)]
+    page.eval("document.querySelector('.cell-list [role=listbox]').focus()")
+    assert _key_on_focus(page, "ArrowDown", "ArrowDown"), "the arrows step in the list"
+    page.wait_for(f"{SELECTED_ROWS}[0] === {want}", "the next cell by area")
+
+    # Only flagged: just the flagged rows are listed.
+    page.eval("document.querySelector('.cell-list input[type=checkbox]').click()")
+    page.wait_for("[...document.querySelectorAll('.cell-list .row')].every(r => r.classList.contains('flagged'))",
+                  "only flagged rows")
+    page.eval("document.querySelector('.cell-list input[type=checkbox]').click()")
+
+    # Tab on a toolbar button moves focus as usual, in the sort selector and in the list too.
+    page.eval("document.querySelector('.cell-list [role=listbox]').focus()")
+    assert not _key_on_focus(page, "Tab", "Tab")
+    page.eval("document.querySelector('.editor-toolbar button').focus()")
+    assert not _key_on_focus(page, "Tab", "Tab")
+    page.eval("document.querySelector('.cell-list select').focus()")
+    assert not _key_on_focus(page, "Tab", "Tab")
+
+    # Ctrl+]: the next condition's first image; Ctrl+[: back.
+    conditions = page.eval("[...document.querySelector('select.sidebar-select').options].map(o => o.value).filter(Boolean)")
+    assert len(conditions) == 2 and conditions[0] == condition, conditions
+    handle = page.eval("window.__cqEditor.info().handle")
+    page.eval("window.__cqPerf.marks.length = 0")
+    _key(page, "]", "BracketRight", ctrl=True)
+    page.wait_for(f"document.querySelector('select.sidebar-select').value === {json.dumps(conditions[1])}",
+                  "the next condition")
+    page.wait_for(f"window.__cqEditor.info() && window.__cqEditor.info().handle !== {handle}"
+                  " && window.__cqPerf.marks.some(m => m.name === 'tiles-complete')", "its first image", timeout=120)
+    assert not page.eval("window.__cqEditor.info().preview")
+    page.wait_for(f"/^\\d+ cells · \\d+ flagged$/.test({CELL_COUNT})", "its cell list")
+    _key(page, "]", "BracketRight")  # its only image: nothing past it
+    _key(page, "[", "BracketLeft", ctrl=True)
+    page.wait_for(f"document.querySelector('select.sidebar-select').value === {json.dumps(condition)}",
+                  "back to the first condition")
+    page.wait_for("document.querySelector('button.thumb-card.selected')", "its image chosen again")
+    assert page.console_errors() == []
+
+
+def _open_experiment_of(page, folder: Path, n: int):
+    """Like _open_experiment, for a folder of `n` image sets."""
+    page.wait_for("(() => { const a = document.querySelector('a[href=\"/experiment\"]'); a?.click(); return !!a; })()",
+                  "the experiment link")
+    box = "input[placeholder^='Select experiment folder']"
+    page.wait_for(f"document.querySelector({json.dumps(box)})", "the experiment page")
+    page.fill(box, str(folder))
+    page.eval(f"document.querySelector({json.dumps(box)}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}}))")
+    page.wait_for(f"/Total\\s+{n}\\/{n}/.test(document.body.innerText)", f"the scan of {n} image sets", timeout=90)
+
+
+def test_editor_steps_to_a_preloaded_neighbour(app, dataset):
+    """In a condition of three images, the open image's next neighbour is opened as a preview with its
+    fit-level tiles once the image is drawn; `]` then opens it as a full store on the same handle (upgraded
+    in place), drawn complete quickly; `[` goes back. Only next / previous images are preloaded."""
+    page = app.page
+    # Run on its own (-k), nothing has signed in yet: do the first-run setup here (no analysis is needed).
+    page.wait_for("document.querySelector('a[href=\"/experiment\"]')"
+                  " || document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
+                  "the app or its first-run setup", timeout=90)
+    if not page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
+        _create_admin(page)
+    sources = sorted(d for d in dataset.iterdir() if d.is_dir() and any(d.glob("*.tif*")))[:2]
+    folder = app.root / "nav data" / "three images"  # a copy, in a path with spaces
+    # plate A: three image sets (copies of one); plate B: one.
+    for plate, source, copies in (("plate A", sources[0], 3), ("plate B", sources[-1], 1)):
+        files = sorted(source.glob("*.tif*"))
+        first = CHANNEL_SUFFIX.sub("", files[0].name)
+        (folder / plate).mkdir(parents=True)
+        base = Path(first).stem  # "img1" of img1_w1.tif
+        for k in range(1, copies + 1):
+            for f in files:
+                if CHANNEL_SUFFIX.sub("", f.name) == first:
+                    assert f.name.startswith(base), (f.name, base)
+                    shutil.copy2(f, folder / plate / (f"field{k}" + f.name[len(base):]))
+    _open_experiment_of(page, folder, 4)
+
+    page.eval("localStorage.setItem('cq.perf', '1')")
+    page.eval("window.__cqPerf && (window.__cqPerf.marks.length = 0)")
+    page.eval("document.querySelector('a[href=\"/editor\"]').click()")
+    page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
+    page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
+              " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    page.wait_for("document.querySelectorAll('button.thumb-card').length === 3", "the three thumbnails")
+    page.events.clear()
+    page.click_text("button.thumb-card", "field1")
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'tiles-complete')", "field 1 drawn", timeout=120)
+    # Its only neighbour, field2, opens as a preview: two stores, never three.
+    _wait_stores(page, 2, "field1 and the preview of field2")
+    # The preview is there already: opening it again (as a preview) adds no store and gives its handle.
+    sid = page.eval("decodeURIComponent(new URL(document.querySelector('button.thumb-card img').src).pathname"
+                    ".split('/images/')[1].split('/')[0])")  # the session id, from the thumbnail's URL
+    probe = page.eval("window.__TAURI_INTERNALS__.invoke('editor_open', {req: {session_id: %s,"
+                      " condition: document.querySelector('select.sidebar-select').value,"
+                      " base_name: 'field2', kind: 'cell', preview: true}})" % json.dumps(sid))
+    assert probe["preview"] is True and probe["editable"] is False, probe
+    assert _open_stores(page) == 2, "the preview existed"
+
+    # `]`: field2 opens as a full store on the preview's handle (upgraded in place), from its tiles.
+    page.eval("window.__cqPerf.marks.length = 0; window.__cqT0 = performance.now()")
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
+    _key(page, "]", "BracketRight")
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'tiles-complete')", "field 2 drawn", timeout=60)
+    latency = page.eval("window.__cqPerf.marks.find(m => m.name === 'tiles-complete').ms - window.__cqT0")
+    info = page.eval("window.__cqEditor.info()")
+    assert info["handle"] == probe["handle"] and info["preview"] is False, (info, probe)
+    assert page.eval("document.querySelector('button.thumb-card.selected .thumb-label').innerText.trim()") == "field2"
+    print(f"] to field 2 drawn complete: {latency:.0f} ms")
+    assert latency < 1500, f"the preloaded neighbour took {latency:.0f} ms to draw"
+
+    # Now both neighbours are previews (field1 and field3): three stores at most.
+    _wait_stores(page, 3, "field2 with its previews field1 and field3")
+    page.eval("window.__cqPerf.marks.length = 0")
+    _key(page, "[", "BracketLeft")
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'tiles-complete')"
+                  " && document.querySelector('button.thumb-card.selected .thumb-label').innerText.trim() === 'field1'",
+                  "back to field 1", timeout=60)
+    _key(page, "[", "BracketLeft")  # the first image: nothing before it
+    time.sleep(1)
+    assert page.eval("document.querySelector('button.thumb-card.selected .thumb-label').innerText.trim()") == "field1"
+    assert _open_stores(page) <= 2, "field3 is no longer a neighbour: closed"
+    # Leaving the editor closes the image and the previews.
+    page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
+    page.wait_for("!window.__cqEditor", "the editor to close", timeout=20)
+    end = time.monotonic() + 20
+    while _open_stores(page) and time.monotonic() < end:
+        time.sleep(0.25)
+    assert _open_stores(page) == 0, "a store was left open"
+    assert page.console_errors() == []
+
+
+def _mouse_on_canvas(page, kind: str, dx: float = 0.0):
+    """A real mouse event (CDP input) at the canvas centre, `dx` CSS pixels to the right."""
+    x, y = page.eval("(() => { const r = document.querySelector('.editor-canvas canvas').getBoundingClientRect();"
+                     " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    page.call("Input.dispatchMouseEvent", type=kind, x=x + dx, y=y, button="left", clickCount=1)
+
+
+def test_editor_refuses_to_leave_mid_stroke_and_leaves_a_failing_save_to_its_journal(app, dataset):
+    """Mid-stroke, `]` is refused with a toast and the image stays. With the mask held open (every save
+    fails), `]` leaves, and the status area says the edits are kept in the recovery journal; once the
+    mask is free the save goes through and the notice goes."""
+    import numpy as np
+    import tifffile
+
+    page = app.page
+    page.wait_for("document.querySelector('a[href=\"/experiment\"]')"
+                  " || document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
+                  "the app or its first-run setup", timeout=90)
+    if not page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
+        _create_admin(page)
+    sources = sorted(d for d in dataset.iterdir() if d.is_dir() and any(d.glob("*.tif*")))[:2]
+    folder = app.root / "leave data" / "two plates"  # a copy, in a path with spaces
+    for plate, source, copies in (("plate A", sources[0], 2), ("plate B", sources[-1], 1)):
+        files = sorted(source.glob("*.tif*"))
+        first = CHANNEL_SUFFIX.sub("", files[0].name)
+        base = Path(first).stem
+        (folder / plate).mkdir(parents=True)
+        for k in range(1, copies + 1):
+            for f in files:
+                if CHANNEL_SUFFIX.sub("", f.name) == first:
+                    shutil.copy2(f, folder / plate / (f"field{k}" + f.name[len(base):]))
+    # field1 has a saved mask (one cell), so a save has a file to replace.
+    shape = tifffile.imread(next((folder / "plate A").glob("field1*.tif*"))).shape
+    mask_file = folder.parent / f"{folder.name}_output" / "masks" / "plate A" / "field1_masks.npy"
+    mask_file.parent.mkdir(parents=True)
+    cell = np.zeros(shape, np.int32)
+    cell[10:40, 10:40] = 1
+    np.save(mask_file, cell)
+    _open_experiment_of(page, folder, 3)
+
+    page.eval("localStorage.setItem('cq.perf', '1')")
+    page.eval("window.__cqPerf && (window.__cqPerf.marks.length = 0)")
+    page.eval("document.querySelector('a[href=\"/editor\"]').click()")
+    page.wait_for("document.querySelector('select.sidebar-select')", "the editor page")
+    page.eval("(() => { const s = document.querySelector('select.sidebar-select'); s.value = s.options[1].value;"
+              " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    page.wait_for("document.querySelectorAll('button.thumb-card').length === 2", "the two thumbnails")
+    page.events.clear()
+    page.click_text("button.thumb-card", "field1")
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'tiles-complete')", "field1 drawn", timeout=120)
+    page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+    handle = page.eval("window.__cqEditor.info().handle")
+    selected = "document.querySelector('button.thumb-card.selected .thumb-label').innerText.trim()"
+
+    # Mid-stroke: refused (while brushing, PgDn is the next-image key; ] sizes the brush).
+    _press(page, "b", "KeyB")
+    _mouse_on_canvas(page, "mousePressed")
+    _mouse_on_canvas(page, "mouseMoved", 15)
+    _key(page, "PageDown", "PageDown")
+    page.wait_for(f"document.body.innerText.includes({json.dumps('Finish the stroke or shape first')})",
+                  "the refusal toast", timeout=10)
+    time.sleep(0.5)
+    assert page.eval(selected) == "field1" and page.eval("window.__cqEditor.info().handle") == handle
+    _mouse_on_canvas(page, "mouseReleased", 15)
+    page.wait_for(f"{SAVE_STATE} === 'saved'", "the stroke saved", timeout=30)
+
+    # A failing save: the mask is held open, so the engine cannot replace it.
+    holder = open(mask_file, "rb")  # noqa: SIM115 (released in the finally)
+    try:
+        _mouse_on_canvas(page, "mousePressed", -40)
+        _mouse_on_canvas(page, "mouseMoved", -25)
+        _mouse_on_canvas(page, "mouseReleased", -25)
+        page.wait_for(f"{SAVE_STATE} === 'error'", "the save to fail while the mask is held", timeout=30)
+        _press(page, "b", "KeyB")  # the brush down: ] is image navigation again
+        _key(page, "]", "BracketRight")
+        page.wait_for(f"{selected} === 'field2' && window.__cqEditor.info()"
+                      f" && window.__cqEditor.info().handle !== {handle}", "field2 opened", timeout=60)
+        notice = page.wait_for("document.querySelector('[data-testid=\"nav-notice\"]')?.innerText",
+                               "the status about field1", timeout=20)
+        assert "plate A/field1 is not saved yet" in notice and "kept in the recovery journal" in notice, notice
+    finally:
+        holder.close()
+    # Free again: the retry saves it, and the notice goes.
+    page.wait_for("!document.querySelector('[data-testid=\"nav-notice\"]')", "the retried save", timeout=120)
+    saved = np.load(mask_file)
+    assert (saved > 0).sum() > (cell > 0).sum(), "both strokes are in the mask file"
+    page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
+    page.wait_for("!window.__cqEditor", "the editor to close", timeout=20)
+
+
 def _sign_in(page):
     """Sign the admin in on a freshly launched app (the first-run setup is done). The shell can show for a
     moment before the app redirects to the sign-in page, so only a signed-in page that stays is taken."""

@@ -8,7 +8,7 @@
  * - a letter `A`–`Z` (matched case-insensitively, so caps lock does not matter);
  * - a digit `0`–`9` (matched by its physical key, `e.code` `DigitN`, because
  *   some layouts turn Alt+3 into another character);
- * - a name: `Esc`, `Space`, `Tab`, `Enter`, `Del`, `Backspace`, `PgUp`, `PgDn`;
+ * - a name: `Esc`, `Space`, `Tab`, `Enter`, `Del`, `Backspace`, `PgUp`, `PgDn`, `Up`, `Down`;
  * - any other single character, such as `+`, `-`, `=`, `[`, `]`, `?`
  *   (`Ctrl++` is Ctrl with `+`).
  *
@@ -44,7 +44,25 @@ export type EditorAction =
 	| 'prev-image'
 	| 'close-shape'
 	| 'cancel-shape'
+	| 'next-cell'
+	| 'prev-cell'
+	| 'next-condition'
+	| 'prev-condition'
+	| 'leave-cell-stepping'
 	| `toggle-channel-${number}`;
+
+/** Moving between cells, images and conditions: the editor page runs these, not the canvas. */
+export const NAV_ACTIONS: ReadonlySet<EditorAction> = new Set([
+	'next-cell',
+	'prev-cell',
+	'next-image',
+	'prev-image',
+	'next-condition',
+	'prev-condition'
+]);
+
+/** Cell steps: Tab on the image in cell-stepping mode, the arrows in the cell list. */
+export const CELL_NAV_ACTIONS: ReadonlySet<EditorAction> = new Set(['next-cell', 'prev-cell']);
 
 /** Actions that change the mask (refused on a view-only mask). */
 export const EDIT_ACTIONS: ReadonlySet<EditorAction> = new Set(['delete', 'merge', 'undo', 'redo', 'grow', 'shrink']);
@@ -66,8 +84,17 @@ export interface KeyBinding {
 	when?: 'brush' | 'not-brush' | 'shape';
 	/** The active tool takes this key itself, and only while it has a shape in progress ({@link isKey}). */
 	byTool?: boolean;
+	/**
+	 * Only in this mode (the caller says which: `actionFor`'s `ctx.mode`):
+	 * - `cell-stepping`: focus on the image, after Tab with a cell selected; Esc ends it;
+	 * - `cell-list`: focus in the cell list (a listbox: Tab leaves it as usual).
+	 * Rows without a mode match in every mode.
+	 */
+	mode?: KeyMode;
 	label: string;
 }
+
+export type KeyMode = 'cell-stepping' | 'cell-list';
 
 /** Pointer gestures and modifiers, for the shortcut sheet beside {@link KEYMAP}. */
 export const POINTER_NOTES: readonly { gesture: string; label: string }[] = [
@@ -91,6 +118,7 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: '1', action: 'one-to-one', label: 'Zoom to 1:1' },
 	{ keys: 'H', action: 'toggle-masks', label: 'Show or hide masks' },
 	{ keys: 'O', action: 'cycle-mask-mode', label: 'Cycle fill, outline, both' },
+	{ keys: 'Esc', action: 'leave-cell-stepping', mode: 'cell-stepping', label: 'Leave cell stepping (after cancelling a drawing in progress)' },
 	{ keys: 'Esc', action: 'clear-selection', label: 'Clear the selection' },
 	{ keys: 'Del', action: 'delete', label: 'Delete the selected cells' },
 	{ keys: 'Backspace', action: 'delete', label: 'Delete the selected cells' },
@@ -111,6 +139,18 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: ']', action: 'brush-larger', when: 'brush', label: 'Larger brush' },
 	{ keys: 'PgDn', action: 'next-image', when: 'brush', label: 'Next image (while brushing)' },
 	{ keys: 'PgUp', action: 'prev-image', when: 'brush', label: 'Previous image (while brushing)' },
+	// Navigation (Task 9). `[` and `]` resize the brush while brushing, so images use PgDn / PgUp then.
+	{ keys: ']', action: 'next-image', when: 'not-brush', label: 'Next image' },
+	{ keys: '[', action: 'prev-image', when: 'not-brush', label: 'Previous image' },
+	{ keys: 'Ctrl+]', action: 'next-condition', when: 'not-brush', label: 'First image of the next condition' },
+	{ keys: 'Ctrl+[', action: 'prev-condition', when: 'not-brush', label: 'First image of the previous condition' },
+	{ keys: 'Ctrl+PgDn', action: 'next-condition', when: 'brush', label: 'Next condition (while brushing)' },
+	{ keys: 'Ctrl+PgUp', action: 'prev-condition', when: 'brush', label: 'Previous condition (while brushing)' },
+	// Cell stepping (on the image): Tab with a cell selected starts it, Esc ends it; F6 is never taken.
+	{ keys: 'Tab', action: 'next-cell', mode: 'cell-stepping', label: 'Next cell in the list (cell stepping)' },
+	{ keys: 'Shift+Tab', action: 'prev-cell', mode: 'cell-stepping', label: 'Previous cell in the list (cell stepping)' },
+	{ keys: 'Down', action: 'next-cell', mode: 'cell-list', label: 'Next row of the cell list' },
+	{ keys: 'Up', action: 'prev-cell', mode: 'cell-list', label: 'Previous row of the cell list' },
 	...channelKeys
 ];
 
@@ -141,7 +181,9 @@ const NAMED: Record<string, string> = {
 	Del: 'Delete',
 	Backspace: 'Backspace',
 	PgUp: 'PageUp',
-	PgDn: 'PageDown'
+	PgDn: 'PageDown',
+	Up: 'ArrowUp',
+	Down: 'ArrowDown'
 };
 
 /** Parse a chord; throws on one the grammar does not allow (a typo in the table). */
@@ -181,13 +223,14 @@ function chord(keys: string): Chord {
 	return c;
 }
 
-export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean }): EditorAction | null {
+export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean; mode?: KeyMode }): EditorAction | null {
 	if (ctx.typing || isTypingTarget(e.target)) return null;
 	const brushing = ctx.tool === 'brush' || ctx.tool === 'erase';
 	for (const b of KEYMAP) {
 		if (b.byTool) continue; // the tool takes it first, through isKey
 		if (b.when === 'brush' && !brushing) continue;
 		if (b.when === 'not-brush' && brushing) continue;
+		if (b.mode !== undefined && b.mode !== ctx.mode) continue;
 		if (chordMatches(e, chord(b.keys))) return b.action;
 	}
 	return null;

@@ -1119,3 +1119,27 @@ export async function getSABetaGalSummary(sessionId: string): Promise<any> {
 export async function getSABetaGalResults(sessionId: string): Promise<any> {
 	return request(`/sabetagal/results/${sessionId}`);
 }
+
+// ── Editor: cell flags (Task 9) ──────────────────────────
+
+/** `GET /editor/{sid}/flags`: outlier and QC flags of one image's cells (desktop only). */
+export interface CellFlagsResponse {
+	/** The image has result rows. */
+	quantified: boolean;
+	/** Its masks were edited since it was quantified: no `qc_rejected` is reported. */
+	stale: boolean;
+	/** Cell id (a JSON key, so a string) -> `"outlier:<x>"` flags, or `["qc_rejected"]`. */
+	flags: Record<string, string[]>;
+	/** The project has results at all (an image without rows may have had every cell rejected by QC). */
+	project_quantified: boolean;
+	/** `"ctcf"`, `"other"` (results without CTCF columns: Nellie's alone) or null. */
+	results_source?: string | null;
+	/** The saved mask is newer than the results (or they cannot be dated): stale. */
+	results_older_than_mask?: boolean;
+}
+
+/** A failure throws; its text is `apiErrorMessage(e)` (the engine's sentence). */
+export async function getCellFlags(sessionId: string, condition: string, baseName: string): Promise<CellFlagsResponse> {
+	const q = new URLSearchParams({ condition, base_name: baseName });
+	return request(`/editor/${encodeURIComponent(sessionId)}/flags?${q}`, undefined, QUIET);
+}

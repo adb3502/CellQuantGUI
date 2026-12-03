@@ -13,7 +13,6 @@
 	import { isDesktop } from '$api/base';
 	import { onMount } from 'svelte';
 	import { closeAll } from '$lib/editor/core';
-	import { editor } from '$lib/editor/state';
 	import { watchJournalEvents } from '$lib/editor/recovery';
 	import JournalNotice from '$components/editor/JournalNotice.svelte';
 	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
@@ -21,6 +20,23 @@
 	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
 	import EditorToolbar from '$components/editor/EditorToolbar.svelte';
 	import ChannelPanel from '$components/editor/ChannelPanel.svelte';
+	// Task 9: cell list, flags, and keyboard navigation with preload.
+	import { onDestroy, untrack } from 'svelte';
+	import { get } from 'svelte/store';
+	import { apiErrorMessage, getCellFlags } from '$api/client';
+	import { showToast } from '$stores/toast';
+	import CellList from '$components/editor/CellList.svelte';
+	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
+	import {
+		cellOrder, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
+		stepCondition, stepImage, type CellSort, type FlagsSummary, type NavTarget
+	} from '$lib/editor/nav';
+	import {
+		cellKey, FrameCoalescer, NavGuard, StepCoalescer, STEPPING_OFF, STEPPING_ON,
+		type LeavePath, type LeaveTarget
+	} from '$lib/editor/nav-guard';
+	import type { CellStat, OpenInfo } from '$lib/editor/protocol';
+	import { editor, saveStates, select, setFlagState } from '$lib/editor/state';
 
 	let showMasks = $state(true);
 	let selectedImage = $state<string | null>(null);
@@ -46,10 +62,13 @@
 	// Journal warnings (edits not protected against a crash) for the notice.
 	onMount(() => (desktop ? watchJournalEvents() : undefined));
 
-	// Another condition has its own image sets: the old choice does not carry over.
+	// Another condition has its own image sets: the old choice does not carry over
+	// (unless the condition changed by stepping to one of its images: Task 9).
 	$effect(() => {
 		void $selectedCondition;
-		selectedImage = null;
+		if (pendingImage === null) navTarget = null; // chosen by hand: steps count from here
+		selectedImage = pendingImage;
+		pendingImage = null;
 	});
 
 	let currentCondition = $derived($conditions.find((c) => c.name === $selectedCondition));
@@ -69,6 +88,10 @@
 
 	async function handleImageSelect(baseName: string) {
 		if (!$sessionId || !$selectedCondition) return;
+		if (desktop) {
+			void navigate({ condition: $selectedCondition, base: baseName }, 'thumbnail');
+			return;
+		}
 		selectedImage = baseName;
 		selectedChannel = getFirstChannel(baseName);
 		if (!desktop) loadMaskStats();
@@ -147,16 +170,261 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (desktop) return; // the desktop editor owns its keys (lib/editor/keys.ts)
+		if (desktop) {
+			// The desktop editor owns its keys (lib/editor/keys.ts); moving between cells, images and conditions is here.
+			handleNavKey(e);
+			return;
+		}
 		if (e.ctrlKey && e.key === 'z') {
 			e.preventDefault();
 			if ($projectAccess.readOnly) return;
 			handleUndo();
 		}
 	}
+
+	// ── Task 9: cell list, flags, and moving between cells, images and conditions ──
+	// The rules live in lib/editor/nav.ts and nav-guard.ts (tested); this wires them to the page.
+
+	/** The image to show once a condition change lands (stepping into another condition). */
+	let pendingImage: string | null = null;
+	/** Where the last step went: rapid steps count from it, not from the image still opening. */
+	let navTarget: NavTarget | null = null;
+	const preloader = new Preloader();
+	onDestroy(() => preloader.clear(() => get(editor).handle));
+
+	// The session's stores are closed when the session changes: forget the previews (closing them is not ours then).
+	let previewSession: string | null | undefined;
+	$effect(() => {
+		const s = $sessionId;
+		if (previewSession !== undefined && s !== previewSession) {
+			preloader.forgetAll();
+			navTarget = null;
+		}
+		previewSession = s;
+	});
+
+	const NO_CELLS: readonly CellStat[] = [];
+	const NO_FLAGS: ReadonlyMap<number, string[]> = new Map();
+	let cellSort = $state<CellSort>('id');
+	let onlyFlagged = $state(false);
+	let flagInfo = $state<({ handle: number; flags: Map<number, string[]> } & FlagsSummary) | null>(null);
+	let flagsError = $state<{ handle: number; text: string } | null>(null);
+
+	// Deriveds keep their value when it is equal, so a pan (a new editor state) recomputes nothing below.
+	let currentHandle = $derived($editor.handle);
+	let currentKind = $derived($editor.info?.kind ?? null);
+	let cells = $derived($editor.cells?.ready ? $editor.cells.cells : NO_CELLS);
+	let selection = $derived($editor.selection);
+	let flags = $derived(flagInfo && flagInfo.handle === currentHandle ? flagInfo.flags : NO_FLAGS);
+	/** The list's order: the one Tab follows. Sorted once per change of cells, sort, flags or filter. */
+	let order = $derived(cellOrder(cells, cellSort, flags, onlyFlagged));
+	let flaggedCount = $derived(cells.reduce((n, c) => (flags.has(c.id) ? n + 1 : n), 0));
+	let listStatus = $derived(
+		$editor.cells?.error
+			? `Could not index the cells: ${$editor.cells.error.message}`
+			: !$editor.cellsReady
+				? 'Indexing cells…'
+				: null
+	);
+	let listNote = $derived.by(() => {
+		if (currentKind !== null && currentKind !== 'cell') return 'Outlier and QC flags are for the cell mask.';
+		if (flagsError && flagsError.handle === currentHandle) return flagsError.text;
+		return flagInfo && flagInfo.handle === currentHandle ? flagsNote(flagInfo) : null;
+	});
+
+	// The flags (and Only flagged) go to the renderer: flagged cells are marked, the rest dimmed when only flagged ones are shown.
+	$effect(() => {
+		const h = currentHandle;
+		const f = flags;
+		const only = onlyFlagged;
+		if (h !== null) setFlagState(f.keys(), only);
+	});
+
+	// Each opened image's flags, and again after each save (a saved edit makes the results stale).
+	let currentSaved = $derived(currentHandle !== null && $saveStates.get(currentHandle)?.state === 'saved');
+	let flagsLoadedFor: number | null = null;
+	$effect(() => {
+		const h = currentHandle;
+		const kind = currentKind;
+		const saved = currentSaved;
+		if (h === null || kind !== 'cell') return;
+		if (flagsLoadedFor === h && !saved) return; // only the step back from "saved" to "dirty"
+		flagsLoadedFor = h;
+		// A non-null handle is the canvas's current image: the one these names select.
+		untrack(() => {
+			if ($sessionId && $selectedCondition && selectedImage) void loadFlags(h, $sessionId, $selectedCondition, selectedImage);
+		});
+	});
+
+	async function loadFlags(h: number, sid: string, cond: string, base: string) {
+		try {
+			const r = await getCellFlags(sid, cond, base);
+			if (get(editor).handle !== h) return;
+			flagsError = null;
+			flagInfo = {
+				handle: h,
+				flags: flagMap(r),
+				quantified: r.quantified,
+				stale: r.stale,
+				projectQuantified: r.project_quantified,
+				resultsSource: r.results_source ?? null,
+				resultsOlder: r.results_older_than_mask ?? false
+			};
+		} catch (e) {
+			if (get(editor).handle !== h) return;
+			flagsError = { handle: h, text: apiErrorMessage(e, 'Could not read the outlier and QC flags') };
+		}
+	}
+
+	// Leaving the image (keys, thumbnails, the condition list, the cell list): guarded in nav-guard.ts.
+	const guard = new NavGuard({
+		canvas: () => canvasRef,
+		current: () => ({
+			handle: get(editor).handle,
+			label: $selectedCondition && selectedImage ? `${$selectedCondition}/${selectedImage}` : null
+		}),
+		adopt: (t) =>
+			t.base === null || !$sessionId
+				? Promise.resolve()
+				: preloader.adopt(openKey({ session_id: $sessionId, condition: t.condition, base_name: t.base, kind: 'cell' })),
+		apply: (t) => {
+			if (t.condition !== $selectedCondition) {
+				pendingImage = t.base;
+				selectedCondition.set(t.condition);
+			} else {
+				selectedImage = t.base;
+			}
+		},
+		toast: (m) => showToast(m, 'info'),
+		saveStates: () => get(saveStates)
+	});
+	/** Bumped when the guard records a leave, so the notices are read again. */
+	let leaveTick = $state(0);
+	let leaveNotices = $derived.by(() => {
+		void $saveStates;
+		void leaveTick;
+		return guard.notices(currentHandle);
+	});
+
+	async function navigate(t: LeaveTarget | null, path: LeavePath) {
+		const before = navTarget;
+		if (t && t.base !== null) navTarget = { condition: t.condition, base: t.base };
+		const r = await guard.navigate(t, path);
+		if (r === 'applied') leaveTick++;
+		if (r === 'refused') navTarget = before; // the next step starts where the person still is
+		return r;
+	}
+
+	/** The condition list: guarded like any other way out of the image. */
+	async function onConditionPicked(e: Event) {
+		const el = e.currentTarget as HTMLSelectElement;
+		const value = el.value || null;
+		if (!desktop || value === null) {
+			selectedCondition.set(value);
+			return;
+		}
+		const r = await navigate({ condition: value, base: null }, 'condition');
+		if (r !== 'applied') el.value = $selectedCondition ?? '';
+	}
+
+	// ── cells ──
+
+	/** Cell stepping: a mode of the image (Tab with a cell selected starts it, Esc ends it). */
+	let cellStepping = $state(false);
+	let steppingAnnouncement = $state('');
+	const centring = new FrameCoalescer<[number, number, number, number]>((bbox) => canvasRef?.centreOn(bbox));
+
+	function setStepping(on: boolean) {
+		if (on === cellStepping) return;
+		cellStepping = on;
+		steppingAnnouncement = on ? STEPPING_ON : STEPPING_OFF;
+	}
+
+	/** Esc from the canvas (after a drawing in progress was cancelled): end cell stepping first. */
+	function leaveStepping(): boolean {
+		if (!cellStepping) return false;
+		setStepping(false);
+		return true;
+	}
+
+	/** The cell after or before the selected one in the list's order: select it at once, centre on the next frame. */
+	function stepCell(dir: 1 | -1) {
+		if (!guard.stepAllowed()) return;
+		const sel = get(editor).selection;
+		const current = sel.size === 1 ? sel.values().next().value! : null;
+		const next = nextCell(order, current, dir);
+		if (!next) return;
+		select(next.id, false);
+		centring.push(next.bbox);
+	}
+
+	/** A cell list row was clicked or reached with the arrows: centre on it (refused mid-stroke). */
+	function activateCell(id: number) {
+		if (!guard.stepAllowed()) return;
+		const c = cells.find((x) => x.id === id);
+		if (c) centring.push(c.bbox);
+	}
+
+	function selectFromList(id: number, additive: boolean) {
+		if (canvasRef?.busy()) return; // activateCell says why
+		select(id, additive);
+	}
+
+	// ── images and conditions: one open for a press, the last one for a held key ──
+
+	let steppingTo = $state<string | null>(null);
+	const stepper = new StepCoalescer<LeaveTarget>(
+		(t) => void navigate(t, 'key'),
+		(t) => (steppingTo = t && t.condition === $selectedCondition ? t.base : null)
+	);
+
+	function handleNavKey(e: KeyboardEvent) {
+		const c = cellKey(e, {
+			stepping: cellStepping,
+			hasSelection: get(editor).selection.size > 0,
+			cellCount: order.length,
+			tool: get(editor).tool
+		});
+		if (c.kind === 'step') {
+			e.preventDefault();
+			setStepping(true);
+			stepCell(c.dir);
+			return;
+		}
+		if (!c.stepping && cellStepping) setStepping(false);
+		const action = actionFor(e, { tool: get(editor).tool, typing: false });
+		if (!action || !NAV_ACTIONS.has(action) || CELL_NAV_ACTIONS.has(action)) return;
+		e.preventDefault();
+		const pending = stepper.target;
+		const from =
+			pending ?? navTarget ?? ($selectedCondition && selectedImage ? { condition: $selectedCondition, base: selectedImage } : null);
+		const cond = from?.condition ?? $selectedCondition;
+		const base = from?.base ?? null;
+		const dir = action === 'next-image' || action === 'next-condition' ? 1 : -1;
+		const target =
+			action === 'next-image' || action === 'prev-image'
+				? stepImage($conditions, cond, base, dir)
+				: stepCondition($conditions, cond, dir);
+		stepper.press(target, e.repeat); // the guard refuses it mid-drawing
+	}
+
+	/** The open image's two neighbours, once its own view is drawn complete. */
+	function preloadNeighbours(opened: OpenInfo) {
+		if (!$sessionId || !$selectedCondition || !selectedImage || opened.kind !== 'cell') return;
+		if (navTarget?.condition === $selectedCondition && navTarget.base === selectedImage) navTarget = null;
+		const s = get(editor);
+		preloader.update(neighbours($conditions, $selectedCondition, selectedImage), {
+			sessionId: $sessionId,
+			kind: 'cell',
+			view: { width: s.viewport?.width ?? 0, height: s.viewport?.height ?? 0 },
+			display: s.display,
+			info: opened,
+			currentHandle: () => get(editor).handle
+		});
+	}
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onkeyup={() => desktop && stepper.release()} />
 
 <div class="page-editor">
 	{#if !desktop}
@@ -208,7 +476,7 @@
 		<div class="image-sidebar">
 			<div class="sidebar-section">
 				<label class="sidebar-label font-ui">Condition</label>
-				<select class="sidebar-select font-ui" bind:value={$selectedCondition}>
+				<select class="sidebar-select font-ui" value={$selectedCondition} onchange={onConditionPicked}>
 					<option value={null}>Select...</option>
 					{#each $conditions as cond}
 						<option value={cond.name}>{cond.name}</option>
@@ -224,6 +492,7 @@
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							images={currentImages}
+							current={steppingTo ?? selectedImage}
 							onSelect={handleImageSelect}
 						/>
 					</div>
@@ -238,14 +507,23 @@
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
 					onDiscarded={() => canvasRef?.reloadLabels()}
 				/>
+				<!-- Two notices, stacked (never over each other): the open image's recovery
+				     notice, then images left behind whose edits wait in their journals. -->
 				<JournalNotice handle={$editor.handle} onUndone={() => canvasRef?.reloadLabels()} />
-				<div class="editor-stage">
+				{#if leaveNotices.length}
+					<div class="nav-notice font-ui" role="status" data-testid="nav-notice">
+						{#each leaveNotices as text}<p>{text}</p>{/each}
+					</div>
+				{/if}
+				<div class="editor-stage" data-editor-area>
 					{#if selectedImage && $sessionId && $selectedCondition}
 						<EditorCanvas
 							bind:this={canvasRef}
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							baseName={selectedImage}
+							onready={preloadNeighbours}
+							onescape={leaveStepping}
 						/>
 					{:else}
 						<div class="placeholder font-ui">
@@ -254,9 +532,36 @@
 						</div>
 					{/if}
 				</div>
+				{#if selectedImage}
+					<div class="canvas-hints font-ui" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'}>
+						{#if cellStepping}
+							Cell stepping — Tab / Shift+Tab: next / previous cell · Esc: stop (Tab then moves between controls)
+						{:else}
+							Tab on the image with a cell selected: step through cells · ] / [: next / previous image · Ctrl+] / Ctrl+[: condition
+						{/if}
+					</div>
+				{/if}
+				<div class="sr-only" role="status" aria-live="polite" data-testid="stepping-status">{steppingAnnouncement}</div>
 			</div>
 			<div class="channel-sidebar">
 				<ChannelPanel />
+				{#if $editor.info}
+					<div class="cell-list-host">
+						<CellList
+							rows={order}
+							total={cells.length}
+							{flaggedCount}
+							{flags}
+							selected={selection}
+							bind:sort={cellSort}
+							bind:onlyFlagged
+							status={listStatus}
+							note={listNote}
+							onselect={selectFromList}
+							onactivate={activateCell}
+						/>
+					</div>
+				{/if}
 			</div>
 		{:else}
 		<!-- ImageJ.JS Viewer -->
@@ -309,6 +614,52 @@
 		overflow-y: auto;
 		background: var(--bg-elevated);
 		border-left: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+	}
+
+	.cell-list-host {
+		flex: 1;
+		min-height: 200px;
+		border-top: 1px solid var(--border);
+	}
+
+	.nav-notice {
+		padding: 6px 12px;
+		border-bottom: 1px solid var(--warning, #d29922);
+		background: var(--bg-elevated);
+		color: var(--text);
+		font-size: 12px;
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.nav-notice p {
+		margin: 0;
+	}
+
+	.canvas-hints {
+		padding: 4px 12px;
+		border-top: 1px solid var(--border);
+		background: var(--bg-elevated);
+		color: var(--text-muted);
+		font-size: 11px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.canvas-hints[data-stepping='on'] {
+		color: var(--text);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
 
 	.page-editor {
