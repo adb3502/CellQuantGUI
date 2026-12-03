@@ -168,6 +168,18 @@ def test_a_time_lapse_opens_as_video_rois_and_says_why_not_as_cells(tiny_video_p
     assert r.status_code == 422 and "time-lapse" in r.json()["detail"]
 
 
+# KNOWN DEFECT, listed for the final review (Task 11 report; integration branch): a time-lapse
+# image set lists "cell" (and "nuclear") among its available kinds, so the kind switcher offers
+# Cells, and choosing it answers 422 ("time-lapse"). Documented, not fixed here: strict xfail, so
+# the day the listing is fixed this test passes and the marker must go.
+@pytest.mark.xfail(strict=True, reason="KNOWN: a time-lapse lists the cell kind, which then answers 422")
+def test_a_time_lapse_never_lists_a_kind_it_refuses_to_open(tiny_video_project):
+    client, sid, _ = tiny_video_project
+    listed = get_prepare(client, sid, "c1", "V1", "video")["available_kinds"]
+    refused = [k for k in listed if prepare_raw(client, sid, "c1", "V1", k).status_code == 422]
+    assert refused == [], f"lists {listed}, then answers 422 for {refused}"
+
+
 def test_video_kind_needs_its_projection(tiny_project):
     client, sid, _ = tiny_project
     r = prepare_raw(client, sid, "c1", "A2", "video")
