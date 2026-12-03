@@ -1,7 +1,24 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import { Microscope, Play, Square, RotateCcw, ChevronLeft, ChevronRight, ChevronDown, FolderOpen, Calculator, Info, Settings2, Activity } from 'lucide-svelte';
+	import { goto } from '$app/navigation';
+	import { Play, Square, RotateCcw, ChevronLeft, ChevronRight, FolderOpen, Calculator, Activity } from 'lucide-svelte';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Banner from '$lib/ui/Banner.svelte';
+	import ExplainButton from '$lib/ui/ExplainButton.svelte';
+	import ParametersPanel from '$lib/components/segmentation/ParametersPanel.svelte';
+	import OverridesTable from '$lib/components/segmentation/OverridesTable.svelte';
+	import '$lib/components/studio/studio.css';
 	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus, listCustomModels } from '$api/client';
 	import { modelOptions as buildModelOptions, modelLabel as describeModel, customModelPath, type CustomModel } from './models';
 	import { ProgressSocket } from '$api/websocket';
@@ -632,7 +649,106 @@
 		nellieSocket?.disconnect();
 		nellieSocket = null;
 	});
+
+	// ── Studio Panels: context bar, commands, control anchors ──
+
+	const runLabel = $derived(alsoQuantify && $nellieSegParams.enabled ? 'Run Full Analysis' : alsoQuantify ? 'Run Analysis' : 'Run Segmentation');
+	const canRun = $derived(!$segRunning && !quantRunning && !!$sessionId && !$projectAccess.readOnly);
+	const hasMasks = $derived(!!maskStatus && maskStatus.total_masks > 0 && !$segRunning && !quantRunning);
+	const showQuant = $derived((quantStatus !== 'pending' || quantRunning) && (!$segTaskId || alsoQuantify));
+	const showNellie = $derived($nellieRunning || $nellieStatus !== 'pending');
+	const idle = $derived(!$segTaskId && !showQuant && !showNellie);
+
+	useContextBar(contextBar);
+
+	onMount(() =>
+		registerCommands([
+			{ id: 'run.main', title: 'Run analysis', group: 'Analyze', run: () => handleRun(), enabled: () => canRun },
+			{ id: 'analyze.cancel', title: 'Cancel running job', group: 'Analyze', run: () => handleCancel(), enabled: () => $segRunning }
+		])
+	);
+
+	const seg = (key: 'model_type' | 'diameter' | 'flow_threshold' | 'cellprob_threshold' | 'min_size' | 'use_gpu') => ({
+		get: () => get(segParams)[key],
+		set: (v: unknown) => segParams.update((p) => ({ ...p, [key]: v }))
+	});
+	const nel = (key: 'channel_suffix' | 'device' | 'low_memory' | 'otsu_thresh_intensity' | 'pixel_size_xy' | 'pixel_size_z' | 'time_interval' | 'remove_edges') => ({
+		get: () => get(nellieSegParams)[key],
+		set: (v: unknown) => nellieSegParams.update((p) => ({ ...p, [key]: v }))
+	});
+	const override = (key: keyof ConditionSegOverride) => ({
+		get: (cond?: string | null) => (cond ? get(conditionOverrides)[cond]?.[key] : undefined),
+		set: (v: unknown, cond?: string | null) => {
+			if (!cond) return;
+			conditionOverrides.update((o) => ({ ...o, [cond]: { ...o[cond], [key]: v ?? undefined } }));
+		}
+	});
+	useControls({
+		'segmentation.model_type': seg('model_type'),
+		'segmentation.diameter': seg('diameter'),
+		'segmentation.flow_threshold': seg('flow_threshold'),
+		'segmentation.cellprob_threshold': seg('cellprob_threshold'),
+		'segmentation.min_size': seg('min_size'),
+		'segmentation.use_gpu': seg('use_gpu'),
+		'segmentation.run': { activate: () => handleRun() },
+		'nellie.channel_suffix': nel('channel_suffix'),
+		'nellie.device': nel('device'),
+		'nellie.low_memory': nel('low_memory'),
+		'nellie.otsu_thresh_intensity': nel('otsu_thresh_intensity'),
+		'nellie.pixel_size_xy': nel('pixel_size_xy'),
+		'nellie.pixel_size_z': nel('pixel_size_z'),
+		'nellie.time_interval': nel('time_interval'),
+		'nellie.remove_edges': nel('remove_edges'),
+		'nellie.include_levels': {
+			get: () => {
+				const p = get(nellieSegParams);
+				return [...(p.include_organelle ? ['organelle'] : []), ...(p.include_branch ? ['branch'] : [])];
+			},
+			set: (v) => {
+				const levels = Array.isArray(v) ? v : [];
+				nellieSegParams.update((p) => ({ ...p, include_organelle: levels.includes('organelle'), include_branch: levels.includes('branch') }));
+			}
+		},
+		'segmentation.override.diameter': override('diameter'),
+		'segmentation.override.flow_threshold': override('flow_threshold'),
+		'segmentation.override.min_size': override('min_size'),
+		'segmentation.override.model_type': override('model_type'),
+		'segmentation.override.pre_smooth_sigma': override('pre_smooth_sigma'),
+		'segmentation.override.segmentation_suffixes': override('segmentation_suffixes')
+	});
 </script>
+
+{#snippet contextBar()}
+	<span class="summary cq-mono" data-fold title="The parameters this run uses (edit them in Parameters)">
+		{modelLabel} · diameter {$segParams.diameter ?? 'auto'} · flow {$segParams.flow_threshold.toFixed(1)} · prob {$segParams.cellprob_threshold.toFixed(1)} · min {$segParams.min_size} px · GPU {$segParams.use_gpu ? 'on' : 'off'}
+	</span>
+	<span class="cq-ctx-grow"></span>
+	{#if !$segRunning && $segWsStatus !== 'pending'}
+		<Button icon={RotateCcw} onclick={handleReset}>Reset</Button>
+	{/if}
+	{#if $segRunning && !segWaiting}
+		<Button icon={Square} onclick={handleCancel}>Cancel</Button>
+	{/if}
+	<Button
+		variant="primary"
+		icon={Play}
+		keys="Ctrl+R"
+		onclick={handleRun}
+		disabled={!canRun}
+		title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		data-cq-control="segmentation.run">{runLabel}</Button
+	>
+	<ExplainButton target={{ kind: 'command', id: 'segmentation.run', label: 'Run segmentation' }} />
+{/snippet}
+
+{#snippet progress(value: number, label: string)}
+	<div class="bar-row">
+		<span class="bar" role="progressbar" aria-label={label} aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
+			<span class="fill" style:width="{value}%"></span>
+		</span>
+		<span class="cq-mono pct">{Math.round(value)}%</span>
+	</div>
+{/snippet}
 
 <ConfirmDialog
 	open={dialogOpen}
@@ -712,1390 +828,386 @@
 	{/snippet}
 </ConfirmDialog>
 
-<div class="page-segmentation">
-	<div class="two-col">
-		<!-- Parameters Panel -->
-		<section class="panel">
-			<h2 class="section-header">Analysis Parameters</h2>
 
-			<div class="form-grid">
-				<div class="form-field">
-					<label class="field-label font-ui">Model</label>
-					<select class="field-input font-ui" bind:value={$segParams.model_type}>
-						{#each modelOptions as opt}
-							<option value={opt.value}>{opt.label}</option>
-						{/each}
-					</select>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Diameter (px)</label>
-					<input
-						type="number"
-						class="field-input font-mono"
-						bind:value={$segParams.diameter}
-						placeholder="Auto-detect"
-						min="1"
-						max="500"
-					/>
-					<span class="field-hint font-ui">Leave empty for auto-detection</span>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Flow Threshold</label>
-					<div class="range-row">
-						<input
-							type="range"
-							class="field-range"
-							bind:value={$segParams.flow_threshold}
-							min="0"
-							max="3"
-							step="0.1"
-						/>
-						<span class="field-value font-mono">{$segParams.flow_threshold.toFixed(1)}</span>
-					</div>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Cell Probability</label>
-					<div class="range-row">
-						<input
-							type="range"
-							class="field-range"
-							bind:value={$segParams.cellprob_threshold}
-							min="-6"
-							max="6"
-							step="0.5"
-						/>
-						<span class="field-value font-mono">{$segParams.cellprob_threshold.toFixed(1)}</span>
-					</div>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Min Cell Size (px)</label>
-					<input
-						type="number"
-						class="field-input font-mono"
-						bind:value={$segParams.min_size}
-						min="1"
-						max="1000"
-					/>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">
-						<input type="checkbox" bind:checked={$segParams.use_gpu} />
-						Use GPU
-					</label>
-				</div>
-
-				<div class="divider"></div>
-
-				<div class="form-field">
-					<label class="field-label quantify-toggle font-ui">
-						<input type="checkbox" bind:checked={alsoQuantify} />
-						<Calculator size={14} />
-						Run Quantification After
-					</label>
-					{#if alsoQuantify}
-						<span class="field-hint font-ui">
-							Auto background, border cells removed (no shape filters), MAD outlier detection (3.5)
-						</span>
-						{#if markerSuffixes.length > 0}
-							<div class="marker-list font-mono">
-								{#each markerSuffixes as suffix}
-									<span class="marker-tag">{suffix}</span>
-								{/each}
-							</div>
-						{/if}
-					{/if}
-				</div>
-
-				<div class="form-field">
-					<label class="field-label quantify-toggle font-ui">
-						<input type="checkbox" bind:checked={$nellieSegParams.enabled} />
-						<Activity size={14} />
-						Run Organelle Analysis After
-					</label>
-					{#if $nellieSegParams.enabled}
-						<span class="field-hint font-ui">
-							Nellie: organelle segmentation, morphology, network metrics per cell
-						</span>
-
-						<!-- Nellie channel -->
-						<div class="nellie-sub">
-							<label class="field-label font-ui" for="nellie-ch">Channel</label>
-							{#if $channelRoles.filter(r => !r.excluded).length > 0}
-								<select id="nellie-ch" class="field-input font-ui" bind:value={$nellieSegParams.channel_suffix}>
-									<option value="">Auto (first available)</option>
-									{#each $channelRoles.filter(r => !r.excluded) as ch}
-										<option value={ch.suffix}>{ch.suffix} ({ch.name || ch.suffix})</option>
-									{/each}
-								</select>
-							{:else}
-								<input id="nellie-ch" type="text" class="field-input font-mono"
-									bind:value={$nellieSegParams.channel_suffix}
-									placeholder="e.g. C1, mito" />
-							{/if}
-						</div>
-
-						<!-- Device -->
-						<div class="nellie-sub">
-							<label class="field-label font-ui" for="nellie-device">Device</label>
-							<select id="nellie-device" class="field-input font-ui" bind:value={$nellieSegParams.device}>
-								<option value="gpu">GPU (CUDA)</option>
-								<option value="auto">Auto</option>
-								<option value="cpu">CPU</option>
-							</select>
-						</div>
-
-						<!-- Feature levels -->
-						<div class="nellie-sub">
-							<label class="field-label font-ui">Features</label>
-							<div class="nellie-checks">
-								<label class="toggle-row font-ui">
-									<input type="checkbox" bind:checked={$nellieSegParams.include_organelle} />
-									<span>Organelle morphology</span>
-								</label>
-								<label class="toggle-row font-ui">
-									<input type="checkbox" bind:checked={$nellieSegParams.include_branch} />
-									<span>Network / branch metrics</span>
-								</label>
-							</div>
-						</div>
-
-						<!-- Advanced -->
-						<details class="nellie-details">
-							<summary class="nellie-summary font-ui" onclick={(e) => { nellieAdvExpanded = !(e.currentTarget.parentElement as HTMLDetailsElement).open; }}>
-								Advanced &amp; pixel size
-							</summary>
-							<div class="nellie-advanced">
-								<label class="toggle-row font-ui">
-									<input type="checkbox" bind:checked={$nellieSegParams.remove_edges} />
-									<span>Remove edge organelles</span>
-								</label>
-								<label class="toggle-row font-ui">
-									<input type="checkbox" bind:checked={$nellieSegParams.otsu_thresh_intensity} />
-									<span>Otsu thresholding</span>
-								</label>
-								<label class="toggle-row font-ui">
-									<input type="checkbox" bind:checked={$nellieSegParams.low_memory} />
-									<span>Low-memory mode</span>
-								</label>
-								<div class="nellie-pixel-row">
-									<div class="nellie-px-field">
-										<label class="field-label font-ui">XY (µm)</label>
-										<input type="number" class="field-input font-mono"
-											bind:value={$nellieSegParams.pixel_size_xy}
-											placeholder="auto" step="0.001" min="0" />
-									</div>
-									<div class="nellie-px-field">
-										<label class="field-label font-ui">Z (µm)</label>
-										<input type="number" class="field-input font-mono"
-											bind:value={$nellieSegParams.pixel_size_z}
-											placeholder="2D" step="0.01" min="0" />
-									</div>
-									<div class="nellie-px-field">
-										<label class="field-label font-ui">T (s)</label>
-										<input type="number" class="field-input font-mono"
-											bind:value={$nellieSegParams.time_interval}
-											placeholder="static" step="1" min="0" />
-									</div>
-								</div>
-							</div>
-						</details>
-					{/if}
-				</div>
-			</div>
-
-			<!-- Per-condition overrides -->
-			{#if activeConditionNames.length > 1}
-				<details class="per-condition-section">
-					<summary class="per-condition-summary font-ui">
-						<Settings2 size={14} />
-						Per-Condition Settings
-						{#if Object.keys($conditionOverrides).length > 0}
-							<span class="override-count font-mono">{Object.keys($conditionOverrides).length} customized</span>
-						{/if}
-					</summary>
-					<div class="per-condition-grid">
-						{#each activeConditionNames as condName}
-							{@const hasOverride = !!$conditionOverrides[condName]}
-							<div class="per-condition-row" class:has-override={hasOverride}>
-								<div class="per-condition-header">
-									<label class="font-ui per-condition-name">{condName}</label>
-									<button class="btn-tiny font-ui" onclick={() => {
-										if (hasOverride) {
-											const copy = {...$conditionOverrides};
-											delete copy[condName];
-											$conditionOverrides = copy;
-										} else {
-											$conditionOverrides = {...$conditionOverrides, [condName]: {}};
-										}
-									}}>
-										{hasOverride ? 'Reset' : 'Customize'}
-									</button>
-								</div>
-								{#if hasOverride}
-									{@const globalSegSuffixes = $channelRoles.filter(r => r.useForSegmentation && !r.excluded).map(r => r.suffix)}
-									{@const condSegSuffixes = $conditionOverrides[condName]?.segmentation_suffixes ?? null}
-									<div class="per-condition-channels">
-										<label class="field-label font-ui">Seg Channels</label>
-										<div class="per-condition-ch-row">
-											{#each $channelRoles.filter(r => !r.excluded) as ch}
-												{@const isActive = condSegSuffixes ? condSegSuffixes.includes(ch.suffix) : globalSegSuffixes.includes(ch.suffix)}
-												<label class="per-condition-ch-label font-ui" style="border-left: 2px solid {ch.color}; padding-left: 4px;">
-													<input type="checkbox" checked={isActive}
-														onchange={() => {
-															const current = condSegSuffixes ?? [...globalSegSuffixes];
-															const next = isActive
-																? current.filter((s: string) => s !== ch.suffix)
-																: [...current, ch.suffix];
-															$conditionOverrides = {...$conditionOverrides, [condName]: {
-																...$conditionOverrides[condName],
-																segmentation_suffixes: next.length > 0 ? next : undefined
-															}};
-														}} />
-													{ch.name || ch.suffix}
-												</label>
-											{/each}
-										</div>
-									</div>
-									<div class="per-condition-fields">
-										<label class="field-label font-ui">Diameter</label>
-										<input type="number" class="field-input field-sm font-mono"
-											value={$conditionOverrides[condName]?.diameter ?? ''}
-											placeholder={String($segParams.diameter ?? 'auto')}
-											onchange={(e) => {
-												const v = e.currentTarget.value;
-												$conditionOverrides = {...$conditionOverrides, [condName]: {
-													...$conditionOverrides[condName],
-													diameter: v ? Number(v) : undefined
-												}};
-											}} />
-										<label class="field-label font-ui">Flow</label>
-										<input type="number" class="field-input field-sm font-mono" step="0.1"
-											value={$conditionOverrides[condName]?.flow_threshold ?? ''}
-											placeholder={String($segParams.flow_threshold)}
-											onchange={(e) => {
-												const v = e.currentTarget.value;
-												$conditionOverrides = {...$conditionOverrides, [condName]: {
-													...$conditionOverrides[condName],
-													flow_threshold: v ? Number(v) : undefined
-												}};
-											}} />
-										<label class="field-label font-ui">Min Size</label>
-										<input type="number" class="field-input field-sm font-mono"
-											value={$conditionOverrides[condName]?.min_size ?? ''}
-											placeholder={String($segParams.min_size)}
-											onchange={(e) => {
-												const v = e.currentTarget.value;
-												$conditionOverrides = {...$conditionOverrides, [condName]: {
-													...$conditionOverrides[condName],
-													min_size: v ? Number(v) : undefined
-												}};
-											}} />
-										<label class="field-label font-ui" title="Override Cellpose model for this condition">Model</label>
-										<select class="field-input field-sm font-mono"
-											value={$conditionOverrides[condName]?.model_type ?? ''}
-											onchange={(e) => {
-												const v = e.currentTarget.value;
-												$conditionOverrides = {...$conditionOverrides, [condName]: {
-													...$conditionOverrides[condName],
-													model_type: v || undefined
-												}};
-											}}>
-											<option value="">Global ({modelLabel})</option>
-											<!-- fine-tuned models only load as the global model -->
-											{#each buildModelOptions($conditionOverrides[condName]?.model_type, customModels, { includeCustom: false, globalModel: $segParams.model_type }) as opt}
-												<option value={opt.value}>{opt.label}</option>
-											{/each}
-										</select>
-										<label class="field-label font-ui" title="Gaussian pre-blur sigma — fills in hollow/ring-shaped nuclei (0 = off)">Pre-blur σ</label>
-										<input type="number" class="field-input field-sm font-mono" step="0.5" min="0"
-											value={$conditionOverrides[condName]?.pre_smooth_sigma ?? ''}
-											placeholder="0"
-											onchange={(e) => {
-												const v = e.currentTarget.value;
-												$conditionOverrides = {...$conditionOverrides, [condName]: {
-													...$conditionOverrides[condName],
-													pre_smooth_sigma: v ? Number(v) : undefined
-												}};
-											}} />
-									</div>
-								{/if}
-							</div>
-						{/each}
-					</div>
-				</details>
-			{/if}
-
-			{#if maskStatus && !$segRunning && !quantRunning}
-				{#if maskStatus.total_masks > 0}
-					<div class="mask-banner">
-						<Info size={14} />
-						<span class="font-ui">
-							{maskStatus.total_masks} mask{maskStatus.total_masks !== 1 ? 's' : ''} found
-							{#if !maskStatus.is_complete}
-								({maskStatus.expected_total - maskStatus.total_masks} remaining)
-							{/if}
-						</span>
-					</div>
-				{/if}
-				{#if maskStatus.has_results}
-					<div class="mask-banner results-banner">
-						<Info size={14} />
-						<span class="font-ui">
-							Results found ({maskStatus.results_n_cells} cells)
-							— <a href="/results">view results</a>
-						</span>
-					</div>
-				{/if}
-			{/if}
-
-			<div class="action-row">
-				<button
-					class="btn btn-primary font-ui"
-					onclick={handleRun}
-					disabled={$segRunning || quantRunning || !$sessionId || $projectAccess.readOnly}
-					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+<Workspace id="segment">
+	<WorkspaceDock id="segment" sides={['left', 'right']} data-testid="segment-dock">
+		<DockColumn id="left" size={300} min={240} max={440} collapsible label="Parameters">
+			<ParametersPanel bind:alsoQuantify {modelOptions} {markerSuffixes} />
+		</DockColumn>
+		<DockColumn id="centre" fill label="Preview">
+			<DockStack id="centre">
+				<Panel
+					id="preview"
+					title="Preview"
+					fill
+					meta={$segCompletedImages.length ? `${$segCompletedImages.length} images` : undefined}
+					data-testid="segment-preview"
 				>
-					<Play size={16} />
-					{alsoQuantify && $nellieSegParams.enabled ? 'Run Full Analysis' : alsoQuantify ? 'Run Analysis' : 'Run Segmentation'}
-				</button>
-				{#if maskStatus && maskStatus.total_masks > 0 && !$segRunning && !quantRunning}
-					<button
-						class="btn btn-secondary font-ui"
-						onclick={startQuantification}
-						disabled={!$sessionId || $projectAccess.readOnly}
-						title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-					>
-						<Calculator size={16} />
-						Quantify Existing Masks
-					</button>
-					{#if $nellieRunning}
-						<!-- While it waits for the GPU, the waiting state has the one Cancel. -->
-						{#if !nellieWaiting}
-							<button
-								class="btn btn-danger font-ui"
-								onclick={doNellieCancel}
-							>
-								<Square size={16} />
-								Cancel Nellie
-							</button>
-						{/if}
-					{:else}
-						<button
-							class="btn btn-secondary font-ui"
-							onclick={startNellie}
-							disabled={!$sessionId || $projectAccess.readOnly}
-							title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+					{#if !$sessionId}
+						<PanelState
+							state="empty"
+							empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}
 						>
-							<Activity size={16} />
-							Nellie from Masks
-						</button>
-					{/if}
-				{/if}
-				{#if $segRunning && !segWaiting}
-					<button class="btn btn-secondary font-ui" onclick={handleCancel}>
-						<Square size={16} />
-						Cancel
-					</button>
-				{/if}
-				{#if !$segRunning && $segWsStatus !== 'pending'}
-					<button class="btn btn-secondary font-ui" onclick={handleReset}>
-						<RotateCcw size={16} />
-						Reset
-					</button>
-				{/if}
-			</div>
-		</section>
-
-		<!-- Status / Preview Panel -->
-		<section class="panel preview-panel">
-			<h2 class="section-header">Analysis Status</h2>
-
-			{#if $segTaskId}
-				<TaskStatus
-					taskId={$segTaskId}
-					status={$segWsStatus}
-					progress={$segProgress}
-					message={$segMessage}
-					stage={$segStage}
-					elapsed={$segElapsed}
-					result={$segResult}
-					oncancelled={handleCancelledWaiting}
-				/>
-
-				<!-- Quantification status (chained) -->
-				{#if alsoQuantify && (quantStatus !== 'pending' || quantRunning)}
-					<div class="quant-status">
-						<h3 class="quant-status-header font-ui">
-							<Calculator size={14} />
-							Quantification
-						</h3>
-						{#if quantWaiting}
-							<GpuWait taskId={$quantTaskId} message={quantMessage} oncancelled={handleCancelledQuantWaiting} />
-						{:else if quantRunning}
-							<div class="quant-progress-row">
-								<div class="quant-progress-bar">
-									<div class="quant-progress-fill" style="width: {quantProgress}%"></div>
-								</div>
-								<span class="quant-progress-pct font-mono">{Math.round(quantProgress)}%</span>
-							</div>
-							<p class="quant-message font-ui">{quantMessage}</p>
-						{:else if quantStatus === 'complete'}
-							<p class="quant-done font-ui">
-								Quantification complete
-								{#if quantResult}
-									&mdash; {quantResult.total_cells} cells,
-									{quantResult.qc_rejected} QC rejected,
-									{quantResult.outliers_flagged} outliers flagged
-								{/if}
-							</p>
-						{:else if quantStatus === 'error'}
-							<p class="quant-error font-ui">{quantMessage}</p>
-						{/if}
-					</div>
-				{/if}
-
-				<!-- Nellie status (chained after seg+quant) -->
-				{#if $nellieRunning || $nellieStatus !== 'pending'}
-					<div class="quant-status">
-						<h3 class="quant-status-header font-ui">
-							<Activity size={14} />
-							Organelle Analysis (Nellie)
-						</h3>
-						{#if nellieWaiting}
-							<GpuWait taskId={$nellieTaskId} message={$nellieMessage} oncancelled={handleCancelledNellieWaiting} />
-						{:else if $nellieRunning}
-							<div class="quant-progress-row">
-								<div class="quant-progress-bar">
-									<div class="quant-progress-fill" style="width: {$nellieProgress}%"></div>
-								</div>
-								<span class="quant-progress-pct font-mono">{Math.round($nellieProgress)}%</span>
-							</div>
-							<p class="quant-message font-ui">{$nellieMessage}</p>
-						{:else if $nellieStatus === 'complete'}
-							<p class="quant-done font-ui">
-								Organelle analysis complete
-								{#if $nellieResult}
-									— {$nellieResult.total_cells} cells across {$nellieResult.conditions} conditions
-								{/if}
-							</p>
-						{:else if $nellieStatus === 'error'}
-							<p class="quant-error font-ui">{$nellieMessage}</p>
-						{/if}
-					</div>
-				{/if}
-
-				<!-- Segmentation Preview carousel -->
-				{#if $segCompletedImages.length > 0}
-					<div class="seg-preview">
-						<h3 class="seg-preview-header font-ui">
-							Segmentation Preview
-							<span class="seg-preview-count font-mono">{$segCompletedImages.length} images</span>
-							<span class="style-toggle">
-								{#each previewChannelOptions as ch}
-									<button class="style-btn font-ui" class:active={overlayBg === ch.suffix}
-										onclick={() => { overlayBg = ch.suffix; }}>{ch.label}</button>
+							{#snippet children()}{/snippet}
+						</PanelState>
+					{:else if $segCompletedImages.length === 0}
+						<PanelState state="empty" empty={{ title: 'No previews yet', body: 'Previews appear here as images finish.' }}>
+							{#snippet children()}{/snippet}
+						</PanelState>
+					{:else}
+						<div class="doc" role="tablist" aria-label="Conditions">
+							{#each previewConditions as cName (cName)}
+								<button
+									type="button"
+									role="tab"
+									class="doc-tab"
+									aria-selected={activeCondition === cName}
+									onclick={() => {
+										activeCondition = cName;
+										previewIndex = 0;
+									}}>{cName}</button
+								>
+							{/each}
+						</div>
+						<div class="tools cq-chrome">
+							<span class="seg-group" role="group" aria-label="Background channel">
+								{#each previewChannelOptions as ch (ch.suffix)}
+									<button type="button" class="seg-btn" aria-pressed={overlayBg === ch.suffix} onclick={() => (overlayBg = ch.suffix)}>{ch.label}</button>
 								{/each}
 							</span>
-							<span class="style-toggle">
-								<button class="style-btn font-ui" class:active={overlayStyle === 'filled'}
-									onclick={() => { overlayStyle = 'filled'; }}>Filled</button>
-								<button class="style-btn font-ui" class:active={overlayStyle === 'outline'}
-									onclick={() => { overlayStyle = 'outline'; }}>Outline</button>
+							<span class="seg-group" role="group" aria-label="Mask style">
+								<button type="button" class="seg-btn" aria-pressed={overlayStyle === 'filled'} onclick={() => (overlayStyle = 'filled')}>Filled</button>
+								<button type="button" class="seg-btn" aria-pressed={overlayStyle === 'outline'} onclick={() => (overlayStyle = 'outline')}>Outline</button>
 							</span>
 							{#if $nuclearSegAvailable}
-								<span class="style-toggle">
-									<button class="style-btn font-ui" class:active={previewMode === 'cells'}
-										onclick={() => previewMode = 'cells'}>Cells</button>
-									<button class="style-btn font-ui" class:active={previewMode === 'nuclei'}
+								<span class="seg-group" role="group" aria-label="Masks shown">
+									<button type="button" class="seg-btn" aria-pressed={previewMode === 'cells'} onclick={() => (previewMode = 'cells')}>Cells</button>
+									<button
+										type="button"
+										class="seg-btn"
+										aria-pressed={previewMode === 'nuclei'}
 										title="Nuclei found by Cellpose-SAM on the nuclear channel"
-										onclick={() => previewMode = 'nuclei'}>Nuclei</button>
+										onclick={() => (previewMode = 'nuclei')}>Nuclei</button
+									>
 								</span>
 							{/if}
-						</h3>
-
-						<!-- Condition tabs -->
-						{#if previewConditions.length > 1}
-							<div class="preview-tabs">
-								{#each previewConditions as cName}
-									<button class="preview-tab font-ui" class:active={activeCondition === cName}
-										onclick={() => { activeCondition = cName; previewIndex = 0; }}>
-										{cName}
-									</button>
-								{/each}
-							</div>
-						{/if}
-
-						<!-- Preview frame -->
-						<div class="preview-frame">
+						</div>
+						<div class="frame">
 							{#if previewSrc}
 								{#key previewSrc}
-									<img src={previewSrc} alt="{currentPreview?.condition}/{currentPreview?.baseName}" class="preview-img" />
+									<img src={previewSrc} alt="{currentPreview?.condition}/{currentPreview?.baseName}" />
 								{/key}
 							{/if}
 						</div>
-
-						<!-- Navigation -->
-						<div class="preview-nav">
-							<button class="icon-btn" onclick={prevPreview} disabled={previewIndex === 0}>
-								<ChevronLeft size={18} />
-							</button>
-							<span class="preview-label font-ui">
-								{currentPreview?.condition} / {currentPreview?.baseName}
-								<span class="preview-count font-mono">({previewIndex + 1}/{filteredImages.length})</span>
-							</span>
-							<button class="icon-btn" onclick={nextPreview} disabled={previewIndex >= filteredImages.length - 1}>
-								<ChevronRight size={18} />
-							</button>
-							<button
-								class="icon-btn folder-btn"
-								title="Open result folder"
-								onclick={() => {
-									if (currentPreview && $sessionId) {
-										openResultFolder($sessionId, currentPreview.condition, currentPreview.baseName);
-									}
-								}}
+						<div class="nav cq-chrome">
+							<IconButton label="Previous image" icon={ChevronLeft} disabled={previewIndex === 0} onclick={prevPreview} />
+							<span class="where">{currentPreview?.condition} / {currentPreview?.baseName}</span>
+							<span class="cq-mono count">{previewIndex + 1}/{filteredImages.length}</span>
+							<IconButton label="Next image" icon={ChevronRight} disabled={previewIndex >= filteredImages.length - 1} onclick={nextPreview} />
+							<span class="cq-ctx-grow"></span>
+							<IconButton
+								label="Open the result folder"
+								icon={FolderOpen}
 								disabled={!currentPreview}
-							>
-								<FolderOpen size={16} />
-							</button>
+								onclick={() => {
+									if (currentPreview && $sessionId) openResultFolder($sessionId, currentPreview.condition, currentPreview.baseName);
+								}}
+							/>
 						</div>
-					</div>
+					{/if}
+				</Panel>
+				{#if activeConditionNames.length > 1}
+					<OverridesTable conditions={activeConditionNames} {customModels} {modelLabel} />
 				{/if}
-
-				<details class="log-panel">
-					<summary class="log-summary font-ui">
-						Terminal Output {#if $segLogs.length > 0}<span class="log-count">{$segLogs.length} lines</span>{/if}
-					</summary>
-					<pre class="log-output font-mono" bind:this={logPre}>{$segLogs.length > 0 ? $segLogs.join('\n') : 'Waiting for output...'}</pre>
-				</details>
-
-			{:else}
-				<!-- Standalone quantification status (no seg task running) -->
-				{#if quantStatus !== 'pending' || quantRunning}
-					<div class="quant-status">
-						<h3 class="quant-status-header font-ui">
-							<Calculator size={14} />
-							Quantification
-						</h3>
-						{#if quantWaiting}
-							<GpuWait taskId={$quantTaskId} message={quantMessage} oncancelled={handleCancelledQuantWaiting} />
-						{:else if quantRunning}
-							<div class="quant-progress-row">
-								<div class="quant-progress-bar">
-									<div class="quant-progress-fill" style="width: {quantProgress}%"></div>
-								</div>
-								<span class="quant-progress-pct font-mono">{Math.round(quantProgress)}%</span>
-							</div>
-							<p class="quant-message font-ui">{quantMessage}</p>
-						{:else if quantStatus === 'complete'}
-							<p class="quant-done font-ui">
-								Quantification complete
-								{#if quantResult}
-									— {quantResult.total_cells} cells,
-									{quantResult.qc_rejected} QC rejected,
-									{quantResult.outliers_flagged} outliers flagged
+			</DockStack>
+		</DockColumn>
+		<DockColumn id="right" size={300} min={240} max={460} collapsible label="Status">
+			<Panel id="status" title="Status" fill data-testid="segment-status">
+				<div class="cq-scroll">
+					{#if maskStatus && !$segRunning && !quantRunning}
+						{#if maskStatus.total_masks > 0}
+							<Banner tone="info">
+								{maskStatus.total_masks} mask{maskStatus.total_masks !== 1 ? 's' : ''} found{#if !maskStatus.is_complete}
+									({maskStatus.expected_total - maskStatus.total_masks} remaining){/if}
+							</Banner>
+						{/if}
+						{#if maskStatus.has_results}
+							<Banner tone="info">
+								Results found ({maskStatus.results_n_cells} cells)
+								{#snippet action()}<Button variant="ghost" onclick={() => goto('/results')}>View results</Button>{/snippet}
+							</Banner>
+						{/if}
+					{/if}
+					{#if hasMasks}
+						<div class="cq-actions">
+							<Button icon={Calculator} onclick={startQuantification} disabled={!$sessionId || $projectAccess.readOnly} title={$projectAccess.readOnly ? 'Read-only project' : undefined}>
+								Quantify existing masks
+							</Button>
+							{#if $nellieRunning}
+								<!-- While it waits for the GPU, the waiting state has the one Cancel. -->
+								{#if !nellieWaiting}
+									<Button variant="danger" icon={Square} onclick={doNellieCancel}>Cancel Nellie</Button>
 								{/if}
-							</p>
-						{:else if quantStatus === 'error'}
-							<p class="quant-error font-ui">{quantMessage}</p>
-						{/if}
-
-						{#if $segLogs.length > 0}
-							<details class="log-panel" style="margin-top: 12px;" open>
-								<summary class="log-summary font-ui">
-									Terminal Output <span class="log-count">{$segLogs.length} lines</span>
-								</summary>
-								<pre class="log-output font-mono" bind:this={logPre}>{$segLogs.join('\n')}</pre>
-							</details>
-						{/if}
-					</div>
-				{/if}
-
-				<!-- Standalone nellie status -->
-				{#if $nellieRunning || $nellieStatus !== 'pending'}
-					<div class="quant-status">
-						<h3 class="quant-status-header font-ui">
-							<Activity size={14} />
-							Organelle Analysis (Nellie)
-						</h3>
-						{#if nellieWaiting}
-							<GpuWait taskId={$nellieTaskId} message={$nellieMessage} oncancelled={handleCancelledNellieWaiting} />
-						{:else if $nellieRunning}
-							<div class="quant-progress-row">
-								<div class="quant-progress-bar">
-									<div class="quant-progress-fill" style="width: {$nellieProgress}%"></div>
-								</div>
-								<span class="quant-progress-pct font-mono">{Math.round($nellieProgress)}%</span>
-							</div>
-							<p class="quant-message font-ui">{$nellieMessage}</p>
-						{:else if $nellieStatus === 'complete'}
-							<p class="quant-done font-ui">
-								Organelle analysis complete
-								{#if $nellieResult}
-									— {$nellieResult.total_cells} cells across {$nellieResult.conditions} conditions
-								{/if}
-							</p>
-						{:else if $nellieStatus === 'error'}
-							<p class="quant-error font-ui">{$nellieMessage}</p>
-						{/if}
-						{#if $segLogs.length > 0}
-							<details class="log-panel" style="margin-top: 12px;" open>
-								<summary class="log-summary font-ui">
-									Terminal Output <span class="log-count">{$segLogs.length} lines</span>
-								</summary>
-								<pre class="log-output font-mono" bind:this={logPre}>{$segLogs.join('\n')}</pre>
-							</details>
-						{/if}
-					</div>
-				{/if}
-
-				{#if quantStatus === 'pending' && !quantRunning && !$nellieRunning && $nellieStatus === 'pending'}
-					<div class="preview-area">
-						<div class="placeholder font-ui">
-							<Microscope size={48} strokeWidth={1} />
-							<p>Configure parameters and run segmentation</p>
-							<p class="hint">Cellpose will detect cells across all loaded conditions</p>
+							{:else}
+								<Button icon={Activity} onclick={startNellie} disabled={!$sessionId || $projectAccess.readOnly} title={$projectAccess.readOnly ? 'Read-only project' : undefined}>
+									Nellie from masks
+								</Button>
+							{/if}
 						</div>
-					</div>
-				{/if}
-			{/if}
-		</section>
-	</div>
-</div>
+					{/if}
+
+					{#if $segTaskId}
+						<div class="cq-section">Segmentation</div>
+						<div class="job">
+							<TaskStatus
+								taskId={$segTaskId}
+								status={$segWsStatus}
+								progress={$segProgress}
+								message={$segMessage}
+								stage={$segStage}
+								elapsed={$segElapsed}
+								result={$segResult}
+								oncancelled={handleCancelledWaiting}
+							/>
+						</div>
+					{/if}
+
+					{#if showQuant}
+						<div class="cq-section"><Calculator size={12} aria-hidden="true" />Quantification</div>
+						<div class="job">
+							{#if quantWaiting}
+								<GpuWait taskId={$quantTaskId} message={quantMessage} oncancelled={handleCancelledQuantWaiting} />
+							{:else if quantRunning}
+								{@render progress(quantProgress, 'Quantification progress')}
+								<p class="msg">{quantMessage}</p>
+							{:else if quantStatus === 'complete'}
+								<p class="msg done">
+									Quantification complete
+									{#if quantResult}
+										— {quantResult.total_cells} cells, {quantResult.qc_rejected} QC rejected, {quantResult.outliers_flagged} outliers flagged
+									{/if}
+								</p>
+							{:else if quantStatus === 'error'}
+								<p class="msg quant-error">{quantMessage}</p>
+							{/if}
+						</div>
+					{/if}
+
+					{#if showNellie}
+						<div class="cq-section"><Activity size={12} aria-hidden="true" />Organelle analysis (Nellie)</div>
+						<div class="job">
+							{#if nellieWaiting}
+								<GpuWait taskId={$nellieTaskId} message={$nellieMessage} oncancelled={handleCancelledNellieWaiting} />
+							{:else if $nellieRunning}
+								{@render progress($nellieProgress, 'Nellie progress')}
+								<p class="msg">{$nellieMessage}</p>
+							{:else if $nellieStatus === 'complete'}
+								<p class="msg done">
+									Organelle analysis complete
+									{#if $nellieResult}
+										— {$nellieResult.total_cells} cells across {$nellieResult.conditions} conditions
+									{/if}
+								</p>
+							{:else if $nellieStatus === 'error'}
+								<p class="msg quant-error">{$nellieMessage}</p>
+							{/if}
+						</div>
+					{/if}
+
+					{#if idle}
+						<p class="cq-note">Set the parameters, then press {runLabel}. Cellpose segments every active condition.</p>
+					{/if}
+
+					{#if $segTaskId || $segLogs.length > 0}
+						<details class="log" open={!$segTaskId}>
+							<summary class="cq-section">Terminal output<span class="meta">{$segLogs.length} lines</span></summary>
+							<pre class="cq-mono" bind:this={logPre}>{$segLogs.length > 0 ? $segLogs.join('\n') : 'Waiting for output…'}</pre>
+						</details>
+					{/if}
+				</div>
+			</Panel>
+		</DockColumn>
+	</WorkspaceDock>
+</Workspace>
 
 <style>
-	.page-segmentation {
-		max-width: 1200px;
-	}
-
-	.two-col {
-		display: grid;
-		grid-template-columns: 380px 1fr;
-		gap: 24px;
-		align-items: start;
-	}
-
-	.panel {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		padding: 24px;
-		box-shadow: var(--shadow-card);
-		transition: var(--transition-theme);
-	}
-
-	:global(.dark) .panel {
-		box-shadow: none;
-	}
-
-	.form-grid {
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
-	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-
-	.field-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--text);
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	:global(.dark) .field-label {
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		font-size: 11px;
-	}
-
-	.field-input {
-		padding: 10px 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 13px;
-	}
-
-	.field-input:focus {
-		border-color: var(--accent);
-		outline: none;
-		box-shadow: 0 0 0 3px var(--accent-soft);
-	}
-
-	.range-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-
-	.field-range {
-		flex: 1;
-		accent-color: var(--accent);
-	}
-
-	.field-value {
-		font-size: 12px;
-		color: var(--accent);
-		min-width: 36px;
-		text-align: right;
-	}
-
-	.field-hint {
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
-	.action-row {
-		display: flex;
-		gap: 10px;
-		margin-top: 24px;
-	}
-
-	.btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 10px 20px;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		border: none;
-	}
-
-	.btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.btn-primary {
-		background: var(--accent);
-		color: white;
-	}
-
-	:global(.dark) .btn-primary {
-		color: #000;
-	}
-
-	.btn-primary:hover:not(:disabled) {
-		filter: brightness(1.1);
-		transform: translateY(-1px);
-	}
-
-	.btn-secondary {
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-
-	.btn-secondary:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.preview-panel {
-		min-height: 400px;
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
-
-	.preview-area {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.placeholder {
-		text-align: center;
-		color: var(--text-faint);
-	}
-
-	.placeholder p {
-		margin-top: 12px;
-		font-size: 13px;
-	}
-
-	.placeholder .hint {
-		font-size: 11px;
-		margin-top: 4px;
-	}
-
-	/* ── Segmentation preview ──────────────────────────── */
-
-	.seg-preview {
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 12px;
-	}
-
-	.seg-preview-header {
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0 0 10px;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.seg-preview-count {
-		font-weight: 400;
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
-	.style-toggle {
-		margin-left: auto;
-		display: flex;
-		gap: 1px;
-		background: var(--border);
-		border-radius: var(--radius-sm);
+	.summary {
+		color: var(--cq-muted);
+		min-width: 0;
 		overflow: hidden;
+		text-overflow: ellipsis;
 	}
-
-	.style-btn {
-		background: var(--bg-elevated);
-		border: none;
-		padding: 3px 10px;
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-
-	.style-btn:hover {
-		color: var(--text);
-	}
-
-	.style-btn.active {
-		background: var(--accent);
-		color: white;
-	}
-
-	:global(.dark) .style-btn.active {
-		color: #000;
-	}
-
-	.preview-tabs {
-		display: flex;
-		gap: 1px;
-		margin-bottom: 8px;
-		border-bottom: 1px solid var(--border);
-	}
-
-	.preview-tab {
-		background: none;
-		border: none;
-		padding: 5px 12px;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text-muted);
-		cursor: pointer;
-		border-bottom: 2px solid transparent;
-		transition: all var(--transition-fast);
-	}
-
-	.preview-tab:hover {
-		color: var(--text);
-	}
-
-	.preview-tab.active {
-		color: var(--accent);
-		border-bottom-color: var(--accent);
-	}
-
-	.preview-frame {
-		background: #000;
-		border-radius: var(--radius-md);
-		overflow: hidden;
-		position: relative;
-		aspect-ratio: 4 / 3;
-	}
-
-	.preview-img {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-	}
-
-	.preview-nav {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 10px;
-		margin-top: 8px;
-	}
-
-	.preview-label {
-		font-size: 12px;
-		color: var(--text);
-		text-align: center;
-	}
-
-	.preview-count {
-		color: var(--text-muted);
-		font-size: 11px;
-	}
-
-	.icon-btn {
-		background: none;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		padding: 4px;
-		display: inline-flex;
-		align-items: center;
-		border-radius: var(--radius-sm);
-	}
-
-	.icon-btn:hover:not(:disabled) {
-		color: var(--accent);
-		background: var(--accent-soft);
-	}
-
-	.icon-btn:disabled {
-		opacity: 0.3;
-		cursor: not-allowed;
-	}
-
-	.folder-btn {
-		margin-left: 8px;
-	}
-
-	/* ── Log panel ──────────────────────────────────────── */
-
-	.log-panel {
-		margin-top: 16px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		overflow: hidden;
-	}
-
-	.log-summary {
-		padding: 10px 14px;
-		cursor: pointer;
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		user-select: none;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.log-summary:hover {
-		color: var(--accent);
-	}
-
-	.log-count {
-		font-weight: 400;
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
-	.log-output {
-		max-height: 320px;
-		overflow-y: auto;
-		padding: 12px 14px;
-		margin: 0;
-		font-size: 12px;
-		line-height: 1.5;
-		color: #d4d4d4;
-		background: #1e1e1e;
-		border-top: 1px solid var(--border);
-		white-space: pre-wrap;
-		word-break: break-all;
-	}
-
-	/* ── Mask status banner ───────────────────────────── */
-
-	.mask-banner {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 10px 14px;
-		background: var(--accent-soft);
-		border: 1px solid var(--accent);
-		border-radius: var(--radius-md);
-		font-size: 12px;
-		color: var(--accent);
-		margin-top: 4px;
-	}
-
-	.results-banner {
-		background: rgba(76, 175, 80, 0.08);
-		border-color: rgba(76, 175, 80, 0.4);
-		color: #4caf50;
-	}
-
-	.results-banner a {
-		color: inherit;
-		text-decoration: underline;
-	}
-
-	/* ── Quantify toggle + chained status ──────────────── */
-
-	.divider {
-		height: 1px;
-		background: var(--border);
-		margin: 4px 0;
-	}
-
-	.quantify-toggle {
-		color: var(--accent) !important;
-	}
-
-	.marker-list {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-		margin-top: 2px;
-	}
-
-	.marker-tag {
-		font-size: 10px;
-		padding: 2px 8px;
-		background: var(--accent-soft);
-		color: var(--accent);
-		border-radius: var(--radius-pill);
-	}
-
-	.quant-status {
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 12px;
-		margin-top: 12px;
-	}
-
-	.quant-status-header {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--accent);
-		margin: 0 0 10px;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.quant-progress-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-
-	.quant-progress-bar {
-		flex: 1;
-		height: 6px;
-		background: var(--border);
-		border-radius: 3px;
-		overflow: hidden;
-	}
-
-	.quant-progress-fill {
-		height: 100%;
-		background: var(--accent);
-		border-radius: 3px;
-		transition: width 0.3s ease;
-	}
-
-	.quant-progress-pct {
-		font-size: 11px;
-		color: var(--text-muted);
-		min-width: 36px;
-		text-align: right;
-	}
-
-	.quant-message {
-		font-size: 11px;
-		color: var(--text-muted);
-		margin: 6px 0 0;
-	}
-
-	.quant-done {
-		font-size: 12px;
-		color: var(--accent);
-		margin: 0;
-	}
-
-	.quant-error {
-		font-size: 12px;
-		color: #e44;
-		margin: 0;
-	}
-
-	/* ── Confirm dialog summary ────────────────────────── */
-
+	/* The confirmation body (portalled into the dialog). */
 	.confirm-summary {
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: var(--cq-s4);
 	}
-
 	.confirm-notice {
-		font-size: 12px;
-		color: var(--accent);
-		padding: 8px 12px;
-		background: var(--accent-soft);
-		border-radius: var(--radius-md);
-		border: 1px solid var(--accent);
+		color: var(--cq-warn);
 	}
-
-	.confirm-section {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
 	.confirm-label {
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
+		margin-bottom: 3px;
+		color: var(--cq-faint-aa);
 	}
-
 	.confirm-tags {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px;
 	}
-
 	.confirm-tag {
-		font-size: 11px;
-		padding: 2px 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-pill);
-		background: var(--bg);
-		font-family: var(--font-mono);
+		padding: 1px 6px;
+		border-radius: var(--cq-r-xs);
+		background: var(--cq-p3);
+		color: var(--cq-ink);
 	}
-
-	.cond-tag {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
 	.confirm-detail {
-		font-size: 12px;
-		color: var(--text-muted);
+		color: var(--cq-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 	}
 
-	/* ── Per-condition settings ──────────────────────────── */
-
-	.per-condition-section {
-		margin-top: 16px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+	.doc {
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: var(--cq-h-doc);
+		padding: 0 6px;
+		background: var(--cq-p0);
+		flex: none;
 		overflow: hidden;
 	}
-
-	.per-condition-summary {
-		padding: 10px 14px;
-		cursor: pointer;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text-muted);
+	.doc-tab {
+		height: 24px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: var(--cq-r-md) var(--cq-r-md) 0 0;
+		background: var(--cq-p1);
+		color: var(--cq-muted);
+		font: inherit;
+		white-space: nowrap;
+		cursor: default;
+	}
+	.doc-tab[aria-selected='true'] {
+		background: var(--cq-bg);
+		color: var(--cq-ink);
+	}
+	.doc-tab:focus-visible,
+	.seg-btn:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
+	}
+	.tools {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		user-select: none;
+		gap: var(--cq-s5);
+		height: 28px;
+		padding: 0 var(--cq-s4);
+		background: var(--cq-bg);
+		border-bottom: 1px solid var(--cq-line-2);
+		flex: none;
+		overflow: hidden;
 	}
-
-	.per-condition-summary:hover {
-		color: var(--text);
-	}
-
-	.override-count {
-		font-size: 10px;
-		font-weight: 400;
-		color: var(--accent);
-		margin-left: auto;
-	}
-
-	.per-condition-grid {
-		padding: 8px 14px 14px;
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.per-condition-row {
-		padding: 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-	}
-
-	.per-condition-row.has-override {
-		border-color: var(--accent);
-		background: var(--accent-soft);
-	}
-
-	.per-condition-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-
-	.per-condition-name {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text);
-	}
-
-	.btn-tiny {
-		font-size: 10px;
-		padding: 2px 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		background: var(--bg-elevated);
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-
-	.btn-tiny:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.per-condition-channels {
-		margin-bottom: 6px;
-	}
-
-	.per-condition-channels .field-label {
-		margin-bottom: 4px;
-	}
-
-	.per-condition-ch-row {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px 10px;
-	}
-
-	.per-condition-ch-label {
+	.seg-group {
 		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		font-size: 11px;
-		color: var(--text);
-		cursor: pointer;
+		padding: 1px;
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p0);
 	}
-
-	.per-condition-ch-label input[type="checkbox"] {
-		accent-color: var(--accent);
-		width: 13px;
-		height: 13px;
-		cursor: pointer;
+	.seg-btn {
+		height: 19px;
+		padding: 0 8px;
+		border: 0;
+		border-radius: var(--cq-r-xs);
+		background: transparent;
+		color: var(--cq-muted);
+		font: inherit;
+		white-space: nowrap;
+		cursor: default;
 	}
-
-	.per-condition-fields {
+	.seg-btn[aria-pressed='true'] {
+		background: var(--cq-p3);
+		color: var(--cq-ink);
+	}
+	.frame {
+		flex: 1;
+		min-height: 0;
 		display: grid;
-		grid-template-columns: auto 1fr;
-		gap: 4px 8px;
-		margin-top: 8px;
-		align-items: center;
+		place-items: center;
+		background: var(--cq-canvas);
+		overflow: hidden;
 	}
-
-	.field-sm {
-		padding: 4px 8px;
-		font-size: 12px;
+	.frame img {
+		max-width: 100%;
+		max-height: 100%;
+		object-fit: contain;
 	}
-
-	@media (max-width: 900px) {
-		.two-col {
-			grid-template-columns: 1fr;
-		}
-	}
-
-	/* ── Nellie sub-controls ──────────────────────────────── */
-
-	.nellie-sub {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		margin-top: 8px;
-		padding-left: 22px;
-	}
-
-	.nellie-checks {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-
-	.toggle-row {
+	.nav {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		font-size: 12px;
-		color: var(--text);
-		cursor: pointer;
+		gap: var(--cq-s3);
+		height: 28px;
+		padding: 0 var(--cq-s3);
+		border-top: 1px solid var(--cq-gutter);
+		flex: none;
+		overflow: hidden;
 	}
-
-	.toggle-row input[type='checkbox'] {
-		accent-color: var(--accent);
+	.where {
+		color: var(--cq-ink);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
-
-	.nellie-details {
-		margin-top: 8px;
-		padding-left: 22px;
+	.count {
+		color: var(--cq-faint-aa);
 	}
-
-	.nellie-summary {
-		font-size: 11px;
-		color: var(--text-muted);
-		cursor: pointer;
-		user-select: none;
+	.job {
+		padding: var(--cq-s3) var(--cq-s4);
+	}
+	.msg {
+		margin: var(--cq-s2) 0 0;
+		color: var(--cq-muted);
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+	.msg.done {
+		color: var(--cq-ok);
+	}
+	.quant-error {
+		color: var(--cq-bad);
+	}
+	.bar-row {
+		display: flex;
+		align-items: center;
+		gap: var(--cq-s3);
+	}
+	.bar {
+		flex: 1;
+		height: 4px;
+		border-radius: 2px;
+		background: var(--cq-p3);
+		overflow: hidden;
+	}
+	.fill {
+		display: block;
+		height: 100%;
+		background: var(--cq-accent);
+	}
+	.pct {
+		color: var(--cq-muted);
+	}
+	.log summary {
 		list-style: none;
+		cursor: default;
 	}
-
-	.nellie-summary:hover {
-		color: var(--accent);
-	}
-
-	.nellie-advanced {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		margin-top: 8px;
-		padding: 10px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-	}
-
-	.nellie-pixel-row {
-		display: grid;
-		grid-template-columns: 1fr 1fr 1fr;
-		gap: 8px;
-		margin-top: 4px;
-	}
-
-	.nellie-px-field {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
+	.log pre {
+		margin: 0;
+		max-height: 260px;
+		overflow: auto;
+		padding: var(--cq-s3) var(--cq-s4);
+		background: var(--cq-p0);
+		color: var(--cq-muted);
+		white-space: pre-wrap;
+		user-select: text;
 	}
 </style>

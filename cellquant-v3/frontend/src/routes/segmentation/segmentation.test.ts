@@ -45,6 +45,10 @@ import {
 	nellieRunning, nellieTaskId, nellieStage, nellieMessage, nellieStatus
 } from '$stores/segmentation';
 import Page from './+page.svelte';
+import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
+import { runCommand } from '$lib/shell/commands';
+import { getControl } from '$lib/shell/controls';
+import { get } from 'svelte/store';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const WAITING = 'Waiting for GPU — in use by alice';
@@ -54,7 +58,7 @@ describe('segmentation page', () => {
 	let app: ReturnType<typeof mount>;
 
 	const render = () => {
-		app = mount(Page, { target });
+		app = mount(WithContextBar, { target, props: { page: Page } });
 		flushSync();
 	};
 	const buttonByText = (text: string) =>
@@ -284,5 +288,58 @@ describe('segmentation page', () => {
 		nellieStage.set('');
 		nellieMessage.set('');
 		nellieTaskId.set(null);
+	});
+
+	it('Ctrl+R (the run.main command) opens the Run Analysis confirmation', async () => {
+		render();
+		expect(await runCommand('run.main')).toBe(true);
+		await tick();
+		flushSync();
+		const dialog = document.querySelector('[role="alertdialog"]')!;
+		expect(dialog).not.toBeNull();
+		expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toContain('Run Analysis');
+		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+		flushSync();
+	});
+
+	it('parameters carry their knowledge-base ids as anchors and registered controls', () => {
+		render();
+		for (const id of ['segmentation.model_type', 'segmentation.diameter', 'segmentation.flow_threshold',
+			'segmentation.cellprob_threshold', 'segmentation.min_size', 'segmentation.use_gpu', 'segmentation.run'])
+			expect(target.querySelector(`[data-cq-control="${id}"]`), id).not.toBeNull();
+		const flow = getControl('segmentation.flow_threshold')!;
+		expect(flow.get!()).toBe(get(segParams).flow_threshold);
+		flow.set!(0.8);
+		expect(get(segParams).flow_threshold).toBe(0.8);
+		flow.set!(0.4);
+	});
+
+	it('a typed flow threshold with a comma is refused and never sent', () => {
+		render();
+		const input = target.querySelector<HTMLInputElement>('[data-cq-control="segmentation.flow_threshold"] input')!;
+		const before = get(segParams).flow_threshold;
+		input.value = '0,6';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+		flushSync();
+		expect(get(segParams).flow_threshold).toBe(before);
+		expect(target.textContent).toContain('Use a dot for decimals');
+	});
+
+	it('without a project the empty state links to Setup', () => {
+		sessionId.set(null);
+		render();
+		const preview = target.querySelector('[data-testid=segment-preview]')!;
+		expect(preview.textContent).toContain('Open an experiment folder in Setup first.');
+		expect([...preview.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Go to Setup')).toBe(true);
+	});
+
+	it('the page renders inside <Workspace id="segment"> with its panels', () => {
+		render();
+		expect(target.querySelector('.cq-workspace[data-workspace=segment]')).not.toBeNull();
+		for (const id of ['segment-parameters', 'segment-preview', 'segment-status'])
+			expect(target.querySelector(`[data-testid=${id}]`), id).not.toBeNull();
+		for (const legacy of ['.section-header', '.panel', '.btn-primary', '.form-grid'])
+			expect(target.querySelector(legacy), legacy).toBeNull();
 	});
 });
