@@ -8,6 +8,8 @@
 	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
 	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantRunChoices } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
+	import EditedMasksDialog from '$lib/components/editor/EditedMasksDialog.svelte';
+	import { EditedMasksError, type EditedImage } from '$api/client';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
 	import {
@@ -330,7 +332,17 @@
 		}, 3000);
 	}
 
-	async function doRun(skipExisting: boolean) {
+	// A run refused because it would overwrite hand-edited masks: the person
+	// chooses, for this run only, then the same run is submitted again.
+	let editedPrompt = $state<{ count: number; edited: EditedImage[]; skipExisting: boolean } | null>(null);
+
+	function chooseEdited(choice: 'skip' | 'overwrite' | null) {
+		const prompt = editedPrompt;
+		editedPrompt = null;
+		if (prompt && choice) doRun(prompt.skipExisting, choice);
+	}
+
+	async function doRun(skipExisting: boolean, edited?: 'skip' | 'overwrite') {
 		if (!$sessionId) return;
 		$segRunning = true;
 		$segProgress = 0;
@@ -373,6 +385,7 @@
 				skip_existing: skipExisting,
 				segmentation_suffixes: userSegSuffixes.length > 0 ? userSegSuffixes : null,
 				condition_overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+				...(edited ? { edited } : {}),
 			} as any);
 			$segTaskId = task_id;
 			_segTaskId = task_id;
@@ -383,6 +396,13 @@
 			startSegPoll(task_id);
 		} catch (e) {
 			$segRunning = false;
+			if (e instanceof EditedMasksError) {
+				// Nothing was queued: back to idle, and ask.
+				$segWsStatus = 'pending';
+				$segMessage = '';
+				editedPrompt = { count: e.edited_count, edited: e.edited, skipExisting };
+				return;
+			}
 			$segWsStatus = 'error';
 			$segMessage = e instanceof Error ? e.message : 'Failed to start segmentation';
 			disconnectWebSocket();
@@ -711,6 +731,9 @@
 		</div>
 	{/snippet}
 </ConfirmDialog>
+
+<EditedMasksDialog open={editedPrompt !== null} count={editedPrompt?.count ?? 0}
+	edited={editedPrompt?.edited ?? []} onchoose={chooseEdited} />
 
 <div class="page-segmentation">
 	<div class="two-col">

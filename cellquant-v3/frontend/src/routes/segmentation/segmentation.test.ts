@@ -44,6 +44,7 @@ import {
 	resetSegState, segParams, segRunning, segTaskId, segWsStatus, segMessage,
 	nellieRunning, nellieTaskId, nellieStage, nellieMessage, nellieStatus
 } from '$stores/segmentation';
+import { EditedMasksError } from '$api/client';
 import Page from './+page.svelte';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -230,6 +231,93 @@ describe('segmentation page', () => {
 		const body = await runAndConfirm();
 		segParams.update((p) => ({ ...p, model_type: 'cpsam' }));
 		expect(body.custom_model_path).toBe('C:\\Saini Lab\\models\\senescent_v2\\model');
+	});
+
+	describe('masks edited by hand', () => {
+		const EDITED = [
+			{ condition: 'c1', base_name: 'A1' },
+			{ condition: '<b>c2</b>', base_name: 'A 2' }
+		];
+
+		/** Run Analysis, confirm, and have the engine refuse with edited_masks once. */
+		async function runIntoEditedPrompt() {
+			runSegMock.mockReset();
+			runSegMock
+				.mockRejectedValueOnce(new EditedMasksError(2, EDITED))
+				.mockResolvedValue({ task_id: 'seg-2' });
+			render();
+			buttonByText('Run Analysis')!.click();
+			await tick();
+			flushSync();
+			const confirm = target.querySelector('.dialog-card')!;
+			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+			await tick();
+			await tick();
+			flushSync();
+			return target.querySelector('.edited-masks') as HTMLElement;
+		}
+		const inDialog = (d: HTMLElement, text: string) =>
+			[...d.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
+
+		it('segmentation 409 edited_masks opens the confirm with Skip as default', async () => {
+			const dialog = await runIntoEditedPrompt();
+			expect(dialog).not.toBeNull();
+			expect(dialog.textContent).toContain('2 image(s) have masks edited by hand.');
+			expect(dialog.textContent).toContain('c1 / A1');
+			expect(dialog.textContent).toContain('<b>c2</b> / A 2');      // text, not markup
+			expect(dialog.querySelector('b')).toBeNull();
+			expect(document.activeElement?.textContent?.trim()).toBe('Skip edited images');
+			expect(runSegMock).toHaveBeenCalledTimes(1);
+			expect(runSegMock.mock.calls[0][1]).not.toHaveProperty('edited');
+			inDialog(dialog, 'Skip edited images').click();
+			await tick();
+			flushSync();
+			expect(runSegMock).toHaveBeenCalledTimes(2);
+			expect(runSegMock.mock.calls[1][1].edited).toBe('skip');
+			expect(target.querySelector('.edited-masks')).toBeNull();
+		});
+
+		it('choosing Overwrite resubmits with edited: "overwrite"; Cancel submits nothing', async () => {
+			let dialog = await runIntoEditedPrompt();
+			inDialog(dialog, 'Overwrite edits…').click();
+			flushSync();
+			expect(runSegMock).toHaveBeenCalledTimes(1);               // a second, deliberate step
+			expect(dialog.textContent).toContain('Overwrite the hand edits of 2 image(s)?');
+			expect(document.activeElement?.textContent?.trim()).toBe('Back');
+			inDialog(dialog, 'Overwrite 2 edited image(s)').click();
+			await tick();
+			flushSync();
+			expect(runSegMock).toHaveBeenCalledTimes(2);
+			expect(runSegMock.mock.calls[1][1].edited).toBe('overwrite');
+			unmount(app);
+			resetSegState();
+
+			dialog = await runIntoEditedPrompt();
+			inDialog(dialog, 'Cancel').click();
+			await tick();
+			flushSync();
+			expect(runSegMock).toHaveBeenCalledTimes(1);
+			expect(target.querySelector('.edited-masks')).toBeNull();
+		});
+
+		it('the choice is not remembered: the next run asks the engine without one', async () => {
+			const dialog = await runIntoEditedPrompt();
+			inDialog(dialog, 'Overwrite edits…').click();
+			flushSync();
+			inDialog(dialog, 'Overwrite 2 edited image(s)').click();
+			await tick();
+			flushSync();
+			segRunning.set(false);
+			flushSync();
+			buttonByText('Run Analysis')!.click();
+			await tick();
+			flushSync();
+			const confirm = target.querySelector('.dialog-card')!;
+			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+			await tick();
+			expect(runSegMock).toHaveBeenCalledTimes(3);
+			expect(runSegMock.mock.calls[2][1]).not.toHaveProperty('edited');
+		});
 	});
 
 	it('leaves the run button enabled for a writable project', () => {

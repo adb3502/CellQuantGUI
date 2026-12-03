@@ -464,14 +464,62 @@ export async function getImageMetadata(
 
 // ── Segmentation ─────────────────────────────────────────
 
+/** An image whose masks were edited by hand in the editor. */
+export interface EditedImage {
+	condition: string;
+	base_name: string;
+}
+
+/**
+ * The segmentation run was refused because it would overwrite masks edited
+ * in the editor: the person must choose, for this run, `skip` or `overwrite`.
+ */
+export class EditedMasksError extends ApiError {
+	constructor(
+		public edited_count: number,
+		public edited: EditedImage[]
+	) {
+		super(409, `${edited_count} image(s) have masks edited by hand.`);
+		this.name = 'EditedMasksError';
+	}
+}
+
+/**
+ * Start a segmentation run. When it would overwrite masks edited in the
+ * editor and `edited` is not given, rejects with {@link EditedMasksError}
+ * (an `ApiError(409)` carrying `edited_count` and `edited`); nothing runs.
+ */
 export async function runSegmentation(
 	sessionId: string,
-	params: SegmentationParams
+	params: SegmentationParams & { edited?: 'overwrite' | 'skip' }
 ): Promise<{ task_id: string }> {
-	return request(`/segmentation/run`, {
+	const res = await engineFetch(`/segmentation/run`, {
 		method: 'POST',
+		headers: { 'Content-Type': 'application/json', ...authHeaders() },
 		body: JSON.stringify({ session_id: sessionId, ...params })
 	});
+	if (res.status === 409) {
+		const text = await res.text();
+		let body: { detail?: unknown; edited_count?: unknown; edited?: unknown } | null = null;
+		try {
+			body = JSON.parse(text);
+		} catch {
+			body = null;
+		}
+		if (body?.detail === 'edited_masks' && typeof body.edited_count === 'number' && Array.isArray(body.edited)) {
+			const edited = body.edited
+				.filter((e): e is EditedImage => typeof e?.condition === 'string' && typeof e?.base_name === 'string')
+				.map((e) => ({ condition: e.condition, base_name: e.base_name }));
+			throw new EditedMasksError(body.edited_count, edited);
+		}
+		throw refusal(409, text, false);
+	}
+	if (!res.ok) {
+		const text = await res.text();
+		if (res.status === 423) throw refusal(423, text, false);
+		throw new ApiError(res.status, text);
+	}
+	return res.json();
 }
 
 export async function getSegmentationStatus(taskId: string): Promise<SegmentationStatus> {
@@ -713,6 +761,34 @@ export async function runQuantification(
 		method: 'POST',
 		body: JSON.stringify({ session_id: sessionId, ...params })
 	});
+}
+
+/** Results out of date after mask edits (desktop app only: 404 in the browser). */
+export interface StaleResults {
+	ctcf: { condition: string; base_name: string; kinds: ('cell' | 'nuclear')[] }[];
+	video: { condition: string; base_name: string }[];
+	ctcf_update: 'partial' | 'full' | 'unavailable';
+	video_update: 'partial' | 'full' | 'unavailable';
+}
+
+export async function getStaleResults(sessionId: string): Promise<StaleResults> {
+	return request(`/editor/${sessionId}/stale`, undefined, QUIET);
+}
+
+/** Re-quantify only the images edited since the last quantification, with its settings. */
+export async function updateQuantification(sessionId: string): Promise<{ task_id: string }> {
+	return request(`/quantification/update`, {
+		method: 'POST',
+		body: JSON.stringify({ session_id: sessionId })
+	}, QUIET);
+}
+
+/** Recompute the traces of videos whose ROIs were edited, from the saved ROIs. */
+export async function updateVideo(sessionId: string): Promise<{ task_id: string }> {
+	return request(`/video/update`, {
+		method: 'POST',
+		body: JSON.stringify({ session_id: sessionId })
+	}, QUIET);
 }
 
 export async function getResultsPage(

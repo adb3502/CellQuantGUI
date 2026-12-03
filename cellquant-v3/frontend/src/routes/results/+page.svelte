@@ -6,6 +6,7 @@
 	import { resultsPage, quantSummary, qcSummary } from '$stores/quantification';
 	import ChartCard from '$components/charts/ChartCard.svelte';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
+	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
 	import {
 		type ChartType, COLOR_PALETTES, type PaletteId, getColor,
 		getChartTheme, baseLayout, computeKDE, removeOutliersIQR, computeKwPair,
@@ -644,6 +645,9 @@
 </script>
 
 <div class="page-results">
+	<!-- Masks edited since these results were computed: one button updates just those images. -->
+	<StaleBanner kind="ctcf" sessionId={$sessionId} onupdated={() => { loadPage(0); loadChartData(); loadSummary(); loadQCSummary(); }} />
+
 	<!-- Video recordings, if any were analysed. Renders nothing otherwise. -->
 	<VideoResultsSection />
 
