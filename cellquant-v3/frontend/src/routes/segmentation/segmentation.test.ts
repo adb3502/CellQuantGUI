@@ -163,7 +163,8 @@ describe('segmentation page', () => {
 		buttonByText('Run Analysis')!.click();
 		await tick();
 		flushSync();
-		const dialog = target.querySelector('.dialog-card')!;
+		// ConfirmDialog renders in a portal on document.body (Studio Panels Task 8).
+		const dialog = document.querySelector('[role="alertdialog"]')!;
 		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
 		await tick();
 		expect(runSegMock).toHaveBeenCalledTimes(1);
