@@ -506,7 +506,7 @@ def project(app, dataset):
     page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
 
     page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run Analysis') && !b.disabled)",
                   "the Run Analysis button")
     page.click_text("button", "Run Analysis")
     page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run Analysis')",
