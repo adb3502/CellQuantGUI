@@ -49,6 +49,8 @@ export type EditorAction =
 	| 'next-condition'
 	| 'prev-condition'
 	| 'leave-cell-stepping'
+	| 'next-kind'
+	| 'prev-kind'
 	| `toggle-channel-${number}`;
 
 /** Moving between cells, images and conditions: the editor page runs these, not the canvas. */
@@ -151,6 +153,8 @@ export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'Shift+Tab', action: 'prev-cell', mode: 'cell-stepping', label: 'Previous cell in the list (cell stepping)' },
 	{ keys: 'Down', action: 'next-cell', mode: 'cell-list', label: 'Next row of the cell list' },
 	{ keys: 'Up', action: 'prev-cell', mode: 'cell-list', label: 'Previous row of the cell list' },
+	{ keys: 'K', action: 'next-kind', label: 'Next mask kind (Cells, Nuclei, Video ROIs, Tracked)' },
+	{ keys: 'Shift+K', action: 'prev-kind', label: 'Previous mask kind' },
 	...channelKeys
 ];
 

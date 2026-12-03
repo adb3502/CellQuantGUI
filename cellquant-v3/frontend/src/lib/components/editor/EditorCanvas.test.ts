@@ -223,6 +223,18 @@ describe('EditorCanvas', () => {
 		unmount(viewOnly);
 	});
 
+	it('K and Shift+K ask the page for the next and previous mask kind, also on a view-only mask', async () => {
+		core.openImage.mockResolvedValue({ ...info(6), editable: false, view_only_reason: 'tracked time-lapse masks cannot be edited' });
+		const steps: number[] = [];
+		const app = mount(EditorCanvas, { target, props: { ...props, onKindStep: (d: 1 | -1) => steps.push(d) } });
+		await settle();
+		press({ key: 'k', code: 'KeyK' });
+		press({ key: 'K', code: 'KeyK', shiftKey: true });
+		await settle();
+		expect(steps).toEqual([1, -1]);
+		unmount(app);
+	});
+
 	it('after a discard the labels and the cell list are fetched again', async () => {
 		core.openImage.mockResolvedValue(info(8));
 		const app = mount(EditorCanvas, { target, props });

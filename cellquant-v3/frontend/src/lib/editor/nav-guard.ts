@@ -15,7 +15,7 @@
  *   selected starts it, Esc ends it); anywhere else Tab moves focus.
  */
 import { actionFor } from './keys';
-import type { SaveEvent } from './protocol';
+import type { MaskKind, SaveEvent } from './protocol';
 import type { Tool } from './tools';
 
 export const BUSY_TEXT = 'Finish the stroke or shape first';
@@ -23,14 +23,23 @@ export const OPERATING_TEXT = 'A mask operation is still running on this image: 
 export const STEPPING_ON = 'Cell stepping on — Tab and Shift+Tab move between cells, Esc stops';
 export const STEPPING_OFF = 'Cell stepping off — Tab moves between controls';
 
-/** Where the person goes: an image (`base`), or a condition with none chosen yet (`base` null). */
+/**
+ * Where the person goes: an image (`base`), or a condition with none chosen
+ * yet (`base` null); `kind` when the mask kind changes too (the kind switcher,
+ * K / Shift+K, a deep link). Without `kind` the open kind is kept.
+ */
 export interface LeaveTarget {
 	condition: string;
 	base: string | null;
+	kind?: MaskKind;
 }
 
-/** How the person asked to leave (all are guarded the same way). */
-export type LeavePath = 'key' | 'thumbnail' | 'condition' | 'list';
+/**
+ * How the person asked to leave (all are guarded the same way). `kind`: the
+ * same image in another mask kind; the kind switcher itself says where the
+ * left kind's edits are, so the guard does not list it again.
+ */
+export type LeavePath = 'key' | 'thumbnail' | 'condition' | 'list' | 'kind' | 'link';
 
 export interface CanvasGate {
 	/** A stroke, a polygon or another gesture is in progress. */
@@ -82,7 +91,7 @@ export class NavGuard {
 	 * handed-over preview is closed by the preloader's next update).
 	 */
 	async navigate(t: LeaveTarget | null, path: LeavePath): Promise<LeaveResult> {
-		void path; // every path is guarded alike; the argument documents the caller
+		// Every path is guarded alike; only a kind switch leaves the notice to the switcher.
 		if (!t) return 'none';
 		const canvas = this.deps.canvas();
 		if (canvas?.busy()) {
@@ -98,7 +107,7 @@ export class NavGuard {
 		if (seq !== this.seq) return 'superseded';
 		await this.deps.adopt(t);
 		if (seq !== this.seq) return 'superseded';
-		this.noteLeaving();
+		if (path !== 'kind') this.noteLeaving();
 		this.deps.apply(t);
 		return 'applied';
 	}

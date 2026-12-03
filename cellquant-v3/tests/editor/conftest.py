@@ -12,6 +12,12 @@
   ``bob`` a real user and signed him in, so ``get_current_login()`` names him.
 * ``holder`` is a factory, ``holder(output_dir, login)``. It must be called
   BEFORE a scan: a scan in this process takes the lock first.
+* ``tiny_video_project`` is ``tiny_project`` plus image set ``V1`` in c1: a
+  3-frame u16 time-lapse per channel, with its saved projection
+  (``projections/c1/V1_projection.npy``) and video mask
+  (``masks/c1/V1_video_masks.npy`` = ``make_mask()``), as the video task leaves them.
+* ``tiny_project_tracked`` is ``tiny_project`` with tracked masks for c1/A1
+  and c1/A2 injected into ``session.tracked_masks`` (as the tracking task does).
 
 The editor routes exist only behind the desktop app's per-launch token, so
 every engine here is started with one and every request sends it.
@@ -182,6 +188,54 @@ def tiny_project_quantified(tiny_project):
     })
     assert result["total_cells"] > 0, result
     assert session.get_results_path().exists()
+    yield client, sid, out
+
+
+VIDEO_FRAMES = 3
+
+
+def make_timelapse(folder: Path, base: str = "V1", frames: int = VIDEO_FRAMES, cond: str = "c1") -> None:
+    """A ``frames``-frame u16 time-lapse per channel, with the projection and
+    video mask the video task saves (``_persist_video_artifacts``)."""
+    rng = np.random.default_rng(11)
+    stack = None
+    for ch in CHANNELS:
+        stack = rng.integers(0, 4000, (frames, *SHAPE)).astype(np.uint16)
+        tifffile.imwrite(folder / cond / f"{base}_{ch}.tif", stack, photometric="minisblack")
+    out = output_of(folder)
+    (out / "projections" / cond).mkdir(parents=True, exist_ok=True)
+    np.save(out / "projections" / cond / f"{base}_projection.npy", stack.max(axis=0).astype(np.float32))
+    np.save(out / "masks" / cond / f"{base}_video_masks.npy", make_mask())
+
+
+@pytest.fixture
+def tiny_video_project(engine_client, tiny_files):
+    """(client, session_id, output_dir): ``tiny_project`` plus the video ``c1/V1``."""
+    make_timelapse(tiny_files)
+    sid = open_project(engine_client, tiny_files)
+    session = get_session_manager().find_session(sid)
+    assert "V1" in session.conditions["c1"]["image_sets"], session.conditions["c1"]["image_sets"]
+    yield engine_client, sid, output_of(tiny_files)
+
+
+def make_tracked(n: int = 2) -> list[np.ndarray]:
+    """``n`` tracked frames: the same three cells, relabelled to track ids 11..13."""
+    frames = []
+    for t in range(n):
+        m = make_mask()
+        m[m > 0] += 10
+        m[0:4, 0:4] = 0 if t == 0 else 14  # a fourth track appears after frame 0
+        frames.append(m)
+    return frames
+
+
+@pytest.fixture
+def tiny_project_tracked(tiny_project):
+    """``tiny_project`` with tracked masks for c1/A1 and c1/A2 in ``session.tracked_masks``."""
+    client, sid, out = tiny_project
+    session = get_session_manager().find_session(sid)
+    a1, a2 = make_tracked(2)
+    session.tracked_masks = {"c1": {"A1": a1, "A2": a2}}
     yield client, sid, out
 
 

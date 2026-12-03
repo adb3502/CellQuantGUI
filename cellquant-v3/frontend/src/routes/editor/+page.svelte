@@ -3,6 +3,8 @@
 		PenTool, Eye, EyeOff, ExternalLink, Undo2,
 		Expand, Shrink, Sparkles, CircleDot, Eraser, Save
 	} from 'lucide-svelte';
+	import { untrack } from 'svelte';
+	import { page } from '$app/stores';
 	import { sessionId } from '$stores/session';
 	import { conditions, selectedCondition, projectAccess } from '$stores/experiment';
 	import {
@@ -21,14 +23,14 @@
 	import EditorToolbar from '$components/editor/EditorToolbar.svelte';
 	import ChannelPanel from '$components/editor/ChannelPanel.svelte';
 	// Task 9: cell list, flags, and keyboard navigation with preload.
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { apiErrorMessage, getCellFlags } from '$api/client';
 	import { showToast } from '$stores/toast';
 	import CellList from '$components/editor/CellList.svelte';
 	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
 	import {
-		cellOrder, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
+		cellOrder, deepLinkTarget, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
 		stepCondition, stepImage, type CellSort, type FlagsSummary, type NavTarget
 	} from '$lib/editor/nav';
 	import {
@@ -37,6 +39,9 @@
 	} from '$lib/editor/nav-guard';
 	import type { CellStat, OpenInfo } from '$lib/editor/protocol';
 	import { editor, saveStates, select, setFlagState } from '$lib/editor/state';
+	// Task 11: mask kinds and deep links.
+	import KindSwitcher from '$components/editor/KindSwitcher.svelte';
+	import { KIND_LABELS, type EditorKind } from '$lib/editor/kinds';
 
 	let showMasks = $state(true);
 	let selectedImage = $state<string | null>(null);
@@ -48,6 +53,15 @@
 	// origin and is never given an engine URL (those carry the launch token).
 	const desktop = isDesktop();
 	let canvasRef = $state<EditorCanvas | null>(null);
+	let switcherRef = $state<KindSwitcher | null>(null);
+
+	/** Which mask of the image is open: Cells, Nuclei, Video ROIs or Tracked. */
+	let kind = $state<EditorKind>('cell');
+	/** Why the link this page was opened with names no image of this project. */
+	let linkMessage = $state<string | null>(null);
+	/** The image to show once a condition change lands (a step into another condition, or a deep link). */
+	let pendingImage: string | null = null;
+	let appliedLink: string | null = null;
 
 	// Another session (or none): save what the previous one's images hold, then
 	// give up that session's stores (not one the canvas reopens meanwhile under
@@ -63,12 +77,37 @@
 	onMount(() => (desktop ? watchJournalEvents() : undefined));
 
 	// Another condition has its own image sets: the old choice does not carry over
-	// (unless the condition changed by stepping to one of its images: Task 9).
+	// (unless the condition changed by stepping to one of its images, or a deep link chose it).
 	$effect(() => {
 		void $selectedCondition;
 		if (pendingImage === null) navTarget = null; // chosen by hand: steps count from here
 		selectedImage = pendingImage;
 		pendingImage = null;
+	});
+
+	// `?condition=&base=&kind=` (Video "Edit ROIs", Tracking "View masks"): open exactly
+	// that image and kind of the open project, or say plainly why not (nav.ts decides;
+	// names only, never a path). Applied once per link and project, through the same
+	// leave guard as every other way of changing the image.
+	$effect(() => {
+		const url = $page.url;
+		const conds = $conditions;
+		const sid = $sessionId;
+		if (!url) return; // no router (a component test)
+		const key = `${url.search}|${sid ?? ''}`;
+		const link = deepLinkTarget(url, conds);
+		if (link === null) return; // no link
+		if (key === appliedLink || (sid && conds.length === 0)) return; // the project is still loading
+		appliedLink = key;
+		untrack(() => {
+			if (!link.ok) {
+				linkMessage = link.message;
+				selectedImage = null;
+				return;
+			}
+			linkMessage = null;
+			void navigate(link.target, 'link');
+		});
 	});
 
 	let currentCondition = $derived($conditions.find((c) => c.name === $selectedCondition));
@@ -88,6 +127,7 @@
 
 	async function handleImageSelect(baseName: string) {
 		if (!$sessionId || !$selectedCondition) return;
+		linkMessage = null;
 		if (desktop) {
 			void navigate({ condition: $selectedCondition, base: baseName }, 'thumbnail');
 			return;
@@ -185,8 +225,6 @@
 	// ── Task 9: cell list, flags, and moving between cells, images and conditions ──
 	// The rules live in lib/editor/nav.ts and nav-guard.ts (tested); this wires them to the page.
 
-	/** The image to show once a condition change lands (stepping into another condition). */
-	let pendingImage: string | null = null;
 	/** Where the last step went: rapid steps count from it, not from the image still opening. */
 	let navTarget: NavTarget | null = null;
 	const preloader = new Preloader();
@@ -229,7 +267,9 @@
 				: null
 	);
 	let listNote = $derived.by(() => {
-		if (currentKind !== null && currentKind !== 'cell') return 'Outlier and QC flags are for the cell mask.';
+		if (currentKind !== null && currentKind !== 'cell') {
+			return `No outlier or QC flags for ${KIND_LABELS[currentKind]}: flags are for the cell mask.`;
+		}
 		if (flagsError && flagsError.handle === currentHandle) return flagsError.text;
 		return flagInfo && flagInfo.handle === currentHandle ? flagsNote(flagInfo) : null;
 	});
@@ -283,13 +323,17 @@
 		canvas: () => canvasRef,
 		current: () => ({
 			handle: get(editor).handle,
-			label: $selectedCondition && selectedImage ? `${$selectedCondition}/${selectedImage}` : null
+			label:
+				$selectedCondition && selectedImage
+					? `${$selectedCondition}/${selectedImage}${kind === 'cell' ? '' : ` (${KIND_LABELS[kind]})`}`
+					: null
 		}),
 		adopt: (t) =>
 			t.base === null || !$sessionId
 				? Promise.resolve()
-				: preloader.adopt(openKey({ session_id: $sessionId, condition: t.condition, base_name: t.base, kind: 'cell' })),
+				: preloader.adopt(openKey({ session_id: $sessionId, condition: t.condition, base_name: t.base, kind: t.kind ?? kind })),
 		apply: (t) => {
+			if (t.kind) kind = t.kind; // each kind keeps its own store, journal and base copy (Rust keys them by kind)
 			if (t.condition !== $selectedCondition) {
 				pendingImage = t.base;
 				selectedCondition.set(t.condition);
@@ -315,6 +359,15 @@
 		if (r === 'applied') leaveTick++;
 		if (r === 'refused') navTarget = before; // the next step starts where the person still is
 		return r;
+	}
+
+	/** The kind switcher and K / Shift+K: the same image in another kind, through the guard. */
+	async function switchKind(next: EditorKind): Promise<boolean> {
+		if (!$selectedCondition || !selectedImage) {
+			kind = next;
+			return true;
+		}
+		return (await navigate({ condition: $selectedCondition, base: selectedImage, kind: next }, 'kind')) === 'applied';
 	}
 
 	/** The condition list: guarded like any other way out of the image. */
@@ -412,12 +465,13 @@
 
 	/** The open image's two neighbours, once its own view is drawn complete. */
 	function preloadNeighbours(opened: OpenInfo) {
-		if (!$sessionId || !$selectedCondition || !selectedImage || opened.kind !== 'cell') return;
+		if (!$sessionId || !$selectedCondition || !selectedImage) return;
 		if (navTarget?.condition === $selectedCondition && navTarget.base === selectedImage) navTarget = null;
 		const s = get(editor);
+		// Neighbours in the open kind (their own stores; previews are read-only and touch no journal).
 		preloader.update(neighbours($conditions, $selectedCondition, selectedImage), {
 			sessionId: $sessionId,
-			kind: 'cell',
+			kind: opened.kind,
 			view: { width: s.viewport?.width ?? 0, height: s.viewport?.height ?? 0 },
 			display: s.display,
 			info: opened,
@@ -504,6 +558,9 @@
 
 		{#if desktop}
 			<div class="editor-main">
+				{#if selectedImage && $sessionId && $selectedCondition}
+					<KindSwitcher bind:this={switcherRef} {kind} onSwitch={switchKind} />
+				{/if}
 				<EditorToolbar
 					onAction={(a) => canvasRef?.runAction(a)}
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
@@ -524,13 +581,19 @@
 							sessionId={$sessionId}
 							condition={$selectedCondition}
 							baseName={selectedImage}
+							{kind}
 							onready={preloadNeighbours}
 							onescape={leaveStepping}
+							onKindStep={(d) => switcherRef?.step(d)}
 						/>
 					{:else}
 						<div class="placeholder font-ui">
 							<PenTool size={48} strokeWidth={1} />
-							<p>Select a condition and image to begin editing</p>
+							{#if linkMessage}
+								<p role="alert" data-testid="editor-link-message">{linkMessage}</p>
+							{:else}
+								<p>Select a condition and image to begin editing</p>
+							{/if}
 						</div>
 					{/if}
 				</div>

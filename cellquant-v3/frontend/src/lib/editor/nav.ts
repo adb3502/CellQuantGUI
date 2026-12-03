@@ -11,6 +11,7 @@ import type { ConditionInfo } from '$api/types';
 import { closeImage, fetchTiles, openImage } from './core';
 import { defaultDisplay, MAX_VISIBLE_CHANNELS, type DisplaySettings } from './display';
 import { isTypingTarget } from './keys';
+import { parseEditorQuery, resolveDeepLink, type EditorKind, type ProjectConditions } from './kinds';
 import type { CellStat, MaskKind, OpenInfo, Tile, TileReq } from './protocol';
 import { centreOnBox, fit, tilesForView, type Viewport } from './viewport';
 
@@ -170,6 +171,24 @@ export function stepCondition(
 		if (c.image_sets.length) return { condition: c.name, base: c.image_sets[0].base_name };
 	}
 	return null;
+}
+
+/**
+ * The image (and mask kind) an editor link asks for (`?condition=&base=&kind=`,
+ * from Video "Edit ROIs" or Tracking "View masks"), checked against the open
+ * project: a target for the leave guard, a plain message, or null when the URL
+ * carries no link. The page applies the target like any other step (Task 11's
+ * selection effect, owned here so every change of image goes one way).
+ */
+export function deepLinkTarget(
+	url: URL,
+	conditions: readonly ProjectConditions[]
+): { ok: true; target: NavTarget & { kind: EditorKind } } | { ok: false; message: string } | null {
+	const p = url.searchParams;
+	if (!p.has('condition') && !p.has('base') && !p.has('kind')) return null;
+	const r = resolveDeepLink(parseEditorQuery(url), conditions);
+	if (!r.ok) return r;
+	return { ok: true, target: { condition: r.condition, base: r.base, kind: r.kind } };
 }
 
 /** The images to preload around one: the next, then the previous, of the same condition. */
