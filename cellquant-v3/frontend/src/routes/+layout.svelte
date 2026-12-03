@@ -20,6 +20,8 @@
 	import FolderDrop from '$components/ui/FolderDrop.svelte';
 	import ReadOnlyBanner from '$components/ui/ReadOnlyBanner.svelte';
 	import Toasts from '$components/ui/Toasts.svelte';
+	import AssistantDrawer from '$components/ai/AssistantDrawer.svelte';
+	import { isAdmin } from '$stores/auth';
 	import { ApiError } from '$api/client';
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
@@ -124,6 +126,7 @@
 			</main>
 		</div>
 	</div>
+	<AssistantDrawer admin={$isAdmin} />
 {/if}
 	<FolderDrop />
 </EngineGate>

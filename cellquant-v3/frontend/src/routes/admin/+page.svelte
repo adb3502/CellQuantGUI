@@ -11,10 +11,11 @@
 	} from '$api/client';
 	import { isAdmin } from '$stores/auth';
 	import { goto } from '$app/navigation';
-	import { Users, Activity, Plus, Trash2, ShieldCheck, UserX, RefreshCw } from 'lucide-svelte';
+	import { Users, Activity, Plus, Trash2, ShieldCheck, UserX, RefreshCw, Sparkles } from 'lucide-svelte';
+	import AdminAISection from '$components/ai/AdminAISection.svelte';
 
 	// ── Tab state ────────────────────────────────────────────────────
-	let activeTab = $state<'users' | 'activity'>('users');
+	let activeTab = $state<'users' | 'activity' | 'ai'>('users');
 
 	// ── Users ────────────────────────────────────────────────────────
 	let users = $state<AdminUser[]>([]);
@@ -154,6 +155,14 @@
 			>
 				<Activity size={15} />
 				Activity Log
+			</button>
+			<button
+				class="tab-btn font-ui"
+				class:active={activeTab === 'ai'}
+				onclick={() => (activeTab = 'ai')}
+			>
+				<Sparkles size={15} />
+				AI assistant
 			</button>
 		</div>
 	</div>
@@ -352,6 +361,13 @@
 					</div>
 				{/if}
 			{/if}
+		</div>
+	{/if}
+
+	<!-- ── AI assistant tab ─────────────────────────────────────── -->
+	{#if activeTab === 'ai'}
+		<div class="section">
+			<AdminAISection />
 		</div>
 	{/if}
 </div>
