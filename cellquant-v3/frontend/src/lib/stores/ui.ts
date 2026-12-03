@@ -1,4 +1,4 @@
-import { readable, writable } from 'svelte/store';
+import { readable } from 'svelte/store';
 
 // ── Theme ────────────────────────────────────────────────
 // Studio Panels is dark only (spec §19 #1): the theme is always 'dark', set by app.html.
@@ -11,7 +11,3 @@ export const theme = {
 	toggle: (): void => {},
 	set: (_value: 'light' | 'dark'): void => {}
 };
-
-// ── Sidebar ──────────────────────────────────────────────
-
-export const sidebarCollapsed = writable(false);

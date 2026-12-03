@@ -48,7 +48,6 @@
 		border-bottom: 1px solid var(--cq-gutter);
 		padding-left: var(--cq-s5);
 		min-width: 0;
-		overflow: hidden;
 	}
 	.logo {
 		display: grid;

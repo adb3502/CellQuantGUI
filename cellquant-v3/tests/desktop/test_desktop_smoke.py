@@ -399,7 +399,7 @@ def _create_admin(page):
 def test_creating_the_admin_lands_in_the_app(app):
     page = app.page
     _create_admin(page)
-    shell = page.wait_for("document.querySelector('header, nav, aside') ? location.pathname : ''", "the app shell")
+    shell = page.wait_for("document.querySelector('nav.cq-workspaces') ? location.pathname : ''", "the app shell")
     assert shell.startswith("/experiment")
     assert ADMIN["username"] in page.text()
     assert page.console_errors() == []

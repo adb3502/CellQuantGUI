@@ -2,13 +2,11 @@
 	import { onMount } from 'svelte';
 	import '../app.css';
 	import '$lib/ui/fonts';
-	import Sidebar from '$components/layout/Sidebar.svelte';
-	import Header from '$components/layout/Header.svelte';
-	import { sidebarCollapsed } from '$stores/ui';
 	import { page } from '$app/stores';
 	import { sessionId } from '$stores/session';
 	import { segRunning } from '$stores/segmentation';
-	import { authToken, restoreSession } from '$stores/auth';
+	import { authToken, isAdmin, restoreSession } from '$stores/auth';
+	import { experimentPath } from '$stores/experiment';
 	import { getMe } from '$api/client';
 	import { engine, isDesktop } from '$api/base';
 	import { onExitRequested } from '$lib/desktop';
@@ -22,15 +20,18 @@
 	import ReadOnlyBanner from '$components/ui/ReadOnlyBanner.svelte';
 	import Toasts from '$components/ui/Toasts.svelte';
 	import { ApiError } from '$api/client';
-	import { goto } from '$app/navigation';
+	import { goto, preloadCode } from '$app/navigation';
 	import type { Snippet } from 'svelte';
-	import TitleBar from '$lib/shell/TitleBar.svelte';
+	import AppShell from '$lib/shell/AppShell.svelte';
+	import { installAppKeys } from '$lib/keys/dispatch';
+	import { runCommand } from '$lib/shell/commands';
+	import { registerWorkspaceCommands, WORKSPACES } from '$lib/shell/workspaces';
+	import { noteSwitchInput } from '$lib/shell/perf';
 	import { installNativeGuard } from '$lib/shell/native';
-	import { signalReady } from '$lib/shell/window';
+	import { setNativeTitle, signalReady } from '$lib/shell/window';
 
 	let { children }: { children: Snippet } = $props();
 
-	let collapsed = $derived($sidebarCollapsed);
 	let authReady = $state(false);
 
 	// Pages that don't need auth
@@ -56,6 +57,35 @@
 	// The window is hidden until the shell has painted (two frames: laid out, then shown).
 	onMount(() => {
 		requestAnimationFrame(() => requestAnimationFrame(() => signalReady()));
+	});
+
+	// App shortcuts run commands; Shift+1…5 run the workspace commands registered here.
+	onMount(() => {
+		const offCmds = registerWorkspaceCommands((href) => goto(href), () => get(isAdmin));
+		const offKeys = installAppKeys((a, e) => {
+			if (a.startsWith('workspace.')) noteSwitchInput(e.timeStamp);
+			void runCommand(a);
+		});
+		return () => {
+			offKeys();
+			offCmds();
+		};
+	});
+
+	// Route code for every workspace loads right after sign-in, so a switch never waits for it.
+	let preloaded = false;
+	$effect(() => {
+		if (!authReady || !$authToken || preloaded) return;
+		preloaded = true;
+		for (const w of WORKSPACES) void preloadCode(w.href).catch(() => {});
+	});
+
+	// The open experiment's folder name, for the title bar, the window title and Alt+Tab.
+	const project = $derived($experimentPath ? ($experimentPath.split(/[\/]/).filter(Boolean).pop() ?? null) : null);
+	$effect(() => {
+		const title = project ? `CellQuant — ${project}` : 'CellQuant';
+		document.title = title;
+		void setNativeTitle(title).catch(() => {});
 	});
 
 	// A restarted engine has forgotten the open folder: start over from Experiment.
@@ -105,93 +135,19 @@
 		}
 	}
 
-	// Page titles
-	const pageTitles: Record<string, string> = {
-		'/experiment': 'Experiment Setup',
-		'/segmentation': 'Segmentation',
-		'/tracking': 'Cell Tracking',
-		'/video': 'Video Analytics',
-		'/sabetagal': 'SA-β-gal Analytics',
-		'/editor': 'Mask Editor',
-		'/training': 'Model Training',
-		'/quantification': 'Quantification',
-		'/results': 'Results & Export',
-		'/logs': 'Analysis Log',
-		'/admin': 'Administration'
-	};
-
-	let pageTitle = $derived(pageTitles[$page.url.pathname] ?? 'CellQuant');
-
 	// On login page: render bare (no shell)
 	let isPublic = $derived(publicPaths.includes($page.url.pathname));
 </script>
 
 <svelte:window onbeforeunload={handleBeforeUnload} onunhandledrejection={handleUnhandledRejection} />
 
-<div class="cq-frame">
-<TitleBar workspace={isPublic ? null : pageTitle} />
-<div class="cq-frame-body">
-<EngineGate>
-{#if isPublic}
-	{@render children()}
-{:else if authReady}
-	<div class="app-shell" class:collapsed>
-		<Sidebar />
-		<div class="app-main">
-			<Header title={pageTitle} />
-			<ReadOnlyBanner />
-			<main class="app-content">
-				{@render children()}
-			</main>
-		</div>
-	</div>
-{/if}
-	<FolderDrop />
-</EngineGate>
-</div>
-</div>
+<AppShell {project} bare={!isPublic && !authReady}>
+	{#snippet banner()}{#if !isPublic && authReady}<ReadOnlyBanner />{/if}{/snippet}
+	<EngineGate>
+		{#if isPublic || authReady}
+			{@render children()}
+		{/if}
+	</EngineGate>
+</AppShell>
+<FolderDrop />
 <Toasts />
-
-<style>
-	.cq-frame {
-		display: grid;
-		grid-template-rows: var(--cq-h-title) minmax(0, 1fr);
-		height: 100vh;
-		overflow: hidden;
-	}
-	.cq-frame-body {
-		min-height: 0;
-		overflow: auto;
-	}
-	.app-shell {
-		display: flex;
-		height: 100%;
-		overflow: hidden;
-	}
-	/* Until the shell replaces the sidebar (Task 4), it starts below the title bar. */
-	.app-shell :global(.sidebar) {
-		top: var(--cq-h-title) !important;
-	}
-
-	.app-main {
-		flex: 1;
-		margin-left: var(--sidebar-width);
-		display: flex;
-		flex-direction: column;
-		transition: margin-left 0.25s ease;
-		min-width: 0;
-	}
-
-	.app-shell.collapsed .app-main {
-		margin-left: var(--sidebar-collapsed);
-	}
-
-	.app-content {
-		flex: 1;
-		overflow-y: auto;
-		padding: 14px 16px 14px 12px;
-		background: var(--bg);
-		display: flex;
-		flex-direction: column;
-	}
-</style>

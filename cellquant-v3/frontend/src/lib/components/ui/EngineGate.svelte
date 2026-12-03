@@ -43,7 +43,7 @@
 <style>
 	.engine-bar {
 		position: fixed;
-		top: 0;
+		top: var(--cq-h-title);
 		left: 0;
 		right: 0;
 		z-index: 1000;
@@ -55,9 +55,10 @@
 		border-bottom: 1px solid var(--border);
 	}
 
+	/* Below the title bar and above the status bar, so the window can still be closed. */
 	.engine-failed {
 		position: fixed;
-		inset: 0;
+		inset: var(--cq-h-title) 0 var(--cq-h-bottom) 0;
 		z-index: 2000;
 		display: flex;
 		align-items: center;
