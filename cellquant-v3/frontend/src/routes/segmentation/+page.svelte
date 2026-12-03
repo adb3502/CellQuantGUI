@@ -2,9 +2,11 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { Microscope, Play, Square, RotateCcw, ChevronLeft, ChevronRight, ChevronDown, FolderOpen, Calculator, Info, Settings2, Activity } from 'lucide-svelte';
-	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus } from '$api/client';
+	import { runSegmentation, cancelSegmentation, maskRenderUrl, openResultFolder, runQuantification, getMaskStatus, runNellie, cancelNellie, getSegmentationStatus, listCustomModels } from '$api/client';
+	import { modelOptions as buildModelOptions, modelLabel as describeModel, customModelPath, type CustomModel } from './models';
 	import { ProgressSocket } from '$api/websocket';
-	import type { ProgressMessage, QCFilterParams, MaskStatusResponse } from '$api/types';
+	import type { ProgressMessage, MaskStatusResponse } from '$api/types';
+	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantRunChoices } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
@@ -47,16 +49,9 @@
 	let availableChannels = $derived($detection?.suggested_markers ?? []);
 
 	// Use the user's channel config (quantify checkbox) — fall back to auto-detection
-	let markerSuffixes = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.suffix)
-			: ($detection?.suggested_markers ?? [])
-	);
-	let markerNames = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.name || r.suffix)
-			: markerSuffixes.map((s: string) => s)
-	);
+	// Same source and same rules as the Quantification page's Run.
+	let channelsToQuantify = $derived(quantRunChoices($channelRoles, $detection?.suggested_markers ?? [], $segParams.use_gpu));
+	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	// Mask status (existing masks on disk)
 	let maskStatus = $state<MaskStatusResponse | null>(null);
@@ -135,13 +130,17 @@
 		}
 	});
 
-	const modelOptions = [
-		{ value: 'cpsam', label: 'Cellpose-SAM' },
-		{ value: 'cyto3', label: 'Cyto3' },
-		{ value: 'cyto2', label: 'Cyto2' },
-		{ value: 'nuclei', label: 'Nuclei' },
-		{ value: 'tissuenet_cp3', label: 'TissueNet' }
-	];
+	// Only models that really load: Cellpose-SAM and the lab's fine-tuned models.
+	// A saved legacy name (Cyto3, Nuclei...) is shown as "Cellpose-SAM (was: Cyto3)".
+	let customModels = $state<CustomModel[]>([]);
+	onMount(async () => {
+		try {
+			customModels = (await listCustomModels()).models ?? [];
+		} catch {
+			customModels = [];
+		}
+	});
+	let modelOptions = $derived(buildModelOptions($segParams.model_type, customModels));
 
 	function connectWebSocket() {
 		if (!$sessionId || socket) return;
@@ -238,9 +237,7 @@
 	let quantChannels = $derived(
 		$channelRoles.filter(r => r.quantify && !r.excluded)
 	);
-	let modelLabel = $derived(
-		modelOptions.find(o => o.value === $segParams.model_type)?.label ?? $segParams.model_type
-	);
+	let modelLabel = $derived(describeModel($segParams.model_type, customModels));
 	let condChOverrideSummary = $derived(
 		Object.entries($conditionOverrides)
 			.filter(([, ov]) => ov.segmentation_suffixes && ov.segmentation_suffixes.length > 0)
@@ -366,8 +363,13 @@
 				if (Object.keys(filtered).length > 0) overrides[name] = filtered;
 			}
 
+			// Batch size had no effect on segmentation (images are segmented one
+			// at a time), so it is no longer offered or sent; old saved settings may hold one.
+			const { batch_size: _unusedBatchSize, ...params } = $segParams;
 			const { task_id } = await runSegmentation($sessionId, {
-				...$segParams,
+				...params,
+				// A fine-tuned model is loaded from its file; null for Cellpose-SAM.
+				custom_model_path: customModelPath(params.model_type, customModels),
 				skip_existing: skipExisting,
 				segmentation_suffixes: userSegSuffixes.length > 0 ? userSegSuffixes : null,
 				condition_overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
@@ -398,26 +400,15 @@
 		$qcFilterResults = [];
 
 		try {
-			const defaultQC: QCFilterParams = {
-				enabled: true,
-				remove_border_objects: true,
-				min_area: null,
-				max_area: null,
-				area_iqr_factor: 1.5,
-				min_solidity: 0.80,
-				max_eccentricity: 0.90,
-				min_circularity: 0.40,
-				max_aspect_ratio: 3.0,
-			};
+			// The Quantification page's starting QC panel: border cells removed,
+			// every shape filter unticked (what this run always did).
+			const defaultQC = qcFilterRequest(DEFAULT_QC_SETTINGS);
 
 			const { task_id } = await runQuantification($sessionId, {
 				background_method: 'auto',
-				marker_suffixes: markerSuffixes,
-				marker_names: markerNames,
-				mitochondrial_markers: $channelRoles.filter(r => r.isMitochondrial && !r.excluded).map(r => r.name),
+				...channelsToQuantify,
 				qc_filters: defaultQC,
 				outlier_threshold: 3.5,
-				use_gpu: $segParams.use_gpu,
 			});
 			$quantTaskId = task_id;
 			_quantTaskId = task_id;
@@ -713,7 +704,7 @@
 
 			<div class="confirm-section">
 				<div class="confirm-detail font-mono">
-					GPU {$segParams.use_gpu ? 'on' : 'off'} &middot; batch {$segParams.batch_size}
+					GPU {$segParams.use_gpu ? 'on' : 'off'}
 					{#if alsoQuantify}&middot; + quantification{/if}
 				</div>
 			</div>
@@ -792,17 +783,6 @@
 				</div>
 
 				<div class="form-field">
-					<label class="field-label font-ui">Batch Size</label>
-					<input
-						type="number"
-						class="field-input font-mono"
-						bind:value={$segParams.batch_size}
-						min="1"
-						max="32"
-					/>
-				</div>
-
-				<div class="form-field">
 					<label class="field-label font-ui">
 						<input type="checkbox" bind:checked={$segParams.use_gpu} />
 						Use GPU
@@ -819,7 +799,7 @@
 					</label>
 					{#if alsoQuantify}
 						<span class="field-hint font-ui">
-							Auto background, QC filters on, MAD outlier detection (3.5)
+							Auto background, border cells removed (no shape filters), MAD outlier detection (3.5)
 						</span>
 						{#if markerSuffixes.length > 0}
 							<div class="marker-list font-mono">
@@ -1025,11 +1005,11 @@
 													model_type: v || undefined
 												}};
 											}}>
-											<option value="">Global ({$segParams.model_type})</option>
-											<option value="cpsam">Cellpose-SAM</option>
-											<option value="cyto3">Cyto3</option>
-											<option value="cyto2">Cyto2</option>
-											<option value="nuclei">Nuclei</option>
+											<option value="">Global ({modelLabel})</option>
+											<!-- fine-tuned models only load as the global model -->
+											{#each buildModelOptions($conditionOverrides[condName]?.model_type, customModels, { includeCustom: false, globalModel: $segParams.model_type }) as opt}
+												<option value={opt.value}>{opt.label}</option>
+											{/each}
 										</select>
 										<label class="field-label font-ui" title="Gaussian pre-blur sigma — fills in hollow/ring-shaped nuclei (0 = off)">Pre-blur σ</label>
 										<input type="number" class="field-input field-sm font-mono" step="0.5" min="0"
@@ -1232,6 +1212,7 @@
 									<button class="style-btn font-ui" class:active={previewMode === 'cells'}
 										onclick={() => previewMode = 'cells'}>Cells</button>
 									<button class="style-btn font-ui" class:active={previewMode === 'nuclei'}
+										title="Nuclei found by Cellpose-SAM on the nuclear channel"
 										onclick={() => previewMode = 'nuclei'}>Nuclei</button>
 								</span>
 							{/if}

@@ -13,7 +13,8 @@ class SABetaGalRunRequest(BaseModel):
     stain_vectors: Optional[List[List[float]]] = None
     min_area: int = 10
     diameter: float = 30.0
-    model_type: str = "cyto3"
+    # Cellpose 4 has only Cellpose-SAM; the old default "cyto3" loaded it too.
+    model_type: str = "cpsam"
 
 
 class SABetaGalRunResponse(BaseModel):

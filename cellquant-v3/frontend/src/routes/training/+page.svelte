@@ -10,6 +10,7 @@
 	import GpuWait from '$components/progress/GpuWait.svelte';
 	import { isWaitingForGpu } from '$lib/stage';
 	import { projectAccess } from '$stores/experiment';
+	import { recordedModelLabel } from '../segmentation/models';
 
 	let pairs = $state<{ key: string; condition: string; base_name: string; collected_at: number }[]>([]);
 	let pairCount = $state(0);
@@ -131,12 +132,9 @@
 		}
 	}
 
-	const baseModels = [
-		{ value: 'cpsam', label: 'Cellpose-SAM' },
-		{ value: 'cyto3', label: 'Cyto3' },
-		{ value: 'cyto2', label: 'Cyto2' },
-		{ value: 'nuclei', label: 'Nuclei' },
-	];
+	// The bundled Cellpose has one built-in model; Cyto3, Cyto2 and Nuclei all
+	// fine-tuned from Cellpose-SAM, so only it is offered.
+	const baseModels = [{ value: 'cpsam', label: 'Cellpose-SAM' }];
 </script>
 
 <div class="page-training">
@@ -256,7 +254,7 @@
 					<div class="model-card">
 						<div class="model-name font-mono">{model.name}</div>
 						<div class="model-meta font-ui">
-							Base: {model.base_model} | {model.n_training_images} images
+							Base: {recordedModelLabel(model.base_model)} | {model.n_training_images} images
 							{#if model.final_loss != null}
 								| Loss: {model.final_loss.toFixed(4)}
 							{/if}

@@ -31,7 +31,8 @@ async def start_quantification(req: QuantificationRequest):
         "marker_names": req.marker_names,
         "mitochondrial_markers": req.mitochondrial_markers,
         "qc_filters": req.qc_filters.model_dump(),
-        "jc1": req.jc1.model_dump() if req.jc1.enabled else None,
+        # 'enabled' only says whether to run it; JC1Config takes the settings.
+        "jc1": req.jc1.model_dump(exclude={"enabled"}) if req.jc1.enabled else None,
         "negative_control_path": req.negative_control_path,
         "manual_background_value": req.manual_background_value,
         "outlier_threshold": req.outlier_threshold,
