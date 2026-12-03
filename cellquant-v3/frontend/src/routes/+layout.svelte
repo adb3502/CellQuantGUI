@@ -24,6 +24,9 @@
 	import { ApiError } from '$api/client';
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
+	import TitleBar from '$lib/shell/TitleBar.svelte';
+	import { installNativeGuard } from '$lib/shell/native';
+	import { signalReady } from '$lib/shell/window';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -45,6 +48,14 @@
 			else if ($authToken && publicPaths.includes(here)) goto('/experiment');
 			authReady = true;
 		})();
+	});
+
+	// The webview behaves like a window, not a browser page (no reload, back, browser menu).
+	onMount(() => installNativeGuard());
+
+	// The window is hidden until the shell has painted (two frames: laid out, then shown).
+	onMount(() => {
+		requestAnimationFrame(() => requestAnimationFrame(() => signalReady()));
 	});
 
 	// A restarted engine has forgotten the open folder: start over from Experiment.
@@ -117,6 +128,9 @@
 
 <svelte:window onbeforeunload={handleBeforeUnload} onunhandledrejection={handleUnhandledRejection} />
 
+<div class="cq-frame">
+<TitleBar workspace={isPublic ? null : pageTitle} />
+<div class="cq-frame-body">
 <EngineGate>
 {#if isPublic}
 	{@render children()}
@@ -134,13 +148,29 @@
 {/if}
 	<FolderDrop />
 </EngineGate>
+</div>
+</div>
 <Toasts />
 
 <style>
-	.app-shell {
-		display: flex;
+	.cq-frame {
+		display: grid;
+		grid-template-rows: var(--cq-h-title) minmax(0, 1fr);
 		height: 100vh;
 		overflow: hidden;
+	}
+	.cq-frame-body {
+		min-height: 0;
+		overflow: auto;
+	}
+	.app-shell {
+		display: flex;
+		height: 100%;
+		overflow: hidden;
+	}
+	/* Until the shell replaces the sidebar (Task 4), it starts below the title bar. */
+	.app-shell :global(.sidebar) {
+		top: var(--cq-h-title) !important;
 	}
 
 	.app-main {

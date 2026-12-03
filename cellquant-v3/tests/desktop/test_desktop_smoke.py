@@ -312,6 +312,51 @@ def test_window_is_titled_cellquant(app):
     assert app.page.eval("location.origin") == "http://tauri.localhost"  # the embedded frontend, not a dev server
 
 
+def _window_visible(pid: int) -> bool:
+    """Whether a top-level window of the process is visible (the window is hidden until painted)."""
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return bool(found)
+
+
+def test_custom_title_bar_controls(app):
+    page = app.page
+    page.wait_for("!!document.querySelector('header.cq-titlebar [data-testid=window-controls]')", "the title bar")
+    labels = page.eval("[...document.querySelectorAll('[data-testid=window-controls] button')]"
+                       ".map(b => b.getAttribute('aria-label'))")
+    assert labels in (["Minimize", "Maximize", "Close"], ["Minimize", "Restore", "Close"]), labels
+    end = time.monotonic() + 10
+    while not _window_visible(app.proc.pid) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert _window_visible(app.proc.pid), "the window never became visible"
+
+
+def test_first_frame_is_dark(app):
+    # The window is shown by window_ready after the shell painted; whatever is on screen then is dark.
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    page = app.page
+    page.wait_for("!!document.querySelector('header.cq-titlebar')", "the title bar")
+    shot = page.call("Page.captureScreenshot", format="png")
+    rgb = np.asarray(Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB"), dtype=float) / 255
+    luminance = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]).mean()
+    assert luminance < 0.25, luminance
+
+
 def test_first_run_offers_admin_setup(app):
     app.page.wait_for("document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
                       "the admin-setup form (needs the engine to come up)", timeout=90)

@@ -1,6 +1,7 @@
 pub mod credentials;
 pub mod editor;
 pub mod engine;
+pub mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -190,6 +191,17 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        // Size, position and maximised state per Windows user; never visibility or
+        // decorations (the window stays hidden until the shell has painted).
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .manage(EngineHost::default())
         .invoke_handler(tauri::generate_handler![
             engine_info,
@@ -214,16 +226,19 @@ pub fn run() {
             editor::editor_flush_all,
             editor::editor_has_unsaved,
             editor::editor_close_all,
-            editor::editor_end_stroke
+            editor::editor_end_stroke,
+            window::window_ready,
+            window::show_snap_layouts
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.
             let editor = editor_host(app.handle());
             editor.start_autosave();
             app.manage(editor);
-            // Paint the UI first; Python takes a while to boot.
+            // The window shows once the shell has painted (window_ready), or after a
+            // fallback delay; Python takes a while to boot, so start it right away.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-                window.show()?;
+                window::setup_main_window(&window);
             }
             let handle = app.handle();
             app.state::<EngineHost>().restart_or_launch(|| launch_engine(handle));

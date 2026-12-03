@@ -133,13 +133,13 @@ describe('appActionFor', () => {
 		expect(ran).toEqual(['palette.open']);
 	});
 
-	it('an event already handled by someone else is left alone', () => {
+	it('a default prevented earlier (the native guard) still runs the action', () => {
 		const ran: string[] = [];
 		const off = installAppKeys((a) => ran.push(a));
-		const e = key('k', { ctrl: true });
+		const e = key('r', { ctrl: true });
 		e.preventDefault();
 		window.dispatchEvent(e);
-		expect(ran).toEqual([]);
+		expect(ran).toEqual(['run.main']);
 		off();
 	});
 });

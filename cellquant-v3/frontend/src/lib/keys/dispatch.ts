@@ -25,12 +25,13 @@ export function appActionFor(e: KeyboardEvent): AppAction | null {
 }
 
 /**
- * Listen on `window` keydown; on a match prevent the default and run the action. An event
- * someone already handled (default prevented) is left alone. Returns the remover.
+ * Listen on `window` keydown; on a match prevent the default and run the action. A default
+ * already prevented does not stop it: the native guard prevents Ctrl+R's reload, and Ctrl+R
+ * must still run the workspace's main job. Returns the remover.
  */
 export function installAppKeys(run: (a: AppAction, e: KeyboardEvent) => void, win: Window = window): () => void {
 	const onKey = (e: KeyboardEvent) => {
-		if (e.defaultPrevented || e.repeat) return;
+		if (e.repeat) return;
 		const a = appActionFor(e);
 		if (!a) return;
 		e.preventDefault();

@@ -34,3 +34,20 @@ automatically. `cargo` lives in `%USERPROFILE%\.cargo\bin`; open a new shell aft
 
 The CSP is `null` for now because the legacy ImageJ.JS iframe needs `https://ij.imjoy.io`;
 a strict CSP is planned for a later phase.
+
+## Window checklist (manual, Studio Panels)
+
+The window is undecorated: CellQuant draws its own title bar. Check at 100 %, 125 % and 150 %
+display scaling on the console, and once over Remote Desktop. Record the date and result.
+
+| Check | Result |
+|---|---|
+| Drag the window by an empty part of the title bar; double-click it maximises and restores | not yet checked |
+| Drag to the screen edges and corners snaps (Aero snap) | not yet checked |
+| Resize from all 8 edges and corners (if one is dead, set `RESIZE_HANDLES = true` in `WindowControls.svelte`) | not yet checked |
+| Resting on Maximize for 400 ms shows the snap layouts flyout | not yet checked |
+| Alt+Tab and the taskbar show "CellQuant — {project}" (or "CellQuant") | not yet checked |
+| Unplug a monitor the window was on (or edit the window-state file to an off-screen position): the window reopens on the primary monitor | not yet checked |
+| The window never flashes white at launch (it shows once the dark shell has painted, 3 s at most) | not yet checked |
+| Right-click on chrome shows no browser menu; F5 and Ctrl+R never reload | not yet checked |
+| Windows notification while unfocused for a job of 10 s or more, and taskbar progress | not yet checked |
