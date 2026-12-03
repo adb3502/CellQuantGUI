@@ -60,7 +60,8 @@ vi.mock('$lib/editor/renderer', async (original) => {
 });
 
 import EditorCanvas from './EditorCanvas.svelte';
-import { editor, select, tileCache } from '$lib/editor/state';
+import { editor, saveStates, select, tileCache } from '$lib/editor/state';
+import { journalNotices } from '$lib/editor/recovery';
 import { tileKey } from '$lib/editor/tilecache';
 import { toasts } from '$stores/toast';
 import { get } from 'svelte/store';
@@ -128,21 +129,18 @@ afterEach(() => {
 });
 
 describe('EditorCanvas', () => {
-	it('recovered edits are announced with a toast, and the journal notice stays shown', async () => {
+	it('recovered edits are announced with a toast; the notice is the editor page’s, not the canvas’s', async () => {
 		toasts.set([]);
+		journalNotices.set(new Map());
 		const notice = 'Unsaved edits made by alice on 2026-12-01 10:00 could not be applied because the mask has changed since. They were kept in D:/p q/.edits/x.cqj.orphaned-20261202-101500.';
 		core.openImage.mockResolvedValue({ ...info(4), recovered_edits: 3, journal_notice: notice });
 		const app = mount(EditorCanvas, { target, props });
 		await settle();
 		expect(get(toasts).map((t) => t.message)).toContain('Recovered 3 unsaved edit(s) on cond A/img1');
-		const banner = target.querySelector('[data-testid="journal-notice"]');
-		expect(banner?.textContent).toBe(notice);
-		// A later failure of the journal is added to it.
-		const listener = core.onJournalEvent.mock.calls[0][0] as (e: { handle: number; message: string }) => void;
-		listener({ handle: 99, message: 'someone else' });
-		listener({ handle: 4, message: 'Edits to this image are not protected against a crash: disk full' });
-		flushSync();
-		expect(banner?.textContent).toBe(`${notice} Edits to this image are not protected against a crash: disk full`);
+		expect(target.querySelector('[data-testid="journal-notice"]')).toBeNull();
+		expect(core.onJournalEvent).not.toHaveBeenCalled();
+		// What JournalNotice shows was recorded for this handle.
+		expect(get(journalNotices).get(4)).toMatchObject({ recovered: 3, canUndo: true, notice });
 		unmount(app);
 	});
 
@@ -237,8 +235,11 @@ describe('EditorCanvas', () => {
 		unmount(app);
 	});
 
+	// A move carries the left button held (`buttons: 1`) unless told otherwise, as a drag does.
 	const pointer = (canvas: HTMLCanvasElement, type: string, x: number, y: number, init: MouseEventInit = {}) =>
-		canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true, ...init }));
+		canvas.dispatchEvent(
+			new MouseEvent(type, { button: 0, buttons: type === 'pointermove' ? 1 : 0, clientX: x, clientY: y, bubbles: true, ...init })
+		);
 	const noResult = (): EditResult => ({
 		meta: { edit_id: 0, label: '', changed: [], removed: [], new_indices: [], max_id: 0, dirty: false, coarse_invalid: [], message: null },
 		patches: []
@@ -280,6 +281,117 @@ describe('EditorCanvas', () => {
 		expect(get(editor).brushRadius).toBe(9);
 		press({ key: 'b', code: 'KeyB' });
 		expect(get(editor).tool).toBe('select');
+		unmount(app);
+	});
+
+	describe('a brush stroke whose press is lost ends there, its end sent once, and nothing paints on hover', () => {
+		const exits: [string, (canvas: HTMLCanvasElement) => void][] = [
+			['lostpointercapture', (c) => c.dispatchEvent(new MouseEvent('lostpointercapture', { bubbles: true }))],
+			['pointercancel', (c) => c.dispatchEvent(new MouseEvent('pointercancel', { bubbles: true }))],
+			['a move with no button pressed', (c) => pointer(c, 'pointermove', 130, 60, { buttons: 0 })],
+			['window blur', () => window.dispatchEvent(new Event('blur'))],
+			[
+				'the window hidden',
+				() => {
+					vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+					document.dispatchEvent(new Event('visibilitychange'));
+				}
+			]
+		];
+		for (const [how, exit] of exits) {
+			it(how, async () => {
+				core.openImage.mockResolvedValue(info(21));
+				core.edit.mockResolvedValue(noResult());
+				core.endStroke.mockResolvedValue(undefined);
+				const app = mount(EditorCanvas, { target, props });
+				await settle();
+				const canvas = target.querySelector('canvas')!;
+				vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+				editor.update((s) => ({ ...s, tool: 'brush' }));
+				flushSync();
+				pointer(canvas, 'pointerdown', 100, 50);
+				pointer(canvas, 'pointermove', 110, 52);
+				await settle();
+				exit(canvas);
+				await settle();
+				const sent = core.edit.mock.calls.length;
+				// The pointer hovers on, the button up (Alt+Tab mid-drag): nothing more is painted.
+				for (let x = 140; x < 200; x += 10) pointer(canvas, 'pointermove', x, 60, { buttons: 0, altKey: true });
+				pointer(canvas, 'pointerup', 200, 60);
+				await settle();
+				expect(core.edit.mock.calls.length).toBe(sent);
+				expect(core.endStroke).toHaveBeenCalledTimes(1);
+				const ids = new Set(core.edit.mock.calls.map((c) => c[1].stroke_id));
+				expect([...ids]).toEqual([core.endStroke.mock.calls[0][1]]);
+				unmount(app);
+			});
+		}
+
+		it('moves of another pointer are not the stroke', async () => {
+			core.openImage.mockResolvedValue(info(22));
+			core.edit.mockResolvedValue(noResult());
+			core.endStroke.mockResolvedValue(undefined);
+			const app = mount(EditorCanvas, { target, props });
+			await settle();
+			const canvas = target.querySelector('canvas')!;
+			vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+			editor.update((s) => ({ ...s, tool: 'brush' }));
+			flushSync();
+			const withId = (type: string, x: number, id: number) => {
+				const e = new MouseEvent(type, { button: 0, buttons: 1, clientX: x, clientY: 50, bubbles: true });
+				Object.defineProperty(e, 'pointerId', { value: id });
+				canvas.dispatchEvent(e);
+			};
+			withId('pointerdown', 100, 1);
+			withId('pointermove', 300, 2);
+			withId('pointerup', 110, 1);
+			await settle();
+			const points = core.edit.mock.calls.flatMap((c) => c[1].points as number[][]);
+			expect(points.every(([x]) => x < 200)).toBe(true);
+			expect(core.endStroke).toHaveBeenCalledTimes(1);
+			unmount(app);
+		});
+
+		it('a stroke whose end fails says so', async () => {
+			toasts.set([]);
+			core.openImage.mockResolvedValue(info(23));
+			core.edit.mockResolvedValue(noResult());
+			core.endStroke.mockRejectedValue({ kind: 'Io', message: 'The stroke is applied but not yet protected against a crash: disk' });
+			const app = mount(EditorCanvas, { target, props });
+			await settle();
+			const canvas = target.querySelector('canvas')!;
+			vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+			editor.update((s) => ({ ...s, tool: 'brush' }));
+			flushSync();
+			pointer(canvas, 'pointerdown', 100, 50);
+			pointer(canvas, 'pointerup', 100, 50);
+			await settle();
+			expect(get(toasts).some((t) => t.message.includes('not yet protected against a crash'))).toBe(true);
+			unmount(app);
+		});
+	});
+
+	it('a store in a save conflict refuses the tools and edit keys, saying why once', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(24));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		saveStates.set(new Map([[24, { handle: 24, state: 'conflict', message: 'changed', saved_at: null }]]));
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		editor.update((s) => ({ ...s, tool: 'brush' }));
+		flushSync();
+		pointer(canvas, 'pointerdown', 100, 50);
+		pointer(canvas, 'pointerup', 100, 50);
+		select(0, false);
+		press({ key: 'z', code: 'KeyZ', ctrlKey: true });
+		await settle();
+		expect(core.edit).not.toHaveBeenCalled();
+		expect(core.undo).not.toHaveBeenCalled();
+		const said = get(toasts).map((t) => t.message);
+		expect(said).toEqual(['The mask was changed outside the editor: choose Keep my edits or Discard before editing it further']);
+		saveStates.set(new Map());
+		editor.update((s) => ({ ...s, tool: 'select' }));
 		unmount(app);
 	});
 

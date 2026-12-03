@@ -62,7 +62,13 @@ pub const COMMANDS: &[&str] = &[
     "editor_close_all",
     "editor_end_stroke",
     "editor_run_op",
+    "editor_close_session",
+    "editor_undo_recovery",
 ];
+
+/// Why an edit is refused while a save conflict waits for the person.
+pub const IN_CONFLICT: &str =
+    "The mask was changed outside the editor: choose Keep my edits or Discard before editing it further";
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
 pub const CELLS_EVENT: &str = "editor://cells";
@@ -629,6 +635,9 @@ struct HostInner {
     wake: Wake,
     /// Staged folders already swept of orphaned base copies.
     swept: Mutex<HashSet<PathBuf>>,
+    /// Stores given up ([`EditorHost::close_session`]) that may still have a
+    /// save in flight.
+    abandoned: Mutex<Vec<std::sync::Weak<Store>>>,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -667,6 +676,7 @@ impl EditorHost {
             clock,
             wake: Wake::default(),
             swept: Mutex::default(),
+            abandoned: Mutex::default(),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -814,6 +824,9 @@ impl EditorHost {
     /// history lock. Returns the edits replayed, the notice for the person,
     /// and whether the cell index was rebuilt (it reads a copy of the base).
     fn start_journal(&self, store: &Arc<Store>, history: &mut History) -> (u32, Option<String>, bool) {
+        if let Some(jp) = &store.prepared.journal_path {
+            self.take_over_journal(store, &journal::journal_file(jp, &store.prepared.login));
+        }
         let recovered = journal::recover(store, history);
         *store.journal.lock().unwrap_or_else(|e| e.into_inner()) = recovered.journal;
         if let Some(copy) = recovered.copy {
@@ -971,10 +984,26 @@ impl EditorHost {
         // Outside the history lock: the next stroke's segments need not wait for the disk.
         if let Some(journal) = journal {
             if let Err(e) = journal.sync() {
+                // The stroke stays applied; it is not yet safe from a crash.
                 self.journal_failed(&store, &journal, &e);
+                return Err(EditorError::Io(format!(
+                    "The stroke is applied but not yet protected against a crash: {}",
+                    save::message_of(&e)
+                )));
             }
         }
         Ok(())
+    }
+
+    /// The one gate of every editing action (edit, undo, redo, "Undo
+    /// recovered edits"): a store that may be edited and is not waiting for
+    /// the person to settle a save conflict ([`IN_CONFLICT`]).
+    fn edit_gate(&self, handle: u32) -> Result<Arc<Store>, EditorError> {
+        let store = self.editable_store(handle)?;
+        if store.slot().in_conflict() {
+            return Err(EditorError::ViewOnly(IN_CONFLICT.into()));
+        }
+        Ok(store)
     }
 
     fn edit_with(
@@ -983,7 +1012,7 @@ impl EditorHost {
         kind: EditKind,
         run: impl FnOnce(&Store, &mut History) -> Result<(EditResult, Option<Vec<history::TileDiff>>), EditorError>,
     ) -> Result<EditResult, EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle)?;
         store.stats.wait_ready()?;
         #[cfg(test)]
         {
@@ -1013,6 +1042,7 @@ impl EditorHost {
     /// continuation record).
     fn journal_edit(&self, store: &Store, history: &History, kind: EditKind, edit_id: u64, segment: Option<&[history::TileDiff]>) {
         let Some(journal) = store.journal() else { return };
+        let live = journal::Live::new(store, history);
         let (kind, diffs) = match (kind, segment) {
             (_, Some(diffs)) => (EditKind::Extend, diffs),
             (EditKind::Undo, None) => match history.last_redo() {
@@ -1024,17 +1054,22 @@ impl EditorHost {
                 None => return,
             },
         };
-        if let Err(e) = journal.append_edit(edit_id, kind, diffs) {
+        if let Err(e) = journal.append_live(edit_id, kind, diffs, &live) {
             self.journal_failed(store, &journal, &e);
         }
     }
 
-    /// Tell the webview, once per journal, that it stopped working.
+    /// Tell the webview, once per journal (again once it works again), that
+    /// it stopped working. `until_saved`: only because the unsaved edits no
+    /// longer fit it; the next save protects them again.
     pub(crate) fn journal_failed(&self, store: &Store, journal: &journal::Journal, e: &EditorError) {
         if !journal.reported.swap(true, Ordering::SeqCst) {
-            let message = format!("Edits to this image are not protected against a crash: {}", save::message_of(e));
+            let until_saved = journal.unprotected() && journal.failure().is_none();
+            let why = if until_saved { journal::UNPROTECTED.to_string() } else { save::message_of(e) };
+            let message = format!("Edits to this image are not protected against a crash: {why}");
             eprintln!("editor: {message}");
-            (self.0.events)(journal::JOURNAL_EVENT, serde_json::json!({ "handle": store.handle, "message": message }));
+            let payload = serde_json::json!({ "handle": store.handle, "message": message, "until_saved": until_saved });
+            (self.0.events)(journal::JOURNAL_EVENT, payload);
         }
     }
 
@@ -1168,6 +1203,124 @@ impl EditorHost {
         for handle in handles {
             let _ = self.close(handle);
         }
+    }
+
+    /// The session `session_id` was left (another opened, or none): give up
+    /// every store of it now, saved or not, even one opened since this was
+    /// asked for elsewhere. Each journal is synced first and then left on
+    /// disk as it is, with the base copies it keeps: the next open of the
+    /// image (in any session) recovers what was not saved. No save runs, and
+    /// a save of such a store still in flight changes no journal when it ends.
+    pub fn close_session(&self, session_id: &str) {
+        let stores: Vec<Arc<Store>> = self.stores().by_handle.values().filter(|s| s.key.0 == session_id).cloned().collect();
+        for store in stores {
+            self.abandon(&store);
+        }
+    }
+
+    /// Give `store` up: closed for good and removed, its journal synced and
+    /// detached (never written, renamed or deleted through it again).
+    fn abandon(&self, store: &Arc<Store>) {
+        {
+            let _history = store.history();
+            store.closed.store(true, Ordering::SeqCst);
+            store.stats.cancel();
+            store.end_stroke();
+            if let Some(journal) = store.journal.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = journal.sync();
+                journal.abandon();
+            }
+        }
+        let mut stores = self.stores();
+        if stores.by_handle.get(&store.handle).is_some_and(|s| Arc::ptr_eq(s, store)) {
+            stores.by_handle.remove(&store.handle);
+        }
+        if stores.by_key.get(&store.key) == Some(&store.handle) {
+            stores.by_key.remove(&store.key);
+        }
+        drop(stores);
+        let mut abandoned = self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+        abandoned.retain(|w| w.strong_count() > 0);
+        abandoned.push(Arc::downgrade(store));
+    }
+
+    /// `store` is about to open its journal file at `path`: another store
+    /// with that file (the same image under the session being left, still
+    /// open or given up with a save in flight) gives it up, and its save in
+    /// flight, if any, ends first, so the file read is the one it left.
+    fn take_over_journal(&self, store: &Arc<Store>, path: &Path) {
+        // Only another session's store: within a session one key is one store.
+        let same = |s: &Arc<Store>| {
+            !Arc::ptr_eq(s, store)
+                && s.key.0 != store.key.0
+                && s.prepared.journal_path.as_deref().is_some_and(|jp| journal::journal_file(jp, &s.prepared.login) == path)
+        };
+        let live: Vec<Arc<Store>> =
+            self.stores().by_handle.values().filter(|s| same(s) && s.journal().is_some()).cloned().collect();
+        for other in &live {
+            self.abandon(other);
+        }
+        let given_up: Vec<Arc<Store>> =
+            self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(std::sync::Weak::upgrade).filter(same).collect();
+        for other in given_up {
+            // A commit cannot start on a closed store; one already running holds this.
+            drop(other.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+
+    /// "Undo recovered edits": take back, as one step, every user action
+    /// the journal replayed when the image was opened. Possible until the
+    /// person's next edit (an undo or redo counts); then normal undo
+    /// applies. The reversal is one history entry on top of the recovered
+    /// ones (so undo brings them back), journalled as one record, and saved
+    /// like any edit. Returns how many actions were taken back.
+    pub fn undo_recovery(&self, handle: u32) -> Result<u32, EditorError> {
+        let store = self.edit_gate(handle)?;
+        store.stats.wait_ready()?;
+        let mut history = store.history();
+        if store.closed.load(Ordering::SeqCst) {
+            return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
+        }
+        let nothing = || EditorError::Invalid(journal::NOTHING_RECOVERED.into());
+        let journal = store.journal().ok_or_else(nothing)?;
+        let batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, records) = journal.take_recovered().ok_or_else(nothing)?;
+        let tiles: std::collections::BTreeSet<(u32, u32)> = records.iter().flat_map(|(_, d)| d.iter().map(|d| (d.tx, d.ty))).collect();
+        let mut before = Vec::with_capacity(tiles.len());
+        for &(tx, ty) in &tiles {
+            match store.labels.tile(0, tx, ty) {
+                Ok(tile) => before.push(((tx, ty), journal::interior(&tile), tile.w as u32)),
+                Err(e) => {
+                    journal.set_recovered(Some((count, records)));
+                    return Err(e);
+                }
+            }
+        }
+        let entry = |diffs: &Vec<history::TileDiff>| history::HistoryEntry::new(String::new(), diffs.clone());
+        // Last first, each checked as an undo is; an undo record is taken back by redoing it.
+        for (i, (kind, diffs)) in records.iter().enumerate().rev() {
+            if let Err(e) = ops::replay_entry(&store, &entry(diffs), *kind != EditKind::Undo) {
+                for (kind, diffs) in &records[i + 1..] {
+                    let _ = ops::replay_entry(&store, &entry(diffs), *kind == EditKind::Undo);
+                }
+                journal.set_recovered(Some((count, records)));
+                return Err(e);
+            }
+        }
+        let mut diffs = Vec::new();
+        for ((tx, ty), old, w) in before {
+            let now = journal::interior(&*store.labels.tile(0, tx, ty)?);
+            diffs.extend(journal::tile_change(tx, ty, w, &old, &now));
+        }
+        store.end_stroke();
+        if !diffs.is_empty() {
+            history.push(history::HistoryEntry::new("Undo recovered edits".into(), diffs));
+            let edit_id = self.0.next_edit.fetch_add(1, Ordering::SeqCst);
+            self.journal_edit(&store, &history, EditKind::Apply, edit_id, None);
+        }
+        drop(batch);
+        self.after_edit(&store, history.is_dirty());
+        Ok(count)
     }
 
     pub fn mem_stats(&self) -> MemStats {
@@ -1347,6 +1500,25 @@ pub async fn editor_has_unsaved(host: State<'_, EditorHost>) -> Result<bool, Edi
 #[tauri::command]
 pub fn editor_close_all(host: State<'_, EditorHost>) {
     host.close_all()
+}
+
+/// The session `session_id` was left: give up its stores, saved or not
+/// (their journals keep what is unsaved). Call after the flush.
+#[tauri::command]
+pub async fn editor_close_session(host: State<'_, EditorHost>, session_id: String) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || {
+        host.close_session(&session_id);
+        Ok(())
+    })
+    .await
+}
+
+/// "Undo recovered edits": every edit recovered at the open, taken back in one step.
+#[tauri::command]
+pub async fn editor_undo_recovery(host: State<'_, EditorHost>, handle: u32) -> Result<u32, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.undo_recovery(handle)).await
 }
 
 #[tauri::command]

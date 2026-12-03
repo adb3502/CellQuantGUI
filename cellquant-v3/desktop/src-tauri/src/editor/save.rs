@@ -123,6 +123,11 @@ pub(crate) struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// A save conflict waits for the person (overwrite or discard).
+    pub(crate) fn in_conflict(&self) -> bool {
+        self.conflict
+    }
+
     pub(crate) fn new(fingerprint: Option<Fingerprint>) -> SaveSlot {
         SaveSlot {
             state: SaveState::Clean,
@@ -603,7 +608,8 @@ impl EditorHost {
         // The journal keeps only what the file does not hold (and deletes the
         // copies of the old base it kept).
         if let Some(journal) = store.journal() {
-            if let Err(e) = journal.committed(committed.fingerprint, snapshot.journal_pos) {
+            let live = super::journal::Live::new(store, &history);
+            if let Err(e) = journal.committed(committed.fingerprint, snapshot.journal_pos, &live) {
                 self.journal_failed(store, &journal, &e);
             }
         }
@@ -684,6 +690,11 @@ impl EditorHost {
             // What was written: `os.replace` keeps size and mtime, so the mask
             // has exactly this fingerprint if the engine committed it.
             let written = super::labels::fingerprint_of(&tmp)?;
+            // A store given up (its session closed) never commits again: the
+            // image's journal may be another session's by now.
+            if store.closed.load(Ordering::SeqCst) {
+                return Err(EditorError::NotFound("this image was closed".into()));
+            }
             // If the app dies after the replace and before the journal is
             // rewritten, this tells recovery which records the mask holds.
             if let (Some(journal), Some(w)) = (store.journal(), written) {

@@ -598,7 +598,8 @@ fn conflict_stops_retries_and_reports() {
     for _ in 0..5 {
         assert_eq!(g.tick_at(Duration::from_secs(60)), 0);
     }
-    g.delete(2);
+    // An edit is refused while the conflict waits for the person.
+    assert!(matches!(g.host.edit(g.handle, &EditOp::Delete { ids: vec![2] }), Err(EditorError::ViewOnly(_))));
     assert_eq!(g.tick_at(Duration::from_secs(60)), 0);
     assert!(matches!(g.host.save(g.handle), Err(EditorError::Conflict(_))));
     assert_eq!(g.commits(), 1);
@@ -1311,16 +1312,18 @@ fn rebase_uses_the_commit_answer_not_a_fresh_look() {
     assert_eq!(store.labels.resident(0, 0).unwrap().ids[(30 + 1) * 514 + 30 + 1], 0, "1 is deleted in memory");
 }
 
-/// M4: a store in conflict that is undone back to the file and closed does
-/// not leave "unsaved" behind it.
+/// M4, under the later ruling that a store in conflict refuses every edit
+/// (undo included): it cannot be undone back to the file meanwhile; once the
+/// person discards, the closed store leaves no "unsaved" behind it.
 #[test]
 fn a_store_closed_in_conflict_after_undoing_everything_reports_clean() {
     let model = four_cells();
     let mut other = model.clone();
     other.merge(&[2, 4]);
     let f = conflicted("cq save conflict closed clean ", &model, &other);
-    f.host.undo(f.handle).unwrap();
-    f.host.undo(f.handle).unwrap();
+    assert!(matches!(f.host.undo(f.handle), Err(EditorError::ViewOnly(_))), "refused in conflict");
+    assert!(f.dirty());
+    f.host.resolve_conflict(f.handle, "discard").unwrap();
     assert!(!f.dirty());
     f.host.close(f.handle).unwrap();
     assert!(f.host.store(f.handle).is_err());

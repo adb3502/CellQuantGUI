@@ -110,6 +110,11 @@ impl OpenStroke {
     pub(crate) fn stroke_id(&self) -> u32 {
         self.stroke_id
     }
+
+    /// The serial of the history entry the stroke is growing, once it has one.
+    pub(crate) fn serial(&self) -> Option<u64> {
+        self.serial
+    }
 }
 
 /// The JSON part of an edit result (see [`protocol::encode_edit_result`]).

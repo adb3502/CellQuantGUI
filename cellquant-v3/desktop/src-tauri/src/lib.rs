@@ -215,7 +215,9 @@ pub fn run() {
             editor::editor_has_unsaved,
             editor::editor_close_all,
             editor::editor_end_stroke,
-            editor::editor_run_op
+            editor::editor_run_op,
+            editor::editor_close_session,
+            editor::editor_undo_recovery
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.

@@ -17,6 +17,7 @@ import {
 	type Tile
 } from './protocol';
 import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
+import { noteEdited, noteOpened, noteSaved } from './recovery';
 import { CPU_CACHE_BYTES, TileCache, tileKey } from './tilecache';
 import { BRUSH_DEFAULT, type Tool } from './tools';
 import { levelFor, type Viewport } from './viewport';
@@ -96,6 +97,7 @@ function resetMaps(): void {
 
 /** A new image is open: everything about the previous one is dropped. */
 export function setOpened(info: OpenInfo): void {
+	noteOpened(info);
 	resetMaps();
 	const { tool, brushRadius } = get(editor);
 	editor.set({
@@ -241,6 +243,8 @@ export interface LabelPatcher {
 export function applyEditResult(r: EditResult, patcher: LabelPatcher | null, selection?: Iterable<number>): void {
 	const m = r.meta;
 	if (m.edit_id === 0) return;
+	const opened = get(editor).handle;
+	if (opened !== null) noteEdited(opened); // the next edit ends "Undo recovered edits"
 	addIndexPairs(m.new_indices);
 	addIndexPairs(m.changed.map((c) => [c.index, c.id] as const));
 	for (const p of r.patches) {
@@ -322,6 +326,14 @@ export const unsavedEdits: Readable<boolean> = derived(saveStates, (m) =>
 
 export function recordSaveEvent(e: SaveEvent): void {
 	saveStates.update((m) => new Map(m).set(e.handle, e));
+	noteSaved(e);
+}
+
+/** Why the open image cannot be edited now: a save conflict waits for the person (Rust `IN_CONFLICT`). */
+export const IN_CONFLICT = 'The mask was changed outside the editor: choose Keep my edits or Discard before editing it further';
+
+export function conflictReason(handle: number | null, states: ReadonlyMap<number, SaveEvent>): string | null {
+	return handle !== null && states.get(handle)?.state === 'conflict' ? IN_CONFLICT : null;
 }
 
 /** Follow every store's save events for the life of the window (desktop; a no-op in a browser). */

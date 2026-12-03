@@ -206,3 +206,50 @@ describe('tools', () => {
 		expect(actionFor(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true }), ctx)).toBe('save');
 	});
 });
+
+describe('brush stroke exits (fix round)', () => {
+	it('Alt is read from each event: the segment sent carries the latest', async () => {
+		const { d, ops, finish } = deps();
+		const brush = createToolController('brush', d);
+		brush.down(at(10, 10, 0, false));
+		brush.move(at(20, 10, 1, true));
+		await finish();
+		expect(ops.map((o) => (o as { overwrite: boolean }).overwrite)).toEqual([false, true]);
+		brush.move(at(30, 10, 2, false));
+		await finish();
+		expect((ops.at(-1) as { overwrite: boolean }).overwrite).toBe(false);
+	});
+
+	it('cancel, up and a new press end each stroke exactly once, after its last segment', async () => {
+		const { d, ended, finish, pending } = deps();
+		const brush = createToolController('brush', d);
+		brush.down(at(10, 10));
+		brush.cancel();
+		brush.cancel();
+		brush.up(at(11, 10));
+		expect(ended).toEqual([]); // its segment is still running
+		await finish();
+		expect(ended).toHaveLength(1);
+		brush.down(at(50, 50));
+		brush.down(at(60, 60)); // a press while one is open closes the open one
+		while (pending.length) await finish();
+		brush.up(at(60, 60));
+		while (pending.length) await finish();
+		expect(ended).toHaveLength(3);
+		expect(new Set(ended).size).toBe(3);
+	});
+
+	it('a stroke end that fails is passed on, and idle() returns for an open stroke', async () => {
+		const failed = vi.fn();
+		const { d, finish } = deps({ endStroke: vi.fn(async () => Promise.reject({ kind: 'Io', message: 'disk' })), failed });
+		const brush = createToolController('brush', d);
+		brush.down(at(10, 10));
+		await finish();
+		// An open stroke with nothing in flight: idle resolves (no busy loop).
+		const raced = await Promise.race([brush.idle().then(() => 'idle'), new Promise((r) => setTimeout(() => r('stuck'), 200))]);
+		expect(raced).toBe('idle');
+		brush.up(at(10, 10));
+		await new Promise((r) => setTimeout(r, 0));
+		expect(failed).toHaveBeenCalledWith({ kind: 'Io', message: 'disk' });
+	});
+});

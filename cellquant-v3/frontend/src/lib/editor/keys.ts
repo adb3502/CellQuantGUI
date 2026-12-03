@@ -42,6 +42,8 @@ export type EditorAction =
 	| 'brush-larger'
 	| 'next-image'
 	| 'prev-image'
+	| 'close-shape'
+	| 'cancel-shape'
 	| `toggle-channel-${number}`;
 
 /** Actions that change the mask (refused on a view-only mask). */
@@ -60,10 +62,20 @@ export interface KeyBinding {
 	/** A chord in the grammar above, such as `"F"`, `"Esc"`, `"Alt+3"`, `"Ctrl+Shift+Z"`, `"+"`. */
 	keys: string;
 	action: EditorAction;
-	/** Only while the brush or the eraser is (or is not) the active tool. */
-	when?: 'brush' | 'not-brush';
+	/** Only while the brush or the eraser is (or is not) the active tool; `shape`: the draw or split tool. */
+	when?: 'brush' | 'not-brush' | 'shape';
+	/** The active tool takes this key itself, and only while it has a shape in progress ({@link isKey}). */
+	byTool?: boolean;
 	label: string;
 }
+
+/** Pointer gestures and modifiers, for the shortcut sheet beside {@link KEYMAP}. */
+export const POINTER_NOTES: readonly { gesture: string; label: string }[] = [
+	{ gesture: 'Alt + drag', label: 'Brush: paint over other cells (read from each pointer event)' },
+	{ gesture: 'Double-click', label: 'Draw: close the cell' },
+	{ gesture: 'Shift + click', label: 'Select: add to or remove from the selection' },
+	{ gesture: 'Middle drag, or Space + drag', label: 'Pan' }
+];
 
 const channelKeys: KeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
 	keys: `Alt+${i + 1}`,
@@ -72,6 +84,8 @@ const channelKeys: KeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
 }));
 
 export const KEYMAP: readonly KeyBinding[] = [
+	{ keys: 'Enter', action: 'close-shape', when: 'shape', byTool: true, label: 'Draw: close the cell being drawn' },
+	{ keys: 'Esc', action: 'cancel-shape', when: 'shape', byTool: true, label: 'Draw or split: cancel the shape in progress' },
 	{ keys: 'Space', action: 'pan-hold', label: 'Hold and drag to pan' },
 	{ keys: 'F', action: 'fit', label: 'Fit the image to the window' },
 	{ keys: '1', action: 'one-to-one', label: 'Zoom to 1:1' },
@@ -171,6 +185,7 @@ export function actionFor(e: KeyboardEvent, ctx: { tool: Tool; typing: boolean }
 	if (ctx.typing || isTypingTarget(e.target)) return null;
 	const brushing = ctx.tool === 'brush' || ctx.tool === 'erase';
 	for (const b of KEYMAP) {
+		if (b.byTool) continue; // the tool takes it first, through isKey
 		if (b.when === 'brush' && !brushing) continue;
 		if (b.when === 'not-brush' && brushing) continue;
 		if (chordMatches(e, chord(b.keys))) return b.action;
@@ -188,6 +203,11 @@ export function releases(e: KeyboardEvent, action: EditorAction): boolean {
 		const c = chord(b.keys);
 		return c.kind === 'digit' ? e.code === `Digit${c.key}` : e.key.toUpperCase() === c.key.toUpperCase();
 	});
+}
+
+/** Whether `e` is a key KEYMAP binds to `action` (how a tool reads its own keys). */
+export function isKey(e: KeyboardEvent, action: EditorAction): boolean {
+	return KEYMAP.some((b) => b.action === action && chordMatches(e, chord(b.keys)));
 }
 
 /** The channel index (0-based) of a `toggle-channel-N` action, else null. */

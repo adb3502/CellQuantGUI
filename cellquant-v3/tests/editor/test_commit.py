@@ -90,6 +90,22 @@ def test_commit_replaces_mask_atomically_and_reloads_session(tiny_project):
     assert body["saved_at"]
 
 
+def test_the_committed_mask_has_the_temp_files_size_and_mtime(tiny_project):
+    # The desktop app's crash marker (journal op 4) and its lost-answer guard
+    # both take "the mask is the temp file we wrote" from (size, mtime_ns).
+    client, sid, out = tiny_project
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    mask = mask_path(out)
+    tmp = write_tmp(mask, edited_mask())
+    os.utime(tmp, ns=(1_700_000_000_123_456_700, 1_700_000_000_123_456_700))
+    written = os.stat(tmp)
+    r = commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0)
+    assert r.status_code == 200, r.text
+    now = os.stat(mask)
+    assert (now.st_size, now.st_mtime_ns) == (written.st_size, written.st_mtime_ns)
+    assert r.json()["fingerprint"] == {"size": written.st_size, "mtime_ns": written.st_mtime_ns}
+
+
 def test_commit_read_only_is_423_and_file_untouched(tiny_project_read_only):
     client, sid, out = tiny_project_read_only
     mask = mask_path(out)

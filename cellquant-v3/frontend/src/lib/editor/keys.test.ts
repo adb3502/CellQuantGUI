@@ -148,3 +148,18 @@ describe('chord grammar', () => {
 		expect(chordMatches(ev({ key: '1', code: 'Digit1' }), parseChord('1'))).toBe(true);
 	});
 });
+
+describe('tool keys in KEYMAP', () => {
+	it('Enter and Esc of the draw and split tools are listed, read by the tool, and not dispatched as actions', async () => {
+		const { KEYMAP, POINTER_NOTES, actionFor, isKey } = await import('./keys');
+		expect(KEYMAP.find((b) => b.action === 'close-shape')).toMatchObject({ keys: 'Enter', byTool: true });
+		expect(KEYMAP.find((b) => b.action === 'cancel-shape')).toMatchObject({ keys: 'Esc', byTool: true });
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Enter' }), 'close-shape')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape' }), 'cancel-shape')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'close-shape')).toBe(false);
+		// Esc with no shape in progress still clears the selection.
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'Escape' }), { tool: 'draw', typing: false })).toBe('clear-selection');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'Enter' }), { tool: 'draw', typing: false })).toBeNull();
+		expect(POINTER_NOTES.map((n) => n.gesture)).toEqual(expect.arrayContaining(['Alt + drag', 'Double-click']));
+	});
+});

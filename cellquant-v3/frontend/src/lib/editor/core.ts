@@ -38,9 +38,14 @@ async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	}
 }
 
+/** The session each store this window opened belongs to, by handle. */
+const sessionOf = new Map<number, string>();
+
 /** Open (or re-open) one mask with its image. Returns before the cell scan finishes. */
-export function openImage(req: OpenRequest): Promise<OpenInfo> {
-	return call('editor_open', { req });
+export async function openImage(req: OpenRequest): Promise<OpenInfo> {
+	const info = await call<OpenInfo>('editor_open', { req });
+	sessionOf.set(info.handle, req.session_id);
+	return info;
 }
 
 export async function fetchTiles(handle: number, reqs: TileReq[]): Promise<TileBatch> {
@@ -65,6 +70,7 @@ export function idsInRect(handle: number, x0: number, y0: number, x1: number, y1
 }
 
 export function closeImage(handle: number): Promise<void> {
+	sessionOf.delete(handle);
 	return call('editor_close', { handle });
 }
 
@@ -145,18 +151,31 @@ export async function hasUnsaved(): Promise<boolean> {
 }
 
 /**
- * The session changed or closed: save every store that can be saved, then
- * close them all. What does not save stays in its journal for the next open.
+ * The session `sessionId` was left (another opened, or none): save every
+ * store that can be saved, then give up exactly that session's stores
+ * (`editor_close_session`), saved or not. A store the canvas opened meanwhile
+ * under the new session is not touched. What does not save stays in its
+ * journal for the next open.
  */
-export async function closeAll(): Promise<FlushReport> {
+export async function closeAll(sessionId: string): Promise<FlushReport> {
 	if (!isDesktop()) return { saved: 0, failed: [] };
 	let report: FlushReport = { saved: 0, failed: [] };
 	try {
 		report = await flushAll();
 	} finally {
-		await call<void>('editor_close_all', {}).catch(() => {});
+		for (const [h, s] of sessionOf) if (s === sessionId) sessionOf.delete(h);
+		await call<void>('editor_close_session', { sessionId }).catch(() => {});
 	}
 	return report;
+}
+
+/**
+ * "Undo recovered edits": take back, in one step, every edit the journal
+ * replayed when the image was opened (until the next edit). Resolves how many.
+ */
+export async function undoRecovery(handle: number): Promise<number> {
+	if (!isDesktop()) return 0;
+	return call('editor_undo_recovery', { handle });
 }
 
 /** Hear when a store's journal stops working: its edits are no longer protected against a crash. */

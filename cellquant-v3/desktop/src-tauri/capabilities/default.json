@@ -33,6 +33,8 @@
     "allow-editor-close-all",
     "allow-editor-end-stroke",
     "allow-editor-run-op",
+    "allow-editor-close-session",
+    "allow-editor-undo-recovery",
     "core:window:allow-destroy"
   ]
 }
