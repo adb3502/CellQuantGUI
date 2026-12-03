@@ -227,8 +227,12 @@ describe('EditorCanvas navigation', () => {
 		window.dispatchEvent(e);
 		return e;
 	};
+	// A move carries the left button held (`buttons: 1`), as a drag does: a move with no button
+	// pressed ends the stroke (the lost-press rule from the editor fix round).
 	const pointer = (canvas: HTMLCanvasElement, type: string, x: number, y: number) =>
-		canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true }));
+		canvas.dispatchEvent(
+			new MouseEvent(type, { button: 0, buttons: type === 'pointermove' ? 1 : 0, clientX: x, clientY: y, bubbles: true })
+		);
 	const noResult = () => ({
 		meta: { edit_id: 0, label: '', changed: [], removed: [], new_indices: [], max_id: 0, dirty: false, coarse_invalid: [], message: null },
 		patches: []
