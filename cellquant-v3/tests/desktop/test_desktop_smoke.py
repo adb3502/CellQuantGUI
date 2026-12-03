@@ -1022,6 +1022,57 @@ def test_results_export_downloads_a_file(app, project, tmp_path):
     assert page.console_errors() == []
 
 
+def test_results_page_updates_just_the_edited_images(app, project):
+    """The editor tests above saved edits: the Results page says how many images are out of date, and
+    Update re-quantifies only those, with the last run's settings; the banner then goes."""
+    page = app.page
+    page.events.clear()
+    page.eval("document.querySelector('a[href=\"/results\"]').click()")
+    banner = "document.querySelector('[data-testid=\"stale-banner\"]')"
+    text = page.wait_for(f"{banner}?.innerText", "the stale-results banner", timeout=30)
+    assert re.search(r"\d+ image\(s\) edited since the last quantification", text)
+    assert "Every other image keeps its results" in text
+    results = project.output / "results" / "ctcf_results.parquet"
+    before = results.stat().st_mtime_ns
+    page.click_text("button.stale-update", "Update")
+    page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=300)
+    assert results.stat().st_mtime_ns != before
+    runs = json.loads((project.output / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
+    quants = [r for r in runs if r.get("kind") == "quantification"]
+    assert quants[-1]["partial"] is True and quants[-1]["images"]
+    assert quants[-1]["params"] == quants[0]["params"]          # the settings of the run that made the results
+    assert page.console_errors() == []
+
+
+def test_resegmenting_asks_before_touching_edited_masks(app, project):
+    """Run Analysis again: the edited images are listed, Skip is the default, and Cancel runs nothing."""
+    page = app.page
+    page.events.clear()
+    masks = sorted((project.output / "masks").glob("*/*_masks.npy"))
+    before = {m: m.read_bytes() for m in masks}
+    page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
+                  "the Run Analysis button")
+    page.click_text("button", "Run Analysis")
+    page.wait_for("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Run Analysis').length > 1"
+                  " || [...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Re-run All')",
+                  "the confirmation dialog")
+    page.click_text(".dialog-card button", "Re-run All" if page.eval(
+        "[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Re-run All')") else "Run Analysis")
+    text = page.wait_for("document.querySelector('.edited-masks')?.innerText", "the edited-masks dialog", timeout=30)
+    assert re.search(r"\d+ image\(s\) have masks edited by hand\.", text)
+    assert page.eval("document.activeElement?.innerText.trim()") == "Skip edited images"
+    page.click_text(".edited-masks button", "Cancel")
+    page.wait_for("!document.querySelector('.edited-masks')", "the dialog to close")
+    page.pump(2)
+    assert not page.responses(r"/segmentation/status/")
+    assert [s for s, _ in page.responses(r"/segmentation/run$")] == [409]   # asked, nothing queued
+    assert {m: m.read_bytes() for m in masks} == before
+    # The webview logs every 4xx answer; the 409 asking the question is the designed one.
+    assert [e for e in page.console_errors()
+            if not re.search(r"/segmentation/run: Failed to load resource: .*409", e)] == []
+
+
 def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset, tmp_path, capsys):
     """scripts/baseline.py talks to a real, token-gated engine, and its capture passes its own identity check.
 
