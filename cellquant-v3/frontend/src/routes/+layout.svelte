@@ -39,7 +39,11 @@
 	import type { DynamicMenus } from '$lib/shell/menus';
 	import { invoke } from '@tauri-apps/api/core';
 	import { showToast } from '$stores/toast';
-	import { conditions, detection, pendingScanFolder } from '$stores/experiment';
+	import { conditions, detection, pendingScanFolder, scanInProgress } from '$stores/experiment';
+	import { authUser } from '$stores/auth';
+	import { registerCommands } from '$lib/shell/commands';
+	import { migrateFijiPath, noteWorkspace, reopenLast, restoreAfterSignIn, type ScanOutcome } from '$lib/shell/restore';
+	import { workspaceFor } from '$lib/shell/workspaces';
 	import { signOut, reloadAtLogin } from '$lib/signout';
 
 	let { children }: { children: Snippet } = $props();
@@ -114,6 +118,73 @@
 			offProviders();
 		};
 	});
+
+	// ── State restore (spec §10) ──
+	// Every navigation records the workspace, per login.
+	$effect(() => {
+		if (authReady && $authToken) noteWorkspace(workspaceFor($page.url.pathname)?.id ?? null);
+	});
+
+	/** Scan a folder the way an Explorer drop does (the Setup page's own scan), and say how it went. */
+	async function scanForRestore(path: string): Promise<ScanOutcome> {
+		if (isDesktop()) {
+			const kind = await invoke<'dir' | 'file' | 'missing'>('path_kind', { path }).catch(() => 'dir' as const);
+			if (kind !== 'dir') return 'missing';
+		}
+		pendingScanFolder.set(path);
+		await goto('/experiment');
+		// Wait for the page to start and finish that scan (2 min at most).
+		const started = await new Promise<boolean>((resolve) => {
+			let seen = get(scanInProgress);
+			const timer = setTimeout(() => {
+				off();
+				resolve(seen);
+			}, 120_000);
+			const off = scanInProgress.subscribe((v) => {
+				if (v) seen = true;
+				else if (seen) {
+					clearTimeout(timer);
+					queueMicrotask(() => off());
+					resolve(true);
+				}
+			});
+		});
+		return started && get(sessionId) !== null && get(experimentPath) === path ? 'ok' : 'failed';
+	}
+
+	// After sign-in, once per login: reopen the last experiment and go back to the last workspace.
+	let restoredFor: string | null = null;
+	$effect(() => {
+		const login = $authUser?.username ?? null;
+		if (!authReady || !$authToken || !login || restoredFor === login || isPublic) return;
+		restoredFor = login;
+		migrateFijiPath();
+		if (get(sessionId) !== null) return; // an experiment is already open in this window
+		const startedOn = $page.url.pathname;
+		void restoreAfterSignIn({
+			scan: scanForRestore,
+			// Never pull the person away from a workspace they chose meanwhile.
+			goto: (href) => {
+				const here = get(page).url.pathname;
+				if (here === href || (here !== startedOn && here !== '/experiment')) return;
+				return goto(href);
+			},
+			isAdmin: get(isAdmin),
+			notify: (m) => showToast(m, 'info')
+		});
+	});
+
+	onMount(() =>
+		registerCommands([
+			{
+				id: 'file.reopen-last',
+				title: 'Reopen last experiment on sign-in',
+				group: 'File',
+				checked: () => get(reopenLast),
+				run: () => reopenLast.update((v) => !v)
+			}
+		])
+	);
 
 	// The menu bar's dynamic entries: recent experiments and the workspaces.
 	const dynamicMenus = $derived<DynamicMenus>({
