@@ -1,5 +1,6 @@
 """Task workers that wrap core pipeline operations."""
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -41,6 +42,11 @@ def run_segmentation_task(
         if seg_params.get("edited") == "overwrite" else set()
     )
     model_info = model_actually_used(params.model_type, custom_model_path)
+    # Fine-tuned models: name -> weights file, resolved in the model library by the route.
+    model_files = seg_params.get("model_files") or {}
+    weights = _weights_records(model_files)
+    if params.model_type in weights:
+        model_info["weights"] = weights[params.model_type]
     run_entry = {"kind": "segmentation", "started_at": run_record.now(), "model": model_info,
                  "images": {}, "nucleus_preview": None}
     print(f"[CellQuant] Segmentation {describe(model_info)}")
@@ -109,9 +115,13 @@ def run_segmentation_task(
                 model_type=cond_model,
                 use_gpu=params.use_gpu,
                 batch_size=params.batch_size,
+                custom_model_path=model_files.get(cond_model),
             )
         active_engine = engine_cache[cond_model]
-        cond_info = model_info if cond_model == params.model_type else model_actually_used(cond_model)
+        cond_info = model_info if cond_model == params.model_type else \
+            model_actually_used(cond_model, model_files.get(cond_model))
+        if cond_model in weights and "weights" not in cond_info:
+            cond_info = {**cond_info, "weights": weights[cond_model]}
         if cond_model != params.model_type:
             print(f"[CellQuant] {cond_name}: {describe(cond_info)}")
 
@@ -225,6 +235,8 @@ def run_segmentation_task(
                 continue
             run_entry["images"][f"{cond_name}/{base_name}"] = {
                 "model": cond_info["label"], "used": cond_info["used"], "requested": cond_info["requested"]}
+            if "weights" in cond_info:
+                run_entry["images"][f"{cond_name}/{base_name}"]["weights_sha256"] = cond_info["weights"]["sha256"]
             total_cells += n_cells
             print(f"[CellQuant]   -> {n_cells} cells detected")
             overwritten = {"cell"}
@@ -329,9 +341,18 @@ def run_segmentation_task(
     if nuclear_seg_engine:
         nuclear_seg_engine.clear_gpu_memory()
     run_entry["finished_at"] = run_record.now()
+    if task.status == "cancelled":
+        run_entry["cancelled"] = True
     run_record.append_run(session.directory, run_entry)
     return {"total_cells": total_cells, "images_processed": processed,
             "model_used": model_info["label"]}
+
+
+def _weights_records(model_files: dict) -> dict:
+    """``{name: {"name", "file", "sha256"}}`` of the fine-tuned weights a run loads."""
+    from cellquant.core.segmentation.model_library import weights_record
+
+    return {name: weights_record(name, file) for name, file in model_files.items()}
 
 
 def _keep_edited(session, queue, task, run_entry, cond_name, base_name, current) -> int:
@@ -439,6 +460,20 @@ def _read_mask_checked(path, fallback):
     return arr, None
 
 
+def saved_cell_masks(session, cond_name: str, mask_dir: Path):
+    """``(base_name, file)`` of the saved cell masks in ``mask_dir``, sorted.
+
+    ``<base>_nuclear_masks.npy`` and ``<base>_video_masks.npy`` are another
+    image set's nuclear mask and video ROIs, not image sets of their own,
+    unless the condition really has an image set of that name."""
+    image_sets = (session.conditions.get(cond_name) or {}).get("image_sets", {})
+    for npy_file in sorted(mask_dir.glob("*_masks.npy")):
+        if npy_file.name.endswith(("_nuclear_masks.npy", "_video_masks.npy")) \
+                and npy_file.name[: -len("_masks.npy")] not in image_sets:
+            continue
+        yield npy_file.stem.replace("_masks", ""), npy_file
+
+
 def _add_missing_masks(session) -> None:
     """Load the saved mask of every image set the session does not hold yet.
 
@@ -543,8 +578,7 @@ def run_quantification_task(
             mask_dir = session.directory / "masks" / cond_name
             if mask_dir.exists():
                 session.masks.setdefault(cond_name, {})
-                for npy_file in sorted(mask_dir.glob("*_masks.npy")):
-                    base = npy_file.stem.replace("_masks", "")
+                for base, npy_file in saved_cell_masks(session, cond_name, mask_dir):
                     session.masks[cond_name][base] = np.load(npy_file)
                     loaded_count += 1
         if loaded_count > 0:
@@ -894,12 +928,14 @@ def run_quantification_task(
     run_entry["cancelled"] = task.status == "cancelled"
     if only is not None:
         run_entry["reused"] = [f"{c}/{b}" for c, b in reused]
-        if run_entry["cancelled"]:
-            # A cancelled update changes nothing: no table, no kept rows, no marks.
-            run_entry["images"] = {}
-            run_record.append_run(session.directory, run_entry)
-            return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0,
-                    "cancelled": True}
+    if run_entry["cancelled"]:
+        # A cancelled run (full or update) changes nothing: no table, no kept
+        # rows, no marks. The results of the last finished run stay, with the
+        # manifest that describes them.
+        run_entry["images"] = {}
+        run_record.append_run(session.directory, run_entry)
+        return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0,
+                "cancelled": True}
 
     result = {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
     if all_dfs:
@@ -917,7 +953,10 @@ def run_quantification_task(
             n_before_jc1 = len(combined)
             combined = add_jc1_ratio_column(combined, jc1_cfg)
             jc1_removed = n_before_jc1 - len(combined)
+            if len(combined) == 0:
+                all_dfs = []  # every cell left out for the ratio: no rows, as below
 
+    if all_dfs:
         # rows each image has in the final table (after any JC-1 removal)
         # (an update lists only the images it recomputed)
         for (cond, base), n in combined.groupby(["Condition", "ImageSet"]).size().items():
@@ -940,11 +979,41 @@ def run_quantification_task(
         if jc1_removed is not None:
             result["jc1_removed"] = jc1_removed  # cells left out of the table for the ratio
     else:
+        run_entry["no_rows"] = True
         run_record.append_run(session.directory, run_entry)
 
     _settle_kept_rows(session, store, new_images, params_sha, run_entry, task_start,
                       None if only is None else recomputed)
+    if not all_dfs:
+        _refuse_no_rows(session, processed, total_rejected)
     return result
+
+
+def _refuse_no_rows(session, processed: int, rejected: int) -> None:
+    """A run that measured no cell at all fails loudly, and the previous
+    results table (which no longer matches these masks and settings) is set
+    aside, renamed, never deleted, so no page shows it as this run's."""
+    from datetime import datetime
+
+    session.results_df = None
+    set_aside = []
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    paths = [session.get_results_path(), session.directory / "results" / "cellquant_results.csv"] \
+        if callable(getattr(session, "get_results_path", None)) else []
+    for path in paths:
+        if path.is_file():
+            target = path.with_name(f"{path.name}.superseded-{stamp}")
+            os.replace(path, target)
+            set_aside.append(target.name)
+    where = (f" The previous results table no longer matches; it was renamed "
+             f"{' and '.join(set_aside)} in the results folder.") if set_aside else ""
+    raise NoCellsMeasured(
+        f"No cell was measured in any of the {processed} image(s) "
+        f"({rejected} cell(s) were removed by QC). No results table was written.{where}")
+
+
+class NoCellsMeasured(RuntimeError):
+    """A quantification run measured no cell at all."""
 
 
 def _reusable_frame(store, manifest, key, mask_path, nuclear_file, params_sha):
@@ -1044,8 +1113,7 @@ def run_nellie_task(
             mask_dir = session.directory / "masks" / cond_name
             if mask_dir.exists():
                 session.masks.setdefault(cond_name, {})
-                for npy_file in sorted(mask_dir.glob("*_masks.npy")):
-                    base = npy_file.stem.replace("_masks", "")
+                for base, npy_file in saved_cell_masks(session, cond_name, mask_dir):
                     session.masks[cond_name][base] = np.load(npy_file)
                     loaded_count += 1
         if loaded_count > 0:
@@ -1633,8 +1701,14 @@ def run_video_task(task, queue, session, video_params: dict, only: Optional[list
             new_videos.setdefault(cond_name, {})[base_name] = entry
 
     cancelled = task.status == "cancelled"
-    if only is not None and cancelled:
-        # A cancelled update changes nothing.
+    if cancelled:
+        # A cancelled run (full or update) changes nothing (but is recorded):
+        # the traces of the last finished run stay, with their manifest.
+        if store is not None:
+            run_record.append_run(session.directory, {
+                "kind": "video", "at": run_record.now(), "params": dict(video_params),
+                "params_sha": params_sha, "partial": only is not None, "cancelled": True,
+                "use_saved_masks": bool(use_saved_masks), "videos": [], "reused": []})
         return {"videos_processed": 0, "cells_analysed": 0, "conditions": [], "cancelled": True}
 
     traces_df = pd.concat(all_traces, ignore_index=True) if all_traces else pd.DataFrame()

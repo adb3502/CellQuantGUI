@@ -295,6 +295,40 @@ ever applied, and the page never showed "Loaded". **Re-run?** No.
 
 ---
 
+## 9. Fine-tuned models: segmentation now really uses them
+
+**Before.** When you picked one of the lab's fine-tuned models on the
+Segmentation page, the app sent the model's name and its file to the engine,
+but the engine dropped the file on the way to Cellpose and passed on only the
+name. Cellpose did not know that name, so it ran **Cellpose-SAM** instead (it
+only wrote a warning to the log). This was so from the day fine-tuning was
+added to this app (February 2026) until now. So every past run "with a
+fine-tuned model" made by this app was in fact a plain Cellpose-SAM run, and its
+masks show nothing of what the model was trained to do.
+
+**Now.** The engine looks the model up by name in the model library, checks
+that its weights file is inside that model's own folder, and loads exactly
+that file. A model file sent from anywhere else is refused. The run record
+(`results/analysis_runs.json`) names the fine-tuned model, its weights file
+and a fingerprint of that file (`sha256`), so you can always tell which weights
+made a set of masks.
+
+**How to recognise an affected run.** Any of these:
+
+- the mask files are named after your model, for example
+  `..._masks_senescent_v2.tif` (the name of the model you picked);
+- the run log has a line like "pretrained model senescent_v2 not found, using
+  default model", or (since section 5) "model: Cellpose-SAM (was:
+  senescent_v2)";
+- in `results/analysis_runs.json`, the segmentation entry says
+  `"used": "cpsam"` and `"substituted": true` for the fine-tuned model's name.
+
+**Re-run?** Yes, if the run was meant to use a fine-tuned model: segment again
+with this version, then quantify again. Masks you edited by hand afterwards
+are your own work, not the model's, and the app asks before replacing them.
+
+---
+
 ## The run record (new)
 
 Each output folder now gains **one new file**, `results/analysis_runs.json`.

@@ -13,7 +13,8 @@ from cellquant.api.schemas.segmentation import (
     ConditionMaskStatus,
     MaskStatusResponse,
 )
-from cellquant.tasks.worker import run_segmentation_task
+from cellquant.editor import state as edit_state
+from cellquant.tasks.worker import run_segmentation_task, saved_cell_masks
 
 router = APIRouter(prefix="/segmentation", tags=["segmentation"])
 
@@ -41,16 +42,29 @@ async def start_segmentation(req: SegmentationRequest):
         },
     }
 
+    # A fine-tuned model is looked up by name in the model library here; a
+    # path from the request is never loaded on trust.
+    model_files = _model_files(req)
+    if model_files:
+        seg_params["custom_model_path"] = model_files.get(req.model_type)
+        seg_params["model_files"] = model_files
+
     # Masks edited in the editor are never overwritten without a choice made
     # for this run: list them, and say how many, before anything is queued.
     edited = _edited_images_in_run(session, req.skip_existing)
     if edited:
         if req.edited is None:
-            return JSONResponse(status_code=409, content={
+            body = {
                 "detail": "edited_masks",
                 "edited_count": len(edited),
                 "edited": [{"condition": c, "base_name": b} for c, b in edited],
-            })
+            }
+            # Which masks were edited is unknown (a corrupt state file was set
+            # aside): every image with a mask is listed, and the body says why.
+            unknown = edit_state.edits_unknown(session)
+            if unknown is not None:
+                body["edits_unknown"] = unknown
+            return JSONResponse(status_code=409, content=body)
         seg_params["edited"] = req.edited
         # Only the images listed to the person may be overwritten; an image
         # edited after this point is kept (the worker re-checks each one).
@@ -67,6 +81,24 @@ async def start_segmentation(req: SegmentationRequest):
     )
 
     return TaskResponse(task_id=task_id)
+
+
+def _model_files(req: SegmentationRequest) -> dict:
+    """``{model name: weights file}`` of the fine-tuned models the run uses
+    (globally and per condition); 400 for a model this engine will not load."""
+    from cellquant.core.segmentation.model_library import ModelRefused, resolve
+
+    asked = [(req.model_type, req.custom_model_path)]
+    asked += [(o.model_type, None) for o in (req.condition_overrides or {}).values() if o.model_type]
+    files = {}
+    try:
+        for name, path in asked:
+            file = resolve(name, path)
+            if file is not None:
+                files[name] = file
+    except ModelRefused as exc:
+        raise HTTPException(400, str(exc))
+    return files
 
 
 def _edited_images_in_run(session, skip_existing: bool) -> list[tuple[str, str]]:
@@ -101,14 +133,13 @@ async def get_mask_status(session_id: str):
         for cond_name in session.conditions:
             cond_dir = masks_root / cond_name
             if cond_dir.exists():
-                npy_files = list(cond_dir.glob("*_masks.npy"))
-                base_names = [f.stem.replace("_masks", "") for f in npy_files]
+                base_names = [b for b, _ in saved_cell_masks(session, cond_name, cond_dir)]
                 conditions_status.append(ConditionMaskStatus(
                     name=cond_name,
-                    mask_count=len(npy_files),
+                    mask_count=len(base_names),
                     base_names=sorted(base_names),
                 ))
-                total_masks += len(npy_files)
+                total_masks += len(base_names)
             else:
                 conditions_status.append(ConditionMaskStatus(
                     name=cond_name,

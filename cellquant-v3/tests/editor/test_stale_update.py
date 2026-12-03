@@ -21,7 +21,7 @@ from cellquant.tasks import frames
 from tests.editor.conftest import API, make_mask
 from tests.editor.stale_helpers import (
     a2_mask, add_a2_masks, commit_edit, fingerprint, last_run, manifest, mask_file, run_quant,
-    run_update, session_of, stale,
+    run_update, session_of, stale, wait_task,
 )
 
 REF = Path(__file__).parent / "fixtures" / "quant_reference.parquet"
@@ -242,8 +242,10 @@ def test_cancelled_update_writes_nothing(quantified, monkeypatch):
         return original(self, name, df)
 
     monkeypatch.setattr(frames.FrameStore, "write_frame", cancel)
-    task = run_update(client, sid)
-    assert task.result.get("cancelled") is True
+    r = client.post(f"{API}/quantification/update", json={"session_id": sid})
+    assert r.status_code == 200, r.text
+    task = wait_task(r.json()["task_id"])
+    assert task.status == "cancelled" and task.result.get("cancelled") is True
     assert (results.read_bytes(), (out / "results" / "per_image" / "manifest.json").read_bytes()) == before
     assert [(s["condition"], s["base_name"]) for s in stale(client, sid)["ctcf"]] == [("c1", "A1")]
 

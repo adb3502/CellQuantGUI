@@ -222,17 +222,19 @@ def stub_labels(shape=SHAPE) -> np.ndarray:
 def stub_cellpose(monkeypatch):
     """``CellposeEngine`` replaced by a CPU stub returning ``stub_labels()``
     for any input. ``stub.calls`` lists ``(model_type, input array)`` of
-    every ``segment_single``; ``stub.on_call(n)``, when set, runs before the
+    every ``segment_single``, ``stub.engines`` the constructor's ``model_type`` and
+    ``custom_model_path`` of every engine; ``stub.on_call(n)``, when set, runs before the
     n-th call (0-based) returns."""
     import types
 
     import cellquant.core.segmentation.cellpose_engine as ce
 
-    stub = types.SimpleNamespace(calls=[], labels=stub_labels, on_call=None)
+    stub = types.SimpleNamespace(calls=[], engines=[], labels=stub_labels, on_call=None)
 
     class StubEngine:
         def __init__(self, model_type="cpsam", use_gpu=True, batch_size=4, custom_model_path=None):
             self.model_type = model_type
+            stub.engines.append({"model_type": model_type, "custom_model_path": custom_model_path})
 
         def segment_single(self, image, *args, **kwargs):
             img = np.asarray(image)

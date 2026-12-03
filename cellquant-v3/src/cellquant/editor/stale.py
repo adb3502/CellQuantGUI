@@ -18,7 +18,10 @@ Facts used, in this order of trust (never a file's age alone):
   covered the image means the image was re-segmented since.
 
 Anything that cannot be read is taken the safe way: as edited (the guard
-skips it) and as stale (results are reported out of date).
+skips it) and as stale (results are reported out of date). So is everything
+while a corrupt state file was set aside and not yet checked
+(``state.edits_unknown``): every image that has a mask then counts as edited
+and its results as stale.
 """
 from __future__ import annotations
 
@@ -120,19 +123,27 @@ def has_journal(session, kinds: Iterable[str], cond: str, base: str) -> bool:
     return False
 
 
+def has_mask(session, kinds: Iterable[str], cond: str, base: str) -> bool:
+    return any(os.path.lexists(mask_path_of(session, k, cond, base)) for k in kinds)
+
+
 def edited_images(session, targets: Iterable[tuple[str, str]],
                   kinds: Iterable[str] = CTCF_KINDS) -> list[tuple[str, str]]:
     """The targets whose mask of any of ``kinds`` was edited in the editor:
     an ``edited`` mark (settled or pending) or a journal. When the state file
-    is not certainly readable, every target counts as edited."""
+    is not certainly readable, every target counts as edited; while which
+    masks were edited is unknown (``state.edits_unknown``), every target
+    that has a mask of ``kinds`` does."""
     targets = list(targets)
     kinds = tuple(kinds)
     try:
         st = state.load_state(session, strict=True)
     except state.StateUnreadable:
         return targets
+    unknown = state.edits_unknown(session) is not None
     return [(c, b) for c, b in targets
-            if _marked(st.edited, kinds, c, b) or has_journal(session, kinds, c, b)]
+            if (unknown and has_mask(session, kinds, c, b))
+            or _marked(st.edited, kinds, c, b) or has_journal(session, kinds, c, b)]
 
 
 def is_edited(session, kinds: Iterable[str], cond: str, base: str) -> bool:
@@ -154,7 +165,8 @@ def _pending(section: dict, kinds, cond, base) -> bool:
 
 def _latest(runs: list, kind: str) -> Optional[dict]:
     for run in reversed(runs):
-        if run.get("kind") == kind:
+        # A cancelled run changed nothing: the results are the last finished run's.
+        if run.get("kind") == kind and not run.get("cancelled"):
             return run
     return None
 
@@ -225,7 +237,9 @@ def image_status(session, condition: str, base_name: str) -> dict:
       editor since), ``"mask_changed"`` (the mask file is not the one
       measured), ``"resegmented"`` (re-segmented since, by the run record),
       ``"state_unreadable"`` (the editor's state file cannot be read: taken
-      as stale).
+      as stale), ``"state_recovered"`` (a corrupt state file was set aside
+      and not yet checked: which masks were edited is unknown, so every
+      quantified image is taken as stale).
 
     Never raises for unreadable files; reads only."""
     runs = run_record.read_runs(session.directory)
@@ -237,7 +251,9 @@ def image_status(session, condition: str, base_name: str) -> dict:
         st = state.load_state(session, strict=True)
     except state.StateUnreadable:
         return {**out, "stale": True, "reason": "state_unreadable"}
-    if _pending(st.edited, CTCF_KINDS, condition, base_name):
+    if state.edits_unknown(session) is not None:
+        reason = "state_recovered"
+    elif _pending(st.edited, CTCF_KINDS, condition, base_name):
         reason = "edit_pending"
     elif _marked(st.stale, CTCF_KINDS, condition, base_name):
         reason = "edited"
@@ -263,12 +279,14 @@ def stale_ctcf(session) -> list[dict]:
     nuclear mask, or a mask rewritten since it was measured). Raises
     :class:`state.StateUnreadable` when the state file cannot be read."""
     st = state.load_state(session, strict=True)
+    unknown = state.edits_unknown(session) is not None
     manifest = frames.FrameStore(session.directory, frames.QUANT_SUBDIR).read_manifest()
     runs = run_record.read_runs(session.directory)
     out = []
     for cond, base in _image_sets(session):
         kinds = [k for k in CTCF_KINDS
-                 if _marked(st.stale, [k], cond, base) or _pending(st.edited, [k], cond, base)]
+                 if (unknown and has_mask(session, [k], cond, base))
+                 or _marked(st.stale, [k], cond, base) or _pending(st.edited, [k], cond, base)]
         for k in _changed_kinds(session, manifest, cond, base):
             if k not in kinds:
                 kinds.append(k)
@@ -285,10 +303,12 @@ def stale_video(session) -> list[dict]:
     (a ``stale`` or pending mark of the video ROIs, or ROIs rewritten since
     the traces were computed)."""
     st = state.load_state(session, strict=True)
+    unknown = state.edits_unknown(session) is not None
     manifest = frames.FrameStore(session.directory, frames.VIDEO_SUBDIR).read_manifest()
     out = []
     for cond, base in _image_sets(session):
-        marked = _marked(st.stale, ["video"], cond, base) or _pending(st.edited, ["video"], cond, base)
+        marked = (unknown and has_mask(session, ["video"], cond, base)) \
+            or _marked(st.stale, ["video"], cond, base) or _pending(st.edited, ["video"], cond, base)
         entry = frames.entry_of(manifest, cond, base)
         changed = entry is not None and entry.get("mask_fp") is not None and \
             entry.get("mask_fp") != frames.file_fp(mask_path_of(session, "video", cond, base))
@@ -327,3 +347,16 @@ def update_mode(session, kind: str = "quantification") -> tuple[str, Optional[di
     if manifest is not None and manifest.get("params_sha") == run["params_sha"]:
         return "partial", params
     return "full", params
+
+
+def flags_status(session, condition: str, base_name: str) -> dict:
+    """Exactly ``{"quantified", "stale", "n_measured", "reason"}`` for the
+    editor's cell flags (``flags.image_flags``): the one place that decides
+    whether an image's results describe its masks. ``quantified`` is True
+    also when every cell was rejected by QC (``n_measured == 0``); ``stale``
+    is only ever True for a quantified image (then ``qc_rejected`` must not
+    be inferred). An unreadable state is ``reason == "state_unreadable"``
+    (stale), never an exception. Reads only."""
+    st = image_status(session, condition, base_name)
+    return {"quantified": bool(st["quantified"]), "stale": bool(st["stale"]),
+            "n_measured": int(st["n_measured"]), "reason": st["reason"]}

@@ -39,6 +39,9 @@ Entries = dict[str, dict[str, dict[str, dict[str, str]]]]
 class EditorState:
     edited: Entries = field(default_factory=dict)
     stale: Entries = field(default_factory=dict)
+    # Set when this file was started afresh after a corrupt one was moved
+    # aside: which masks were edited before is then unknown (``edits_unknown``).
+    recovered_from_corrupt: dict | None = None
 
 
 def state_path(session) -> Path:
@@ -133,15 +136,17 @@ def _read(path: Path, repair: bool = False, strict: bool = False) -> EditorState
         aside = path.with_name(f"{path.name}.corrupt-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}")
         replace_retrying(path, aside, timeout=SHARE_RETRY_SECONDS)
         logger.error("editor state %s was not valid JSON (%s); moved aside to %s", path, exc, aside)
-        return EditorState()
+        return EditorState(recovered_from_corrupt={"at": now_iso(), "set_aside": aside.name})
     edited, stale = raw.get("edited"), raw.get("stale")
     if strict and (raw.get("version", VERSION) != VERSION
                    or not isinstance(edited if edited is not None else {}, dict)
                    or not isinstance(stale if stale is not None else {}, dict)):
         raise StateUnreadable(f"{path} is not a state this version of CellQuant wrote")
+    marker = raw.get("recovered_from_corrupt")
     return EditorState(
         edited=edited if isinstance(edited, dict) else {},
         stale=stale if isinstance(stale, dict) else {},
+        recovered_from_corrupt=marker if isinstance(marker, dict) else ({"at": None} if marker else None),
     )
 
 
@@ -158,6 +163,8 @@ def _write(path: Path, state: EditorState) -> None:
     # planted in the (shared) output folder is opened or written through.
     tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
     data = {"version": VERSION, "edited": state.edited, "stale": state.stale}
+    if state.recovered_from_corrupt is not None:
+        data["recovered_from_corrupt"] = state.recovered_from_corrupt
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, sort_keys=True)
@@ -319,3 +326,67 @@ def clear_edited(session, kinds: set[str], items: list[tuple[str, str]]) -> None
     for cond, base in items:
         for kind in kinds:
             stale_mod.remove_journals(stale_mod.mask_path_of(session, kind, cond, base))
+
+
+# ── a corrupt state file was set aside ───────────────────────
+
+CORRUPT_INFIX = ".corrupt-"
+RESOLVED_INFIX = ".resolved-"
+
+
+def _set_aside_names(path: Path) -> list[str] | None:
+    """Names of the corrupt state files moved aside beside ``path``; None
+    when the folder cannot be listed (then it cannot be told)."""
+    try:
+        names = os.listdir(path.parent)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    return sorted(n for n in names if n.startswith(path.name + CORRUPT_INFIX))
+
+
+def edits_unknown(session) -> dict | None:
+    """Why it is not known which masks were edited in the editor, or None.
+
+    A corrupt ``state.json`` is moved aside (``state.json.corrupt-*``) and
+    a fresh one started, so saves keep working; the marks it held are lost.
+    While such a file is there, or the fresh state carries the
+    ``recovered_from_corrupt`` marker, the re-segmentation guard and
+    staleness treat every image that has a mask as edited. ``{"since":
+    iso | None, "set_aside": [names]}``. Reads only; a state file that
+    cannot be read is reported by the strict readers, not here."""
+    path = state_path(session)
+    names = _set_aside_names(path)
+    try:
+        marker = load_state(session, strict=True).recovered_from_corrupt
+    except StateUnreadable:
+        marker = None
+    if names == [] and marker is None:
+        return None
+    return {"since": (marker or {}).get("at"), "set_aside": names or []}
+
+
+def resolve_edits_unknown(session) -> list[str]:
+    """Someone checked the masks: rename every ``state.json.corrupt-*`` to
+    ``state.json.resolved-*`` (their bytes are kept) and drop the
+    ``recovered_from_corrupt`` marker. Returns the new names. Raises
+    :class:`StateUnreadable` (nothing changed) when the state file is not
+    certainly ours or the folder cannot be listed. Read-only: nothing."""
+    if getattr(session, "read_only", False):
+        return []
+    path = state_path(session)
+    renamed = []
+    with _lock:
+        st = _read(path, strict=True)
+        names = _set_aside_names(path)
+        if names is None:
+            raise StateUnreadable(f"{path.parent} cannot be listed")
+        for name in names:
+            new = name.replace(CORRUPT_INFIX, RESOLVED_INFIX, 1)
+            os.rename(path.parent / name, path.parent / new)  # never replaces an existing file
+            renamed.append(new)
+        if st.recovered_from_corrupt is not None:
+            st.recovered_from_corrupt = None
+            _write(path, st)
+    return renamed

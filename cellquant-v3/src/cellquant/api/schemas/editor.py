@@ -98,3 +98,18 @@ class StaleResponse(BaseModel):
     # the recorded settings; unavailable: no run recorded its settings.
     ctcf_update: Literal["partial", "full", "unavailable"]
     video_update: Literal["partial", "full", "unavailable"]
+    # Set while which masks were edited is unknown (a corrupt state file was
+    # set aside and nobody has checked yet): every image with a mask is listed.
+    edits_unknown: Optional["EditsUnknown"] = None
+
+
+class EditsUnknown(BaseModel):
+    since: Optional[str] = None
+    set_aside: List[str] = []
+
+
+class EditsUnknownCleared(BaseModel):
+    renamed: List[str]
+
+
+StaleResponse.model_rebuild()

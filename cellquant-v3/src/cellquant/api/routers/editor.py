@@ -8,19 +8,24 @@ files by path, which no other local process may reach.
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
-from cellquant.api.schemas.editor import StaleResponse
+from cellquant.api.schemas.editor import EditsUnknownCleared, StaleResponse
+from cellquant.auth.middleware import CurrentUser, _bearer, get_current_user
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
 from cellquant.editor import ops as ops_mod
 from cellquant.editor import sources
+from cellquant.editor import state as edit_state
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +111,46 @@ def stale_results(session_id: str):
         ctcf=ctcf, video=video,
         ctcf_update=stale_mod.update_mode(session, "quantification")[0],
         video_update=stale_mod.update_mode(session, "video")[0],
+        edits_unknown=edit_state.edits_unknown(session),
     )
+
+
+@router.post("/{session_id}/edits-unknown/clear", response_model=EditsUnknownCleared)
+async def clear_edits_unknown(session_id: str, request: Request,
+                              credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)):
+    """"I have checked the masks": clear the unknown-edits flag left when a
+    corrupt state file was set aside (``state.edits_unknown``). The set-aside
+    files are renamed ``state.json.resolved-*`` (kept), the marker removed,
+    and the activity logged. An administrator or the project's owner only;
+    423 for a read-only session."""
+    session = get_session(session_id)  # first: a read-only window is refused (423) before anything else
+    user = await get_current_user(request, credentials)
+    if user.role != "admin" and not await _owns_project(user, session):
+        raise HTTPException(403, "Only an administrator or the project's owner can clear this.")
+    try:
+        renamed = await run_in_threadpool(edit_state.resolve_edits_unknown, session)
+    except edit_state.StateUnreadable:
+        raise HTTPException(503, "The editor's state file cannot be read; nothing was changed. Try again in a moment.")
+    except OSError:
+        raise HTTPException(503, "A set-aside state file is in use and could not be renamed. Try again in a moment.")
+    await log_activity(user.id, user.username, "edits_unknown_cleared",
+                       resource=str(session.directory), detail={"renamed": renamed})
+    return EditsUnknownCleared(renamed=renamed)
+
+
+async def _owns_project(user: CurrentUser, session) -> bool:
+    """The user has a project whose folder is this session's experiment or output folder."""
+    import os
+
+    from cellquant.auth.database import list_projects
+
+    def key(p) -> str:
+        return os.path.normcase(os.path.realpath(str(p)))
+
+    mine = {key(session.directory)}
+    if getattr(session, "experiment_path", None):
+        mine.add(key(session.experiment_path))
+    return any(p.folder_path and key(p.folder_path) in mine for p in await list_projects(user.id))
 
 
 @router.post(
