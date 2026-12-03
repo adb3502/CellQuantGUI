@@ -94,36 +94,45 @@
 </p>
 
 <style>
+	/* Studio Panels: 22 px header, 21 px rows, mono numbers, token colours. */
 	.table-wrap {
 		max-height: 420px;
 		overflow: auto;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+		border-top: 1px solid var(--cq-line-2);
+		border-bottom: 1px solid var(--cq-line-2);
 	}
 	.data-table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 12px;
+		font-size: var(--cq-fs-base);
 	}
 	.data-table th {
 		position: sticky;
 		top: 0;
-		background: var(--bg-elevated);
+		z-index: var(--cq-z-sticky);
+		height: var(--cq-h-th);
+		padding: 0 6px;
+		background: var(--cq-p1);
+		border-bottom: 1px solid var(--cq-line);
+		color: var(--cq-faint-aa);
 		text-align: left;
-		font-weight: 600;
-		padding: 8px 10px;
-		border-bottom: 1px solid var(--border);
-		color: var(--text-muted);
+		font-weight: 500;
 		white-space: nowrap;
 		cursor: help;
+		user-select: none;
 	}
 	.data-table td {
-		padding: 6px 10px;
-		border-bottom: 1px solid var(--border);
+		height: var(--cq-h-row);
+		padding: 0 6px;
+		border-bottom: 1px solid var(--cq-line-2);
 		white-space: nowrap;
 	}
+	.data-table td.font-mono {
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+	}
 	.data-table tr:hover td {
-		background: var(--bg-hover);
+		background: var(--cq-p2);
 	}
 	.r {
 		text-align: right;
@@ -134,20 +143,22 @@
 		text-overflow: ellipsis;
 	}
 	.muted {
-		color: var(--text-muted);
+		color: var(--cq-faint-aa);
 	}
 	.note {
-		margin: 8px 0 0;
-		font-size: 11px;
-		color: var(--text-muted);
+		margin: var(--cq-s3) 0 0;
+		padding: 0 8px;
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-faint-aa);
+		line-height: 1.4;
 	}
 	.link-btn {
 		background: none;
 		border: none;
 		padding: 0;
-		cursor: pointer;
-		color: var(--accent);
-		font-size: 12px;
+		cursor: default;
+		color: var(--cq-sel);
+		font-size: var(--cq-fs-base);
 	}
 	.link-btn:hover {
 		text-decoration: underline;

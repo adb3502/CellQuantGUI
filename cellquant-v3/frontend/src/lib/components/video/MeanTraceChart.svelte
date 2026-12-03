@@ -124,34 +124,42 @@
 </div>
 
 <style>
+	/* Studio Panels: dense, token-only chrome. */
 	.controls {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: var(--cq-s4);
 		flex-wrap: wrap;
-		font-size: 12px;
-		margin-bottom: 6px;
+		padding: 0 8px;
+		margin-bottom: var(--cq-s3);
+		font-size: var(--cq-fs-base);
 	}
 	.style-toggle {
 		display: inline-flex;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
 		overflow: hidden;
 	}
 	.style-btn {
-		background: var(--bg-elevated);
+		height: 19px;
+		padding: 0 7px;
 		border: none;
-		padding: 5px 10px;
-		font-size: 12px;
-		color: var(--text-muted);
-		cursor: pointer;
+		background: transparent;
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-xs);
+		cursor: default;
 	}
 	.style-btn.active {
-		background: var(--accent);
-		color: #fff;
+		background: var(--cq-p3);
+		color: var(--cq-ink);
+	}
+	.style-btn:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
 	}
 	.muted {
-		color: var(--text-muted);
-		font-size: 12px;
+		margin: 0;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-base);
 	}
 </style>
