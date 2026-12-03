@@ -153,7 +153,8 @@ def import_rois(session_id: str, body: ImportRoisRequest):
     session = get_session(session_id)
     try:
         staged = roi_import.stage_import(session, body.condition, body.base_name, body.kind,
-                                         body.path, body.mode, body.fingerprint)
+                                         body.path, body.mode, body.fingerprint,
+                                         shape=(body.height, body.width) if body.height and body.width else None)
     except commit_mod.Conflict as exc:
         current = exc.current.model_dump() if exc.current is not None else None
         return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})

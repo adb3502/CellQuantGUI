@@ -526,14 +526,52 @@ def _take(out, skipped, entry: str, data: bytes) -> None:
     out.append((shape.name or entry, shape))
 
 
+_EOCD = b'PK\x05\x06'          # end of central directory (22 bytes + comment)
+_EOCD64_LOCATOR = b'PK\x06\x07'  # zip64 locator (20 bytes, right before the EOCD)
+_EOCD64 = b'PK\x06\x06'          # zip64 end of central directory (56 bytes + extensible data)
+
+
 def _zip_entry_count(f) -> int:
     """Entries a zip says it holds, from its end record, before the central
     directory is parsed (a zip of millions of tiny entries would otherwise
-    cost gigabytes just to list)."""
-    end = zipfile._EndRecData(f)     # handles zip64; None when there is no end record
-    if end is None:
+    cost gigabytes just to list). Reads at most the last 64 KiB + 22 bytes,
+    plus the 20-byte zip64 locator and 56-byte zip64 record it points to.
+    Raises ``zipfile.BadZipFile`` when there is no end record."""
+    f.seek(0, os.SEEK_END)
+    size = f.tell()
+    tail_len = min(size, 22 + 0xFFFF)
+    f.seek(size - tail_len)
+    tail = f.read(tail_len)
+    # The record whose comment ends exactly at the end of the file; failing that
+    # (trailing bytes), the last signature with room for a record after it.
+    at, fallback = tail.rfind(_EOCD), -1
+    while at >= 0:
+        if at + 22 <= len(tail):
+            if at + 22 + struct.unpack_from('<H', tail, at + 20)[0] == len(tail):
+                break
+            fallback = max(fallback, at)
+        at = tail.rfind(_EOCD, 0, at)
+    if at < 0:
+        at = fallback
+    if at < 0:
         raise zipfile.BadZipFile("no end of central directory")
-    return int(end[zipfile._ECD_ENTRIES_TOTAL])
+    total = struct.unpack_from('<H', tail, at + 10)[0]
+    cd_offset = struct.unpack_from('<I', tail, at + 16)[0]
+    if total != 0xFFFF and cd_offset != 0xFFFFFFFF:
+        return total
+    locator_at = size - tail_len + at - 20
+    if locator_at >= 0:
+        f.seek(locator_at)
+        loc = f.read(20)
+        if len(loc) == 20 and loc[:4] == _EOCD64_LOCATOR:
+            record_at = struct.unpack_from('<Q', loc, 8)[0]
+            if record_at + 56 <= size:
+                f.seek(record_at)
+                rec = f.read(56)
+                if len(rec) == 56 and rec[:4] == _EOCD64:
+                    return int(struct.unpack_from('<Q', rec, 32)[0])
+            raise zipfile.BadZipFile("the zip64 end record is missing")
+    return total      # exactly 65535 entries without zip64
 
 
 def load_roiset(

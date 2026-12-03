@@ -409,6 +409,39 @@ def test_zip_entry_count_is_bounded_before_the_directory_is_read(tmp_path, monke
     assert read_dir == [], "the central directory must not be parsed"
 
 
+def test_entry_count_is_read_from_the_end_record_without_zipfile(tmp_path):
+    from cellquant.core.io.roi_export import _zip_entry_count
+
+    def count(path):
+        with open(path, "rb") as f:
+            return _zip_entry_count(f)
+
+    small = tmp_path / "small.zip"
+    with zipfile.ZipFile(small, "w") as zf:
+        for i in range(3):
+            zf.writestr(f"r{i}.roi", RECT)
+        # A fake end record inside the comment, claiming 9 entries.
+        zf.comment = b"x" + b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 9, 9, 0, 0, 0) + b"tail"
+    assert count(small) == 3
+    empty = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty, "w"):
+        pass
+    assert count(empty) == 0
+    big = tmp_path / "zip64.zip"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(65536):
+            zf.writestr(zipfile.ZipInfo(f"{i}.roi"), b"")
+    big.write_bytes(buf.getvalue())
+    assert b"PK\x06\x06" in big.read_bytes()[-200:]
+    assert count(big) == 65536
+    for bad in (b"", b"PK\x05\x06", b"not a zip at all" * 10, big.read_bytes()[:-150] + bytes(150)):
+        p = tmp_path / "bad.zip"
+        p.write_bytes(bad)
+        with pytest.raises(zipfile.BadZipFile):
+            count(p)
+
+
 def test_zip_bomb_entries_are_skipped_by_declared_and_actual_size(tmp_path, monkeypatch):
     monkeypatch.setattr(roi_export, "MAX_ROI_BYTES", 4096)
     z = tmp_path / "bomb.zip"
@@ -502,10 +535,13 @@ def test_rasterize_polygon_rect_oval_composite():
 
 
 def test_rasterize_uses_pixel_centres_for_subpixel_polygons():
-    # a square from (1.5, 1.5) to (4.5, 4.5): centres 1.5, 2.5, 3.5 are in, 4.5 is not -> pixels 1..3
+    # A square from (1.5, 1.5) to (4.5, 4.5): every edge passes through pixel centres.
+    # ImageJ 1.54p counts a centre on the left/top edge out and on the right/bottom edge
+    # in (lo < centre <= hi), so pixels 2..4 (tests/editor/imagej_oracle checked it).
     sq = np.array([[1.5, 1.5], [4.5, 1.5], [4.5, 4.5], [1.5, 4.5]])
     labels, _ = raster(("s", RoiShape("polygon", [sq])), shape=(8, 8))
-    assert np.argwhere(labels == 1).min(axis=0).tolist() == [1, 1]
+    assert np.argwhere(labels == 1).min(axis=0).tolist() == [2, 2]
+    assert np.argwhere(labels == 1).max(axis=0).tolist() == [4, 4]
     assert (labels == 1).sum() == 9
 
 
@@ -1066,3 +1102,44 @@ def test_import_bad_files_are_400_and_stale_mask_is_409(tiny_project, tmp_path):
     stale = {"size": fp["size"], "mtime_ns": fp["mtime_ns"] - 1}
     r = post_import(client, sid, roi_zip(tmp_path, [("a.roi", RECT)], "ok.zip"), stale)
     assert r.status_code == 409 and r.json()["current"] == fp
+
+
+def post_import_new(client, sid, path, mode="replace", base_name="A2", **body):
+    """An import into an image with no mask file yet: no fingerprint, the image's size."""
+    return client.post(f"{API}/editor/{sid}/import-rois", json={
+        "condition": "c1", "base_name": base_name, "kind": "cell", "path": str(path), "mode": mode,
+        "fingerprint": None, **body})
+
+
+def test_import_into_an_image_without_a_mask_starts_from_an_empty_mask(tiny_project, tmp_path):
+    client, sid, out = tiny_project
+    prep = get_prepare(client, sid, "c1", "A2")
+    assert prep["mask_exists"] is False
+    size = {"width": prep["width"], "height": prep["height"]}
+    z = roi_zip(tmp_path, [("Cell_3.roi", TRACED), ("Cell_17.roi", RECT)])
+    for mode in ("replace", "add"):
+        r = post_import_new(client, sid, z, mode, **size)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        staged = np.load(body["staged_path"])
+        assert staged.shape == (prep["height"], prep["width"])
+        assert set(np.unique(staged)) == {0, 3, 17}, mode
+        assert body["overlapped"] == 0
+    assert not (out / "masks" / "c1" / "A2_masks.npy").exists(), "nothing is written to the project"
+
+
+def test_import_without_a_mask_needs_the_size_and_conflicts_when_a_mask_appeared(tiny_project, tmp_path):
+    client, sid, out = tiny_project
+    z = roi_zip(tmp_path, [("a.roi", RECT)])
+    prep = get_prepare(client, sid, "c1", "A2")
+    assert post_import_new(client, sid, z).status_code == 400, "no size"
+    r = post_import_new(client, sid, z, width=prep["width"], height=0)
+    assert r.status_code == 422
+    # A mask file appeared since the editor opened the image: it is not overwritten blindly.
+    np.save(out / "masks" / "c1" / "A2_masks.npy", make_mask())
+    r = post_import_new(client, sid, z, width=prep["width"], height=prep["height"])
+    assert r.status_code == 409 and r.json()["current"]["size"] > 0
+    # A1 has a mask: an import without its fingerprint is a conflict too.
+    r = post_import_new(client, sid, z, base_name="A1", width=prep["width"], height=prep["height"])
+    assert r.status_code == 409
+    assert post_import_new(client, sid, z, kind="tracked", width=8, height=8).status_code == 400

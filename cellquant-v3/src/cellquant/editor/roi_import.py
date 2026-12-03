@@ -1,9 +1,14 @@
 """Turn ImageJ ROIs into a label mask.
 
 Rasterisation follows ImageJ's rule: pixel ``(x, y)`` belongs to a polygon when
-its centre ``(x + 0.5, y + 0.5)`` is inside by even-odd fill. Rectangles are
-exact. Ovals use the centre-inside-ellipse rule, which is approximate against
-ImageJ's own polygonised oval.
+its centre ``(x + 0.5, y + 0.5)`` is inside by even-odd fill, a centre exactly on
+an edge counting on the right and bottom edges only, and every edge crossing
+moved right by ImageJ's 1e-8 (ImageJ 1.54p's ``PolygonFiller``). Rectangles are
+filled in ImageJ's integer box (see ``_pixel_box``); ovals use the
+centre-inside-ellipse rule in that box, which gives ImageJ's own oval masks on
+every case checked, but is not ImageJ's code. Checked with ImageJ itself in
+``tests/editor/imagej_oracle``: 18 000 seeded random ROIs of every area kind
+(integer, quarter-pixel and float vertices, composites) give ImageJ's mask exactly.
 
 Everything here is bounded by the image and the bytes of the file, never by a
 value the file declares: each ROI is drawn only over its bounding box clipped
@@ -14,6 +19,7 @@ together is capped (:data:`RASTER_BUDGET_FACTOR` times the image).
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +41,8 @@ MAX_CROSSINGS_PER_ROI = 64_000_000
 CROSSINGS_PER_PIXEL = 8
 
 OUTSIDE = "outside the image"
+# What ImageJ's PolygonFiller adds to each edge crossing (see _fill_even_odd).
+_IJ_EPSILON = 1e-8
 
 
 @dataclass
@@ -100,9 +108,13 @@ def rasterize(named_shapes: Sequence[tuple[str, RoiShape]], shape: tuple[int, in
             skipped.append(f"{name}: it has no area")
             continue
         x0, y0, x1, y1 = box
-        # Pixels whose centre can be inside: [ceil(lo - 0.5), ceil(hi - 0.5)).
-        c0, r0 = max(0, _ceil_half(x0)), max(0, _ceil_half(y0))
-        c1, r1 = min(w, _ceil_half(x1)), min(h, _ceil_half(y1))
+        # The pixels whose centre can be inside. Polygons follow ImageJ's PolygonFiller,
+        # where a centre exactly on an edge counts on the right and bottom edges only:
+        # lo < centre <= hi, i.e. [floor(lo + 0.5), floor(hi + 0.5)). Rectangles and ovals
+        # follow ImageJ's own masks for them, which match [ceil(lo - 0.5), ceil(hi - 0.5)).
+        edge = _ceil_half if roi.kind in ("rect", "oval") else _round_half
+        c0, r0 = max(0, edge(x0)), max(0, edge(y0))
+        c1, r1 = min(w, edge(x1)), min(h, edge(y1))
         if c0 >= c1 or r0 >= r1:
             skipped.append(f"{name}: {OUTSIDE}")
             continue
@@ -144,6 +156,10 @@ def _ceil_half(v: float) -> int:
     return int(np.ceil(v - 0.5))
 
 
+def _round_half(v: float) -> int:
+    return int(np.floor(v + 0.5))
+
+
 def _partly_outside(box, w, h) -> bool:
     x0, y0, x1, y1 = box
     return x0 < 0 or y0 < 0 or x1 > w or y1 > h
@@ -152,9 +168,10 @@ def _partly_outside(box, w, h) -> bool:
 def _bounds(roi: RoiShape):
     """``(x0, y0, x1, y1)`` of the ROI in image coordinates, or ``None``."""
     if roi.kind in ("rect", "oval"):
-        x, y, rw, rh = roi.rect if roi.kind == "rect" else roi.oval
-        if not (rw > 0 and rh > 0):
+        box = _pixel_box(roi)
+        if box is None:
             return None
+        x, y, rw, rh = box
         return x, y, x + rw, y + rh
     pts = [p for p in roi.polygons if len(p) >= 3]
     if not pts:
@@ -162,6 +179,17 @@ def _bounds(roi: RoiShape):
     lo = np.min([p.min(axis=0) for p in pts], axis=0)
     hi = np.max([p.max(axis=0) for p in pts], axis=0)
     return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
+
+
+def _pixel_box(roi: RoiShape):
+    """The integer box ImageJ fills for a rectangle or oval: ``((int)x, (int)y,
+    ceil(w), ceil(h))``, as ImageJ's ``Roi(double, ...)`` constructor makes it, so
+    a sub-pixel rectangle or oval covers what ImageJ's own mask covers (checked
+    with ImageJ 1.54p). ``None`` without area."""
+    x, y, rw, rh = roi.rect if roi.kind == "rect" else roi.oval
+    if not (rw > 0 and rh > 0):
+        return None
+    return float(int(x)), float(int(y)), float(math.ceil(rw)), float(math.ceil(rh))
 
 
 def _ids_from_names(names: list[str]) -> list[int]:
@@ -180,7 +208,7 @@ def _rasterize(roi: RoiShape, r0: int, r1: int, c0: int, c1: int, crossings: lis
         # Pixels whose centre lies in [x, x + w) x [y, y + h): the whole crop by construction.
         return np.ones((r1 - r0, c1 - c0), dtype=bool)
     if roi.kind == "oval":
-        x, y, rw, rh = roi.oval
+        x, y, rw, rh = _pixel_box(roi)
         ys = np.arange(r0, r1, dtype=float)[:, None] + 0.5
         xs = np.arange(c0, c1, dtype=float)[None, :] + 0.5
         return (((xs - (x + rw / 2)) / (rw / 2)) ** 2 + ((ys - (y + rh / 2)) / (rh / 2)) ** 2) < 1
@@ -206,10 +234,11 @@ def _fill_even_odd(polygons: list[np.ndarray], r0: int, r1: int, c0: int, c1: in
     if len(x1) == 0:
         return out
     ylo, yhi = np.minimum(y1, y2), np.maximum(y1, y2)
-    # Rows whose centre y + 0.5 is in [ylo, yhi): the half-open rule counts a
-    # vertex on a centre row once for the edge above and once for the one below.
-    first = np.maximum(np.ceil(ylo - 0.5), r0).astype(np.int64)
-    last = np.minimum(np.ceil(yhi - 0.5), r1).astype(np.int64)
+    # Rows whose centre y + 0.5 is in (ylo, yhi] (ImageJ's PolygonFiller; checked
+    # against ImageJ 1.54p in tests/editor/imagej_oracle): half-open, so a vertex on a
+    # centre row counts once for the edge above and once for the one below.
+    first = np.maximum(np.floor(ylo + 0.5), r0).astype(np.int64)
+    last = np.minimum(np.floor(yhi + 0.5), r1).astype(np.int64)
     counts = np.maximum(last - first, 0)
     total = int(counts.sum())
     if total > MAX_CROSSINGS_PER_ROI or total > crossings[0]:
@@ -221,15 +250,18 @@ def _fill_even_odd(polygons: list[np.ndarray], r0: int, r1: int, c0: int, c1: in
     starts = np.cumsum(counts) - counts
     rows = first[edge] + (np.arange(total) - starts[edge])
     yc = rows + 0.5
-    xs = x1[edge] + (yc - y1[edge]) * (x2[edge] - x1[edge]) / (y2[edge] - y1[edge])
+    # ImageJ 1.54p's PolygonFiller adds 1e-8 to every crossing (buildEdgeTable), which
+    # decides centres within 1e-8 px of an edge: the same here, so such ties agree.
+    xs = x1[edge] + (yc - y1[edge]) * (x2[edge] - x1[edge]) / (y2[edge] - y1[edge]) + _IJ_EPSILON
     order = np.lexsort((xs, rows))
     rows, xs = rows[order], xs[order]
     # Pair crossings within a row: consecutive (even, odd) of the sorted list.
     # Every row has an even number of crossings (closed polygons).
     a_rows, a = rows[0::2], xs[0::2]
     b = xs[1::2]
-    ca = np.clip(np.ceil(a - 0.5).astype(np.int64) - c0, 0, ww)
-    cb = np.clip(np.ceil(b - 0.5).astype(np.int64) - c0, 0, ww)
+    # Pixels whose centre x + 0.5 is in (a, b] (as ImageJ: round half up).
+    ca = np.clip(np.floor(a + 0.5).astype(np.int64) - c0, 0, ww)
+    cb = np.clip(np.floor(b + 0.5).astype(np.int64) - c0, 0, ww)
     ok = ca < cb
     r = a_rows[ok] - r0
     n = hh * (ww + 1)
@@ -290,27 +322,43 @@ class StagedImport:
     overlapped: int
 
 
+# Largest mask an import may start from when the image has none yet (pixels).
+MAX_NEW_MASK_PIXELS = 1 << 31
+
+
 def stage_import(session, condition: str, base_name: str, kind: str, path: str, mode: str,
-                 fingerprint) -> StagedImport:
+                 fingerprint, shape: tuple[int, int] | None = None) -> StagedImport:
     """Read the ROI file ``path``, draw it onto the committed mask's size,
     combine it with the mask (``mode``, see :func:`compose`) and stage the
     whole result for the editor, exactly as a Mask-menu operation is staged.
 
     400: the file is missing, unreadable or not ROIs, or no ROI in it can be
     imported; tracked masks are refused like every edit. 409 (``Conflict``)
-    when the mask is not the file ``fingerprint`` names. Nothing is written
-    to the project.
+    when the mask is not the file ``fingerprint`` names. ``fingerprint`` None
+    means the image has no mask file yet: the import starts from an empty
+    mask of ``shape`` (and a mask file that appeared meanwhile is a conflict).
+    Nothing is written to the project.
     """
     from fastapi import HTTPException
 
-    from cellquant.editor import ops
+    from cellquant.editor import commit, ops
 
     src = Path(path)
     if not src.is_absolute() or src.suffix.lower() not in IMPORT_SUFFIXES:
         raise HTTPException(400, "Choose an ImageJ .roi file or a RoiSet .zip")
     if not src.is_file():
         raise HTTPException(400, f"{src.name} was not found")
-    masks, _fp = ops.read_committed(session, condition, base_name, kind, fingerprint)
+    if fingerprint is None:
+        if kind == "tracked":
+            raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
+        current = commit.fingerprint(commit.target_path(session, condition, base_name, kind))
+        if current is not None:
+            raise commit.Conflict(current)
+        if shape is None or shape[0] < 1 or shape[1] < 1 or shape[0] * shape[1] > MAX_NEW_MASK_PIXELS:
+            raise HTTPException(400, "The image's size is needed to import ROIs into an image without a mask")
+        masks = np.zeros(shape, np.int32)
+    else:
+        masks, _fp = ops.read_committed(session, condition, base_name, kind, fingerprint)
     try:
         result = import_rois(src, masks.shape)
     except OSError as exc:

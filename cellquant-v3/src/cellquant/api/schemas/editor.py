@@ -112,7 +112,11 @@ class ImportRoisRequest(BaseModel):
     # "replace": the mask becomes the ROIs; "add": the ROIs are added above the largest id.
     mode: Literal["replace", "add"] = "replace"
     # The mask file the editor's store is reading; the import is combined with exactly that file.
-    fingerprint: MaskFingerprint
+    # None: the image has no mask file yet, and the import starts from an empty mask of
+    # ``height`` x ``width`` (the image's size, from the editor).
+    fingerprint: Optional[MaskFingerprint] = None
+    width: Optional[int] = Field(None, ge=1, le=1 << 20)
+    height: Optional[int] = Field(None, ge=1, le=1 << 20)
 
 
 class ImportRoisResponse(BaseModel):
