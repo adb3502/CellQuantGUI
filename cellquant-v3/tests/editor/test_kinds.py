@@ -14,6 +14,7 @@ its body with ``client.get(f"{API}/editor/{sid}/stale").json()``.
 from pathlib import Path
 
 import numpy as np
+import pytest
 import tifffile
 
 from cellquant import paths
@@ -220,3 +221,17 @@ def test_tracked_prepare_stages_only_the_requested_frame(tiny_project, monkeypat
     assert staged == [SHAPE]
     assert np.array_equal(np.load(r["mask_path"]), frames[50])
     assert [p.name for p in paths.tracked_cache_dir().iterdir()] == [Path(r["mask_path"]).name]
+
+
+# KNOWN DEFECT, listed for the final review (Task 11 report, concern 3; integration branch): the cell
+# mask of an image set named "A1_nuclear" and the nuclear mask of "A1" are the same file
+# (`A1_nuclear_masks.npy`), so two editor stores of different kinds could edit one file. The mask layout
+# is frozen by the project constraints, so this is not fixed here. The test failed when written (both
+# paths equal) and is skipped so the suite stays green; remove the skip once the layout is ruled on.
+@pytest.mark.skip(reason="KNOWN: cell mask of 'A1_nuclear' and nuclear mask of 'A1' are one file (layout frozen)")
+def test_a_cell_mask_and_another_images_nuclear_mask_are_never_the_same_file(tiny_project):
+    _client, sid, _out = tiny_project
+    session = session_of(sid)
+    cell_of_a1_nuclear = sources._mask_path(session, "c1", "A1_nuclear", "cell")
+    nuclear_of_a1 = sources._mask_path(session, "c1", "A1", "nuclear")
+    assert cell_of_a1_nuclear != nuclear_of_a1, f"both kinds resolve to {nuclear_of_a1.name}"
