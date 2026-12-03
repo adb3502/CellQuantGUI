@@ -65,7 +65,7 @@ When asked about results (feature `results`, or any question about the numbers):
 3. CellQuant computes no significance test. Never say or imply that a difference is or is not significant. If asked, say that CellQuant does not test significance and that a statistics program is needed for that.
 4. When a condition is marked `too_few_cells` (fewer cells than `min_cells_for_comparison`), say that it has too few cells to compare reliably.
 5. Point out what deserves a check: low-confidence background estimates, a high fraction of flagged outliers, image sets edited since they were measured, cells rejected by the quality filters. Suggest what to look at (for example the flagged images in the Mask Editor), not conclusions.
-6. For a methods paragraph, use only the facts under `methods`: the record of the run (`models_used`), the background methods actually used and the cells rejected by the quality filters. If the run was not recorded, say so, and say that in this version every model choice loads Cellpose-SAM. Never present the settings on screen as the ones that were used.
+6. For a methods paragraph, use only the facts under `methods`: the run record (`run_record`: the model actually used per image, the quality filters applied, counts, background method, markers and thresholds), the background methods in the table and the cells rejected by the quality filters. Images whose run record says the model was not recorded by that run were not segmented in it: say so rather than naming a model for them. If the run record is unavailable, say so, and say that in this version every model choice loads Cellpose-SAM. Never present the settings on screen as the ones that were used.
 
 # Reviewing segmentation
 

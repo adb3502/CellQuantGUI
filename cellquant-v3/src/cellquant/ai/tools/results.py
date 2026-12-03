@@ -14,10 +14,12 @@ assistant may quote: no statistic is to be computed in prose, and CellQuant
 computes no significance test (``statistics`` says so). Conditions with fewer
 than ``MIN_CELLS_FOR_COMPARISON`` cells are flagged ``too_few_cells``.
 
-``methods`` holds only what the run recorded: ``models_used.json`` in the
-output folder when it exists (written by the analysis from a later release),
-the background methods actually used, and the QC rejections; otherwise it
-says the model and settings were not recorded.
+``methods`` holds only what the runs recorded: the run record
+(``results/analysis_runs.json``, read by ``runrecord.py``: the models actually
+used, QC filters, counts, background, markers, ...) when it is readable, the
+background methods in the table, and the QC rejections; otherwise it says the
+run record is unavailable and why. Mito-corrected results are counted
+(``mito_corrected`` column).
 """
 
 from __future__ import annotations
@@ -36,14 +38,13 @@ MAX_CONDITIONS = 50
 MAX_MARKERS = 20
 MAX_PAYLOAD_CHARS = 20_000
 MAX_EXAMPLES = 5
-MAX_RECORD_BYTES = 20_000
 MIN_CELLS_FOR_COMPARISON = 30
 FALLBACK_SUFFIX = "_fallback_p1"
 STATISTICS_NOTE = ("CellQuant computes no significance test (no p-values). These are descriptive numbers only; "
                    "a difference between conditions is not shown to be significant by them.")
-NOT_RECORDED = ("The segmentation model and the settings of this run were not recorded in the output folder "
-                "(no models_used.json). The settings on screen may differ from those used. In this version every "
-                "model choice loads Cellpose-SAM (see the knowledge base).")
+NOT_RECORDED = ("The run record is unavailable, so the segmentation model and the settings actually used are "
+                "not recorded. The settings on screen may differ from those used. In this version every model "
+                "choice loads Cellpose-SAM (see the knowledge base).")
 
 
 def sig4(x) -> float | None:
@@ -76,7 +77,7 @@ def _per_image(df):
 
 
 def summarise(df, editor_stale: dict | None = None, qc_rejected: int | None = None,
-              models_used: dict | None = None) -> dict:
+              run_record: dict | None = None) -> dict:
     """The payload for one results table (already filtered to a condition, if asked)."""
     markers = sorted(str(c)[:-5] for c in df.columns if str(c).endswith("_CTCF"))[:MAX_MARKERS]
     flags = sorted(c for c in df.columns if str(c).startswith("is_outlier_"))
@@ -132,9 +133,12 @@ def summarise(df, editor_stale: dict | None = None, qc_rejected: int | None = No
         out["qc_rejected"] = int(qc_rejected)
     if editor_stale is not None:
         out["edited_since_quantification"] = editor_stale
-    out["methods"] = {"models_used": models_used, "background_methods_used": methods_used,
+    if "mito_corrected" in df.columns:
+        out["mito_corrected_cells"] = int(df["mito_corrected"].fillna(False).astype(bool).sum())
+    record = run_record if run_record is not None else {"available": False, "reason": "not read"}
+    out["methods"] = {"run_record": record, "background_methods_used": methods_used,
                       "qc_rejected_in_last_run": qc_rejected,
-                      "note": None if models_used is not None else NOT_RECORDED}
+                      "note": None if record.get("available") else NOT_RECORDED}
     while len(json.dumps(out, ensure_ascii=False)) > MAX_PAYLOAD_CHARS and out["per_condition"]:
         out["per_condition"].pop()
         out["truncated"] = True
@@ -163,17 +167,6 @@ def _editor_stale(session, conditions: set[str] | None) -> dict | None:
     for c, _ in sorted(seen):
         by_condition[c] = by_condition.get(c, 0) + 1
     return {"image_sets": len(seen), "by_condition": by_condition}
-
-
-def _models_used(session) -> dict | None:
-    path = Path(session.directory) / "models_used.json"
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_RECORD_BYTES:
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def read_results(session):
@@ -220,6 +213,8 @@ async def get_results_summary(ctx: ToolContext, args: ResultsInput) -> ToolOutpu
         if args.condition is not None:
             df = df[df["Condition"] == args.condition]
         only = {args.condition} if args.condition is not None else None
-        return summarise(df, _editor_stale(s, only), qc_rejected, _models_used(s))
+        from cellquant.ai.tools.runrecord import read_run_record
+
+        return summarise(df, _editor_stale(s, only), qc_rejected, read_run_record(Path(s.directory)))
 
     return ToolOutput(await anyio.to_thread.run_sync(work), categories={"results_numbers", "names"})

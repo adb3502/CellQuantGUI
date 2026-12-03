@@ -26,8 +26,8 @@ import unicodedata
 
 NAME_LIMIT = 120
 LONG_LIMIT = 1500
-# Keys whose strings are long by nature (log text, tracebacks).
-LONG_KEYS = frozenset({"traceback", "log_lines", "message"})
+# Keys whose strings are long by nature (log text, tracebacks, the engine's own notes).
+LONG_KEYS = frozenset({"traceback", "log_lines", "message", "note", "statistics", "flag_rule", "reason"})
 
 # "<" and ">", and every character a model could read as one, become ‹ and ›.
 _OPENING = "<＜﹤〈〈⟨❮❰⧼≺⋖"
