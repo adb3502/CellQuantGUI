@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
+from cellquant.api.schemas.editor import StaleResponse
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
@@ -83,6 +84,29 @@ async def commit(session_id: str, body: CommitRequest):
     except Exception:  # noqa: BLE001
         logger.exception("logging the edit of %s/%s failed", body.condition, body.base_name)
     return result
+
+
+@router.get("/{session_id}/stale", response_model=StaleResponse)
+def stale_results(session_id: str):
+    """Which results are out of date after mask edits (``editor.stale``).
+
+    A GET: a read-only window reads the project holder's state. 503 when the
+    editor's state file cannot be read (never reported as "up to date")."""
+    from cellquant.editor import stale as stale_mod
+    from cellquant.editor.state import StateUnreadable
+
+    session = get_session(session_id)
+    try:
+        ctcf = stale_mod.stale_ctcf(session)
+        video = stale_mod.stale_video(session)
+    except StateUnreadable:
+        raise HTTPException(503, "CellQuant cannot tell which results are out of date: the editor's "
+                                 "state file cannot be read. Try again in a moment.")
+    return StaleResponse(
+        ctcf=ctcf, video=video,
+        ctcf_update=stale_mod.update_mode(session, "quantification")[0],
+        video_update=stale_mod.update_mode(session, "video")[0],
+    )
 
 
 @router.post(

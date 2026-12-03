@@ -77,3 +77,24 @@ class OpRequest(BaseModel):
 class OpResponse(BaseModel):
     # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the op.
     staged_path: str
+
+
+class StaleImage(BaseModel):
+    condition: str
+    base_name: str
+    kinds: List[Literal["cell", "nuclear"]]
+
+
+class StaleVideo(BaseModel):
+    condition: str
+    base_name: str
+
+
+class StaleResponse(BaseModel):
+    """Results out of date after mask edits, and what an update can do."""
+    ctcf: List[StaleImage]
+    video: List[StaleVideo]
+    # partial: only the stale images are recomputed; full: every image, with
+    # the recorded settings; unavailable: no run recorded its settings.
+    ctcf_update: Literal["partial", "full", "unavailable"]
+    video_update: Literal["partial", "full", "unavailable"]

@@ -107,6 +107,34 @@ def append_run(directory, entry: dict) -> None:
                 pass
 
 
+# The record grows by a few KB per run; one far larger is not ours and is not
+# read into memory.
+MAX_RECORD_BYTES = 256 * 1024 * 1024
+
+
+def read_runs(directory) -> Optional[list]:
+    """The record's runs, oldest first, or ``None`` when there is no record or
+    it cannot be read as one (missing, a link, too large, invalid JSON, not
+    the expected shape). Never raises. Entries that are not objects are
+    dropped."""
+    import stat as _stat
+    try:
+        path = record_path(directory)
+        st = os.lstat(path)
+        reparse = getattr(st, "st_file_attributes", 0) & _stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if _stat.S_ISLNK(st.st_mode) or reparse or not _stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_size > MAX_RECORD_BYTES:
+            return None
+        data = json.loads(path.read_bytes().decode("utf-8"))
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list):
+            return None
+        return [r for r in runs if isinstance(r, dict)]
+    except Exception:
+        return None
+
+
 def was_quantified(session_or_dir, condition: str, base_name: str) -> Optional[dict]:
     """Whether the latest quantification run that covered this image quantified it.
 

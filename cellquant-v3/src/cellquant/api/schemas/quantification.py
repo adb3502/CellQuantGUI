@@ -54,6 +54,12 @@ class QuantificationRequest(BaseModel):
     use_gpu: bool = True
 
 
+class UpdateRequest(BaseModel):
+    """Bring results up to date after mask edits, with the last run's settings."""
+
+    session_id: str
+
+
 class QuantificationResultRow(BaseModel):
     condition: str
     image_set: str

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 
 from cellquant.api.dependencies import get_session, get_task_queue
 from cellquant.api.schemas.segmentation import (
@@ -40,6 +41,21 @@ async def start_segmentation(req: SegmentationRequest):
         },
     }
 
+    # Masks edited in the editor are never overwritten without a choice made
+    # for this run: list them, and say how many, before anything is queued.
+    edited = _edited_images_in_run(session, req.skip_existing)
+    if edited:
+        if req.edited is None:
+            return JSONResponse(status_code=409, content={
+                "detail": "edited_masks",
+                "edited_count": len(edited),
+                "edited": [{"condition": c, "base_name": b} for c, b in edited],
+            })
+        seg_params["edited"] = req.edited
+        # Only the images listed to the person may be overwritten; an image
+        # edited after this point is kept (the worker re-checks each one).
+        seg_params["overwrite_edited"] = [list(k) for k in edited] if req.edited == "overwrite" else []
+
     task_id = queue.submit(
         session_id=req.session_id,
         task_type="segmentation",
@@ -51,6 +67,20 @@ async def start_segmentation(req: SegmentationRequest):
     )
 
     return TaskResponse(task_id=task_id)
+
+
+def _edited_images_in_run(session, skip_existing: bool) -> list[tuple[str, str]]:
+    """The images this run would segment whose cell or nuclear mask was
+    edited in the editor (an unreadable editor state: all of them)."""
+    from cellquant.editor.stale import edited_images
+
+    targets = []
+    for cond_name, cond_data in (getattr(session, "conditions", None) or {}).items():
+        for base_name in cond_data.get("image_sets", {}):
+            if skip_existing and session.get_mask_path(cond_name, base_name).exists():
+                continue
+            targets.append((cond_name, base_name))
+    return edited_images(session, targets) if targets else []
 
 
 @router.get("/masks/status/{session_id}", response_model=MaskStatusResponse)

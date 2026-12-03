@@ -1,7 +1,7 @@
 """Pydantic schemas for segmentation endpoints."""
 
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 
 class ConditionOverride(BaseModel):
@@ -31,6 +31,9 @@ class SegmentationRequest(BaseModel):
     custom_model_path: Optional[str] = None
     segmentation_suffixes: Optional[List[str]] = None
     condition_overrides: Optional[Dict[str, ConditionOverride]] = None
+    # What to do, for this run only, with images whose masks were edited in
+    # the editor. None: answer 409 listing them when there are any.
+    edited: Optional[Literal["overwrite", "skip"]] = None
 
 
 class SegmentationStatusResponse(BaseModel):
