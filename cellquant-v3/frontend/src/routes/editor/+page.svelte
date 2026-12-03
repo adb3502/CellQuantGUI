@@ -300,9 +300,11 @@
 	});
 
 	async function navigate(t: LeaveTarget | null, path: LeavePath) {
+		const before = navTarget;
 		if (t && t.base !== null) navTarget = { condition: t.condition, base: t.base };
 		const r = await guard.navigate(t, path);
 		if (r === 'applied') leaveTick++;
+		if (r === 'refused') navTarget = before; // the next step starts where the person still is
 		return r;
 	}
 

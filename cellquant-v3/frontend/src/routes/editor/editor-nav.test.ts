@@ -184,6 +184,18 @@ async function openA1(busy = false) {
 }
 
 describe('editor page: leaving an image mid-drawing is refused on every path', () => {
+	it('a refused step does not move where the next step starts', async () => {
+		await openA1(true);
+		key({ key: ']' });
+		await settle();
+		expect(fullOpens()).toEqual(['a1']);
+		key({ key: 'Escape' }); // the polygon is cancelled: not busy any more
+		key({ key: 'd', code: 'KeyD' }); // and the tool put down, so ] is image navigation
+		key({ key: ']' });
+		await settle();
+		expect(fullOpens()).toEqual(['a1', 'a2']);
+	});
+
 	it('a thumbnail click', async () => {
 		await openA1(true);
 		thumbs()[1].click();
