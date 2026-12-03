@@ -111,6 +111,12 @@
 	.fill {
 		flex: 1 1 0;
 	}
+	/* A side column's splitter hangs 3 px over its neighbour: paint side columns above the fill
+	   column so the whole 5 px hit area is the splitter's (contain makes each column its own
+	   stacking context, so the splitter's own z-index cannot lift it out). */
+	.cq-dock-column:not(.fill) {
+		z-index: 1;
+	}
 	.cq-dock-content {
 		display: flex;
 		flex-direction: column;

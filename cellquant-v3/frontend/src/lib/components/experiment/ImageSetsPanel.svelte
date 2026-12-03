@@ -89,7 +89,7 @@
 <Panel
 	id="sets"
 	title="Image sets"
-	size={260}
+	size={190}
 	min={120}
 	meta={conditions.length ? `${rows.length} sets, ${channels.length} channels, ${missing} missing` : undefined}
 	data-testid="setup-image-sets"

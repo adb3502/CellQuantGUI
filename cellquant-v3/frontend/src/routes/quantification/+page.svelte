@@ -342,7 +342,7 @@
 
 <Workspace id="quantify">
 	<WorkspaceDock id="quantify" sides={['left', 'right']} data-testid="quantify-dock">
-		<DockColumn id="left" size={330} min={260} max={480} collapsible label="Parameters">
+		<DockColumn id="left" size={330} min={260} max={480} collapsible label="Settings column">
 			<DockStack id="left">
 				<Panel id="parameters" title="Parameters" size={250} min={120} collapsible data-testid="quantify-parameters">
 					<div class="cq-scroll">
@@ -548,6 +548,7 @@
 	}
 	.filter :global(.cq-slider) {
 		display: flex;
+		width: calc(100% - 30px);
 		margin: var(--cq-s2) 0 0 30px;
 	}
 	.hint {

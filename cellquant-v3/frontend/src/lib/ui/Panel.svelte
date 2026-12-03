@@ -141,6 +141,10 @@
 	.stacked {
 		contain: size layout;
 	}
+	/* As in DockColumn: a sized panel's splitter overhangs the next panel; keep it on top. */
+	.stacked:not(.fill) {
+		z-index: 1;
+	}
 	.collapsed.fill {
 		flex: 0 0 var(--cq-h-panel-head);
 	}
