@@ -1,6 +1,7 @@
 pub mod credentials;
 pub mod editor;
 pub mod engine;
+pub mod status;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -191,6 +192,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         // Size, position and maximised state per Windows user; never visibility or
         // decorations (the window stays hidden until the shell has painted).
         .plugin(
@@ -228,7 +230,8 @@ pub fn run() {
             editor::editor_close_all,
             editor::editor_end_stroke,
             window::window_ready,
-            window::show_snap_layouts
+            window::show_snap_layouts,
+            status::notify_job
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.

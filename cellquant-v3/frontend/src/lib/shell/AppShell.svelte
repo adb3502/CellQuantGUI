@@ -13,6 +13,8 @@
 	import StatusBar from './StatusBar.svelte';
 	import UserChip from './UserChip.svelte';
 	import { currentWorkspace } from './workspaces';
+	import JobsPopover from './JobsPopover.svelte';
+	import { activeJobs } from './status';
 
 	let {
 		children,
@@ -44,6 +46,7 @@
 <div class="cq-app cq-shell" class:bare={!withTabs}>
 	<TitleBar project={withTabs ? project : null} workspace={withTabs ? ($currentWorkspace?.label ?? null) : null} {menus}>
 		{#snippet right()}
+			{#if withTabs}<JobsPopover jobs={$activeJobs} />{/if}
 			{#if titleRight}{@render titleRight()}{/if}
 			{#if withTabs && $authUser}<UserChip />{/if}
 		{/snippet}

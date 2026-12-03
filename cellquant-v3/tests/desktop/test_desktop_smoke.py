@@ -381,6 +381,7 @@ def test_no_external_requests(app):
     app_origin = page.eval("location.origin")
     foreign = [url for url in entries
                if not (url.startswith(app_origin + "/") or re.match(r"^https?://127\.0\.0\.1(:\d+)?/", url)
+                       or url.startswith("http://ipc.localhost/")  # Tauri's in-process IPC, not the network
                        or url.startswith(("data:", "blob:")))]
     assert foreign == [], foreign
 
@@ -504,9 +505,9 @@ def project(app, dataset):
     page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
                   "the Run Analysis button")
     page.click_text("button", "Run Analysis")
-    page.wait_for("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Run Analysis').length > 1",
+    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run Analysis')",
                   "the confirmation dialog")
-    page.click_text("button", "Run Analysis")  # the dialog comes first in the DOM, the page button stays behind it
+    page.click_text("[role=alertdialog] button", "Run Analysis")  # the dialog is portalled to the end of the body
     page.wait_for("/\\d+ outliers flagged/.test(document.body.innerText)", "segmentation and quantification to finish",
                   timeout=600)
     return Project(folder)

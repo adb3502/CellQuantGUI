@@ -35,4 +35,5 @@ fn check(module: &str, names: &[&str]) {
 #[test]
 fn shell_commands_registered() {
     check("window", cellquant_desktop_lib::window::COMMANDS);
+    check("status", cellquant_desktop_lib::status::COMMANDS);
 }

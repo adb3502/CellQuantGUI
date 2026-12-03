@@ -22,7 +22,8 @@ import type {
 	QCSummary,
 	MaskStatusResponse,
 	CellInfo,
-	ImageMetadata
+	ImageMetadata,
+	SystemStatus
 } from './types';
 
 
@@ -919,6 +920,11 @@ export async function listCustomModels(): Promise<{
 }
 
 // ── Health ───────────────────────────────────────────────
+
+/** This engine's jobs, the GPU name and who holds the GPU (the status bar). */
+export async function getSystemStatus(): Promise<SystemStatus> {
+	return request<SystemStatus>('/system/status');
+}
 
 export async function healthCheck(): Promise<{ status: string; version: string }> {
 	const res = await fetch(healthUrl());

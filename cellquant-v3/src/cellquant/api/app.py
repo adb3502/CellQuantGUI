@@ -28,6 +28,7 @@ from cellquant.api.routers import (
     ws,
 )
 from cellquant.api.routers import auth, admin, projects
+from cellquant.api.routers import system
 
 
 def _start_pyramid_prune() -> None:
@@ -93,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(napari.router, prefix=prefix)
     app.include_router(ws.router, prefix=prefix)
     app.include_router(training.router, prefix=prefix)
+    app.include_router(system.router, prefix=prefix)
 
     from fastapi.responses import JSONResponse
     from cellquant.tasks.queue import SessionClosed

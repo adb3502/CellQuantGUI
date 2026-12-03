@@ -27,6 +27,7 @@
 	import { runCommand } from '$lib/shell/commands';
 	import { registerWorkspaceCommands, WORKSPACES } from '$lib/shell/workspaces';
 	import { noteSwitchInput } from '$lib/shell/perf';
+	import { watchJobs } from '$lib/shell/status';
 	import { installNativeGuard } from '$lib/shell/native';
 	import { setNativeTitle, signalReady } from '$lib/shell/window';
 
@@ -87,6 +88,9 @@
 		document.title = title;
 		void setNativeTitle(title).catch(() => {});
 	});
+
+	// Taskbar progress and job notifications (desktop only).
+	onMount(() => watchJobs());
 
 	// A restarted engine has forgotten the open folder: start over from Experiment.
 	onMount(() => watchEngineRestart());

@@ -37,6 +37,8 @@ fn capabilities_allow_window_controls() {
         "core:window:allow-set-title",
         "allow-window-ready",
         "allow-show-snap-layouts",
+        "core:window:allow-set-progress-bar",
+        "allow-notify-job",
     ] {
         assert!(perms.contains(&p), "missing {p}");
     }

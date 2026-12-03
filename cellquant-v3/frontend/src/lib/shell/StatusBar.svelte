@@ -9,8 +9,13 @@
 	import { statusExtra } from './context-bar';
 	import { currentWorkspace } from './workspaces';
 	import type { Snippet } from 'svelte';
+	import type { SystemStatus } from '$api/types';
+	import { gpuLabel, systemStatus } from './status';
+	import type { Readable } from 'svelte/store';
 
-	let { extra }: { extra?: Snippet } = $props();
+	let { extra, status = systemStatus }: { extra?: Snippet; status?: Readable<SystemStatus | null> } = $props();
+
+	const gpu = $derived(gpuLabel($status));
 
 	let busy = $state(false);
 
@@ -39,6 +44,9 @@
 	{#if engineState === 'Failed'}
 		<button type="button" class="link" disabled={busy} onclick={() => run('engine_restart')}>Restart engine</button>
 		<button type="button" class="link" disabled={busy} onclick={() => run('open_engine_log')}>Open engine log</button>
+	{/if}
+	{#if gpu && engineState === 'Ready'}
+		<span class="item" class:warn={gpu.startsWith('Waiting')} data-testid="status-gpu">{gpu}</span>
 	{/if}
 	{#if extra}{@render extra()}{/if}
 	{#if showUnsaved}

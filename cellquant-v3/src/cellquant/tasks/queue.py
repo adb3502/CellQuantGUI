@@ -351,6 +351,18 @@ class TaskQueue:
     def get_task(self, task_id: str) -> Optional[TaskInfo]:
         return self._tasks.get(task_id)
 
+    def list_tasks(self, session_ids: Optional[set] = None) -> List[TaskInfo]:
+        """A snapshot of this engine's tasks (all, or those of ``session_ids``).
+
+        Read-only: taken under the queue lock, with no side effects. The list is a
+        copy; the TaskInfo objects are the live ones (read them, do not change them).
+        """
+        with self._in_flight_guard:
+            tasks = list(self._tasks.values())
+        if session_ids is None:
+            return tasks
+        return [t for t in tasks if t.session_id in session_ids]
+
     def cancel_task(self, task_id: str) -> bool:
         """Cancel a queued task, or ask a running one to stop.
 

@@ -28,6 +28,8 @@ fn main() {
         // Studio Panels shell (window.rs)
         "window_ready",
         "show_snap_layouts",
+        // status.rs
+        "notify_job",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

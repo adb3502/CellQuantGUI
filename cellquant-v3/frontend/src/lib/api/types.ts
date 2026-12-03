@@ -252,3 +252,25 @@ export interface CustomModelInfo {
 	created_at: number;
 	final_loss?: number;
 }
+
+// ── System status (Studio Panels status area) ─────────────
+
+export type JobState = 'queued' | 'waiting_gpu' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface TaskStatusItem {
+	task_id: string;
+	session_id: string;
+	kind: string;
+	state: JobState;
+	progress: number | null;
+	message: string | null;
+	/** ISO time the job started working (after any GPU wait); null while queued. */
+	started_at: string | null;
+}
+
+export interface SystemStatus {
+	gpu: { name: string | null; available: boolean };
+	/** The login holding the GPU (any engine on this machine), or null. */
+	gpu_holder: string | null;
+	tasks: TaskStatusItem[];
+}

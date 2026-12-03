@@ -42,6 +42,8 @@
     "core:window:allow-is-maximized",
     "core:window:allow-set-title",
     "allow-window-ready",
-    "allow-show-snap-layouts"
+    "allow-show-snap-layouts",
+    "core:window:allow-set-progress-bar",
+    "allow-notify-job"
   ]
 }
