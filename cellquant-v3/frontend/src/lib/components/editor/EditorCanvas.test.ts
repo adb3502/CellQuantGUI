@@ -12,6 +12,7 @@ const core = vi.hoisted(() => ({
 	closeImage: vi.fn(),
 	memStats: vi.fn(),
 	onCellsReady: vi.fn(),
+	onJournalEvent: vi.fn(),
 	edit: vi.fn(),
 	undo: vi.fn(),
 	redo: vi.fn(),
@@ -102,6 +103,7 @@ beforeEach(() => {
 	core.getCells.mockResolvedValue({ ready: false, max_id: 0, cells: [], error: null });
 	core.closeImage.mockResolvedValue(undefined);
 	core.onCellsReady.mockResolvedValue(() => {});
+	core.onJournalEvent.mockResolvedValue(() => {});
 	vi.stubGlobal(
 		'ResizeObserver',
 		class {
@@ -124,6 +126,40 @@ afterEach(() => {
 });
 
 describe('EditorCanvas', () => {
+	it('recovered edits are announced with a toast, and the journal notice stays shown', async () => {
+		toasts.set([]);
+		const notice = 'Unsaved edits made by alice on 2026-12-01 10:00 could not be applied because the mask has changed since. They were kept in D:/p q/.edits/x.cqj.orphaned-20261202-101500.';
+		core.openImage.mockResolvedValue({ ...info(4), recovered_edits: 3, journal_notice: notice });
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		expect(get(toasts).map((t) => t.message)).toContain('Recovered 3 unsaved edit(s) on cond A/img1');
+		const banner = target.querySelector('[data-testid="journal-notice"]');
+		expect(banner?.textContent).toBe(notice);
+		// A later failure of the journal is added to it.
+		const listener = core.onJournalEvent.mock.calls[0][0] as (e: { handle: number; message: string }) => void;
+		listener({ handle: 99, message: 'someone else' });
+		listener({ handle: 4, message: 'Edits to this image are not protected against a crash: disk full' });
+		flushSync();
+		expect(banner?.textContent).toBe(`${notice} Edits to this image are not protected against a crash: disk full`);
+		unmount(app);
+	});
+
+	it('nothing is announced when nothing was recovered, nor for a preview', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(5));
+		let app = mount(EditorCanvas, { target, props });
+		await settle();
+		expect(get(toasts)).toEqual([]);
+		expect(target.querySelector('[data-testid="journal-notice"]')).toBeNull();
+		unmount(app);
+		core.openImage.mockResolvedValue({ ...info(6), preview: true, editable: false, recovered_edits: 2, journal_notice: 'x' });
+		app = mount(EditorCanvas, { target, props });
+		await settle();
+		expect(get(toasts)).toEqual([]);
+		expect(target.querySelector('[data-testid="journal-notice"]')).toBeNull();
+		unmount(app);
+	});
+
 	it('closes the store of an open that lands after the canvas is gone', async () => {
 		const pending = deferred<OpenInfo>();
 		core.openImage.mockReturnValue(pending.promise);

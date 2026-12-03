@@ -108,10 +108,14 @@ def run_finetune(
 
     # Save metadata
     final_loss = float(train_losses[-1]) if train_losses else None
+    # Record the model Cellpose really started from: with Cellpose 4 every
+    # built-in name but "cpsam" loads Cellpose-SAM.
+    from cellquant.core.segmentation.model_names import model_actually_used
     metadata = {
         "name": model_name,
         "path": str(model_path),
-        "base_model": base_model,
+        "base_model": model_actually_used(base_model)["used"],
+        "base_model_requested": base_model,
         "n_training_images": n_train,
         "n_test_images": n_test,
         "n_epochs": n_epochs,

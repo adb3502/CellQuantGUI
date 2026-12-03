@@ -15,6 +15,7 @@ import {
 	type EditOp,
 	type EditResult,
 	type FlushReport,
+	type JournalEvent,
 	type MemStats,
 	type OpenInfo,
 	type OpenRequest,
@@ -26,6 +27,7 @@ import {
 
 export const CELLS_EVENT = 'editor://cells';
 export const SAVE_EVENT = 'editor://save';
+export const JOURNAL_EVENT = 'editor://journal';
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	try {
@@ -121,6 +123,27 @@ export async function resolveConflict(handle: number, choice: ConflictChoice): P
 export async function hasUnsaved(): Promise<boolean> {
 	if (!isDesktop()) return false;
 	return call('editor_has_unsaved', {});
+}
+
+/**
+ * The session changed or closed: save every store that can be saved, then
+ * close them all. What does not save stays in its journal for the next open.
+ */
+export async function closeAll(): Promise<FlushReport> {
+	if (!isDesktop()) return { saved: 0, failed: [] };
+	let report: FlushReport = { saved: 0, failed: [] };
+	try {
+		report = await flushAll();
+	} finally {
+		await call<void>('editor_close_all', {}).catch(() => {});
+	}
+	return report;
+}
+
+/** Hear when a store's journal stops working: its edits are no longer protected against a crash. */
+export async function onJournalEvent(cb: (e: JournalEvent) => void): Promise<UnlistenFn> {
+	if (!isDesktop()) return () => {};
+	return listen<JournalEvent>(JOURNAL_EVENT, (e) => cb(e.payload));
 }
 
 /** Hear every store's save state changes. */

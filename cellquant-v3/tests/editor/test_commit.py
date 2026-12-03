@@ -311,6 +311,30 @@ def test_commit_invalidates_render_cache(tiny_project):
     assert other.exists(), "other images keep their renders"
 
 
+def test_render_cache_is_cleared_before_the_replace_too(tiny_project, monkeypatch):
+    """An engine that stops right after the replace (the editor then adopts its own file after a lost
+    answer) must not leave a render of the old mask behind."""
+    from cellquant.editor import state
+
+    client, sid, out = tiny_project
+    render = session_of(sid).cache_root / "renders" / "c1" / "A1"
+    render.mkdir(parents=True, exist_ok=True)
+    (render / "masks.png").write_bytes(b"old render")
+    fp0 = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    tmp = write_tmp(mask_path(out), edited_mask())
+    seen = {}
+    real = state.replace_retrying
+
+    def spy(src, dst, timeout, before=None):
+        if Path(dst) == mask_path(out):
+            seen["render at replace"] = render.exists()
+        return real(src, dst, timeout, before)
+
+    monkeypatch.setattr(state, "replace_retrying", spy)
+    assert commit(client, sid, tmp_name=tmp.name, base_fingerprint=fp0).status_code == 200
+    assert seen == {"render at replace": False}
+
+
 # ── Windows: a handle open on the mask blocks os.replace ────────────────
 
 
@@ -402,6 +426,21 @@ def test_state_keeps_other_entries_and_survives_a_torn_file(tmp_path):
     aside = list((tmp_path / "editor").glob("state.json.corrupt-*"))
     assert len(aside) == 1 and aside[0].read_text() == "{not json"
     assert set(state.load_state(session).edited["cell"]["c1"]) == {"A3"}
+
+
+def test_state_that_is_not_utf8_is_moved_aside_like_corrupt_json(tmp_path):
+    from cellquant.editor import state
+
+    session = _Session(tmp_path)
+    (tmp_path / "editor").mkdir()
+    bad = b'{"edited": {"cell": ' + bytes([0xFF, 0xFE]) + b'}}'
+    (tmp_path / "editor" / "state.json").write_bytes(bad)
+    assert state.load_state(session).edited == {}, "a reader sees nothing"
+    assert (tmp_path / "editor" / "state.json").read_bytes() == bad, "and touches nothing"
+    state.mark_saved(session, "cell", "c1", "A1", "bob")  # a writer does not fail for ever
+    aside = list((tmp_path / "editor").glob("state.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_bytes() == bad
+    assert set(state.load_state(session).edited["cell"]["c1"]) == {"A1"}
 
 
 def _hold_exclusively(path: Path):

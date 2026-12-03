@@ -80,4 +80,12 @@ describe('experiment page re-scan', () => {
 		expect(configureMock).not.toHaveBeenCalled();
 		expect(target.querySelector('.error-text')).toBeNull();
 	});
+
+	it('the channel table offers no Nuc / Cyto region columns (nothing measures them)', async () => {
+		await rescan(false);
+		const headers = [...target.querySelectorAll('th')].map((th) => th.textContent?.trim());
+		expect(headers).toContain('Mito');
+		expect(headers).not.toContain('Nuc');
+		expect(headers).not.toContain('Cyto');
+	});
 });

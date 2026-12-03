@@ -23,11 +23,18 @@
 //! The copy is `cq-base-<pid>-<16 hex>.npy`, created exclusively. It is
 //! deleted when it stops being the base (a save), on a discard, and when the
 //! store goes; copies left by a process that is gone are swept the first time
-//! an editable mask is opened from that staged folder. Task 6's replay can
-//! read the base from it the same way (`BaseCopy::source`).
+//! an editable mask is opened from that staged folder.
+//!
+//! A copy the store's edit journal records ([`super::journal`]) is **kept**:
+//! after a crash, replay needs the file the edits were made on when the mask
+//! has been replaced since. A kept copy has a sidecar `<copy stem>.owner`
+//! naming its journal; the sweep spares a dead process's copy while that
+//! journal exists, and the journal deletes its copies when it is resolved
+//! (a save, a discard, or the image closed with nothing unsaved).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::engine_api::Fingerprint;
@@ -50,12 +57,48 @@ pub struct BaseCopy {
     pub base: Fingerprint,
     /// The copy, with its own fingerprint and the mask's header.
     pub(crate) source: MaskSource,
+    /// Recorded in a journal: the journal deletes it, not dropping it.
+    kept: AtomicBool,
+}
+
+impl BaseCopy {
+    /// The copy is the journal's to delete from now on ([`delete_kept`]).
+    pub(crate) fn keep(&self) {
+        self.kept.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_kept(&self) -> bool {
+        self.kept.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for BaseCopy {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if !self.is_kept() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+/// `<copy stem>.owner` beside the copy: the journal that keeps it.
+pub fn owner_path(copy: &Path) -> PathBuf {
+    copy.with_extension("owner")
+}
+
+/// Record that `journal` keeps the copy at `copy` (best effort: without the
+/// sidecar, a later sweep may delete the copy, and recovery then falls back
+/// to setting the journal aside).
+pub(crate) fn write_owner(copy: &Path, journal: &Path) -> Result<(), EditorError> {
+    let mut f = create_exclusive(&owner_path(copy))?;
+    f.write_all(journal.as_os_str().to_string_lossy().as_bytes())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Delete a kept copy and its sidecar.
+pub(crate) fn delete_kept(copy: &Path) {
+    let _ = std::fs::remove_file(copy);
+    let _ = std::fs::remove_file(owner_path(copy));
 }
 
 /// Where a store's copy stands.
@@ -73,16 +116,62 @@ pub fn copy_pid(file_name: &str) -> Option<u32> {
     pid_and_random(file_name.strip_prefix("cq-base-")?.strip_suffix(".npy")?)
 }
 
-/// Delete base copies in `staged_dir` left by processes that are gone. Best effort.
+/// Delete base copies in `staged_dir` left by processes that are gone, unless
+/// a journal that still exists keeps them (see the module doc). Best effort.
 pub fn sweep_orphans(staged_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(staged_dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(copy_pid) else { continue };
-        if !pid_alive(pid) && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = std::fs::remove_file(entry.path());
+        let Some(name) = name.to_str() else { continue };
+        if let Some(stem) = name.strip_suffix(".owner") {
+            // A sidecar whose copy is gone.
+            let copy = staged_dir.join(format!("{stem}.npy"));
+            if copy_pid(&format!("{stem}.npy")).is_some() && !copy.exists() && entry.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
         }
+        let Some(pid) = copy_pid(name) else { continue };
+        if pid_alive(pid) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        if owner_journal(&entry.path()).is_some_and(|journal| journal.is_file()) {
+            continue; // a journal recovery may still need it
+        }
+        delete_kept(&entry.path());
     }
+}
+
+/// The journal a kept copy's sidecar names, if it has a readable one.
+fn owner_journal(copy: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(owner_path(copy)).ok()?;
+    if bytes.is_empty() || bytes.len() > 4096 {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf8(bytes).ok()?))
+}
+
+/// A copy a journal recorded as `name` in `staged_dir`, which must be exactly
+/// `own` (its fingerprint) and a mask of `width`×`height`: the file the
+/// journal's edits were made on (`base`). The copy is kept (the journal
+/// deletes it). `None` if it is not there or not that file.
+pub(crate) fn open_recorded(
+    staged_dir: &Path,
+    name: &str,
+    base: Fingerprint,
+    own: Fingerprint,
+    width: u32,
+    height: u32,
+) -> Option<BaseCopy> {
+    copy_pid(name)?;
+    let path = staged_dir.join(name);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || super::journal::is_link(&meta) {
+        return None;
+    }
+    let source = MaskSource::current(path.clone(), Some(own), width, height).ok()?;
+    let copy = BaseCopy { path, base, source, kept: AtomicBool::new(true) };
+    Some(copy)
 }
 
 /// Bytes free to this user on the drive of `dir`.
@@ -129,6 +218,7 @@ pub(crate) fn make_copy(source: &MaskSource, staged_dir: &Path) -> Result<BaseCo
             source: MaskSource { path: path.clone(), header: Some(header), fingerprint: Some(own) },
             path,
             base,
+            kept: AtomicBool::new(false),
         }),
         Err(e) => {
             let _ = std::fs::remove_file(&path);

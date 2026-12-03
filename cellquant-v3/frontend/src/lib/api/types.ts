@@ -86,7 +86,8 @@ export interface SegmentationParams {
 	min_size: number;
 	channels: [number, number];
 	use_gpu: boolean;
-	batch_size: number;
+	/** No longer sent: it never changed how segmentation ran. Old saved settings may hold it. */
+	batch_size?: number;
 	skip_existing?: boolean;
 	custom_model_path?: string | null;
 	segmentation_suffixes?: string[] | null;
@@ -139,6 +140,12 @@ export interface QCFilterParams {
 	max_eccentricity: number | null;
 	min_circularity: number | null;
 	max_aspect_ratio: number | null;
+	/** The checkboxes: a ticked filter applies at its value, whatever it is. */
+	use_area_iqr?: boolean;
+	use_solidity?: boolean;
+	use_eccentricity?: boolean;
+	use_circularity?: boolean;
+	use_aspect_ratio?: boolean;
 }
 
 export interface QuantificationParams {
@@ -150,6 +157,8 @@ export interface QuantificationParams {
 	negative_control_path?: string | null;
 	manual_background_value?: number | null;
 	outlier_threshold?: number;
+	/** The Segmentation page's "Use GPU" box: used by the nuclei pass of the mito correction. */
+	use_gpu?: boolean;
 }
 
 export interface ResultsPage {

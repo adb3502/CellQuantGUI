@@ -30,6 +30,8 @@
     "allow-editor-resolve-conflict",
     "allow-editor-flush-all",
     "allow-editor-has-unsaved",
+    "allow-editor-close-all",
+    "allow-editor-end-stroke",
     "core:window:allow-destroy"
   ]
 }

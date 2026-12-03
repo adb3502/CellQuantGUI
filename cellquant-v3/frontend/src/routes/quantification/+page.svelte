@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { Calculator, Play, RotateCcw, ChevronDown, ChevronRight, Filter, Beaker } from 'lucide-svelte';
-	import { runQuantification, configurePreprocessing, browseFolder } from '$api/client';
+	import { runQuantification, configurePreprocessing } from '$api/client';
 	import { pickFile } from '$lib/desktop';
 	import { ProgressSocket } from '$api/websocket';
-	import type { ProgressMessage, QCFilterParams } from '$api/types';
+	import type { ProgressMessage } from '$api/types';
+	import { DEFAULT_QC_SETTINGS as QC0, qcFilterRequest, quantRunChoices } from './request';
+	import { segParams } from '$stores/segmentation';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
@@ -22,19 +24,19 @@
 
 	// QC filter state
 	let qcExpanded = $state(false);
-	let qcEnabled = $state(true);
-	let removeBorder = $state(true);
+	let qcEnabled = $state(QC0.enabled);
+	let removeBorder = $state(QC0.removeBorder);
 	// Morphological filters are opt-in (off by default)
-	let filterSolidity = $state(false);
-	let minSolidity = $state(0.80);
-	let filterEccentricity = $state(false);
-	let maxEccentricity = $state(0.90);
-	let filterCircularity = $state(false);
-	let minCircularity = $state(0.40);
-	let filterAspectRatio = $state(false);
-	let maxAspectRatio = $state(3.0);
-	let filterArea = $state(false);
-	let areaIqrFactor = $state(1.5);
+	let filterSolidity = $state(QC0.filterSolidity);
+	let minSolidity = $state(QC0.minSolidity);
+	let filterEccentricity = $state(QC0.filterEccentricity);
+	let maxEccentricity = $state(QC0.maxEccentricity);
+	let filterCircularity = $state(QC0.filterCircularity);
+	let minCircularity = $state(QC0.minCircularity);
+	let filterAspectRatio = $state(QC0.filterAspectRatio);
+	let maxAspectRatio = $state(QC0.maxAspectRatio);
+	let filterArea = $state(QC0.filterArea);
+	let areaIqrFactor = $state(QC0.areaIqrFactor);
 	let outlierThreshold = $state(3.5);
 
 	// Preprocessing state
@@ -47,16 +49,10 @@
 	let negControlPath = $state('');
 	let manualBgValue = $state<string>('');
 
-	let markerSuffixes = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.suffix)
-			: ($detection?.suggested_markers ?? [])
+	let channelsToQuantify = $derived(
+		quantRunChoices($channelRoles, $detection?.suggested_markers ?? [], $segParams.use_gpu)
 	);
-	let markerNames = $derived(
-		$channelRoles.filter(r => r.quantify && !r.excluded).length > 0
-			? $channelRoles.filter(r => r.quantify && !r.excluded).map(r => r.name || r.suffix)
-			: markerSuffixes.map((s: string) => s)
-	);
+	let markerSuffixes = $derived(channelsToQuantify.marker_suffixes);
 
 	function connectWebSocket() {
 		if (!$sessionId || socket) return;
@@ -102,30 +98,20 @@
 
 		connectWebSocket();
 
-		const qcFilters: QCFilterParams = {
+		const qcFilters = qcFilterRequest({
 			enabled: qcEnabled,
-			remove_border_objects: removeBorder,
-			min_area: null,
-			max_area: null,
-			area_iqr_factor: 0,
-			min_solidity: null,
-			max_eccentricity: null,
-			min_circularity: null,
-			max_aspect_ratio: null,
-		};
-		if (filterArea) qcFilters.area_iqr_factor = areaIqrFactor;
-		if (filterSolidity) qcFilters.min_solidity = minSolidity;
-		if (filterEccentricity) qcFilters.max_eccentricity = maxEccentricity;
-		if (filterCircularity) qcFilters.min_circularity = minCircularity;
-		if (filterAspectRatio) qcFilters.max_aspect_ratio = maxAspectRatio;
-		console.log('[CellQuant] FRONTEND qcFilters:', JSON.stringify(qcFilters));
+			removeBorder,
+			filterArea, areaIqrFactor,
+			filterSolidity, minSolidity,
+			filterEccentricity, maxEccentricity,
+			filterCircularity, minCircularity,
+			filterAspectRatio, maxAspectRatio,
+		});
 
 		try {
 			const { task_id } = await runQuantification($sessionId, {
 				background_method: bgMethod,
-				marker_suffixes: markerSuffixes,
-				marker_names: markerNames,
-				mitochondrial_markers: [],
+				...channelsToQuantify,
 				qc_filters: qcFilters,
 				negative_control_path: negControlPath || null,
 				manual_background_value: manualBgValue ? parseFloat(manualBgValue) : null,
@@ -157,8 +143,12 @@
 		wsResult = null;
 	}
 
+	// Dark and flat frames are image files (the engine reads them as images),
+	// so these pick a file, not a folder.
+	const CALIBRATION_FILTERS = [{ name: 'TIFF images', extensions: ['tif', 'tiff'] }];
+
 	async function browseDark() {
-		const path = await browseFolder();
+		const path = await pickFile({ title: 'Dark-frame image', filters: CALIBRATION_FILTERS });
 		if (path && $sessionId) {
 			const res = await configurePreprocessing($sessionId, [path], []);
 			hasDark = res.has_dark;
@@ -167,7 +157,7 @@
 	}
 
 	async function browseFlat() {
-		const path = await browseFolder();
+		const path = await pickFile({ title: 'Flat-field image', filters: CALIBRATION_FILTERS });
 		if (path && $sessionId) {
 			const res = await configurePreprocessing($sessionId, [], [path]);
 			hasFlat = res.has_flat;
@@ -232,6 +222,12 @@
 								<span class="marker-tag">{suffix}</span>
 							{/each}
 						</div>
+						{#if channelsToQuantify.mitochondrial_markers.length > 0}
+							<span class="field-hint font-ui">
+								Mito correction: nuclei are found on the {channelsToQuantify.use_gpu ? 'GPU' : 'CPU'}
+								(the Segmentation page's "Use GPU" setting)
+							</span>
+						{/if}
 					</div>
 				{/if}
 
@@ -322,7 +318,7 @@
 												<span class="slider-value font-mono">{areaIqrFactor.toFixed(1)}</span>
 											</label>
 											<input type="range" min={0.5} max={5} step={0.5} bind:value={areaIqrFactor} />
-											<span class="field-hint font-ui">Higher = more permissive (1.5 = standard, 3.0 = lenient)</span>
+											<span class="field-hint font-ui">Applied last, per image: border cells and cells failing a ticked shape filter are removed first, then the remaining cells whose area is far from the others' are removed (skipped when fewer than 4 cells remain). Higher = more permissive (1.5 = standard, 3.0 = lenient). Careful where large cells are the phenotype (e.g. senescence).</span>
 										</div>
 									{/if}
 								</div>
@@ -421,6 +417,7 @@
 						<div class="collapsible-body">
 							<p class="pp-hint font-ui">
 								Optional dark-frame subtraction and flat-field correction applied before quantification.
+								Choose one image file (TIFF) for each.
 							</p>
 
 							<div class="pp-row">

@@ -58,7 +58,13 @@
 	onMount(() =>
 		onExitRequested({
 			pending: () => (get(sessionId) !== null && get(authToken) !== null) || get(unsavedEdits),
-			flush: flushAll,
+			flush: async () => {
+				const report = await flushAll();
+				// The window is closing: nobody would see a notice. Each of these is in its
+				// image's journal, and the next open of that image offers to recover it.
+				if (report.failed.length) console.warn('Not saved before closing (kept in the edit journal):', report.failed);
+				return report;
+			},
 			cleanup: releaseCurrentExperiment
 		})
 	);

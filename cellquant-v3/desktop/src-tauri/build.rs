@@ -23,6 +23,8 @@ fn main() {
         "editor_resolve_conflict",
         "editor_flush_all",
         "editor_has_unsaved",
+        "editor_close_all",
+        "editor_end_stroke",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

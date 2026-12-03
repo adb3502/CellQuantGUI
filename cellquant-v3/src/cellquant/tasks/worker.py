@@ -31,7 +31,13 @@ def run_segmentation_task(
     _param_fields = {f.name for f in dataclasses.fields(SegmentationParams)}
     params = SegmentationParams(**{k: v for k, v in seg_params.items() if k in _param_fields})
     custom_model_path = seg_params.get("custom_model_path")
-    print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}, batch={params.batch_size}")
+    from cellquant.core.segmentation.model_names import describe, model_actually_used
+    from cellquant.tasks import run_record
+    model_info = model_actually_used(params.model_type, custom_model_path)
+    run_entry = {"kind": "segmentation", "started_at": run_record.now(), "model": model_info,
+                 "images": {}, "nucleus_preview": None}
+    print(f"[CellQuant] Segmentation {describe(model_info)}")
+    print(f"[CellQuant] Initializing Cellpose engine: requested model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
         model_type=params.model_type,
         use_gpu=params.use_gpu,
@@ -67,7 +73,10 @@ def run_segmentation_task(
             use_gpu=params.use_gpu,
             batch_size=params.batch_size,
         )
-        print(f"[CellQuant] Nuclear engine initialized for preview (model=nuclei)")
+        nuclei_info = model_actually_used("nuclei")
+        run_entry["nucleus_preview"] = {**nuclei_info, "applied_to": "nuclear channel"}
+        print(f"[CellQuant] Nucleus preview: {nuclei_info['label']} on the nuclear channel "
+              f"({describe(nuclei_info)})")
 
     for cond_name, cond_data in session.conditions.items():
         if task.status == "cancelled":
@@ -88,13 +97,16 @@ def run_segmentation_task(
         # Per-condition model type (lazy-loads new engine if different from global)
         cond_model = cond_overrides.get("model_type") or params.model_type
         if cond_model not in engine_cache:
-            print(f"[CellQuant] Loading per-condition model '{cond_model}' for {cond_name}")
+            print(f"[CellQuant] Loading per-condition model for {cond_name} (requested '{cond_model}')")
             engine_cache[cond_model] = CellposeEngine(
                 model_type=cond_model,
                 use_gpu=params.use_gpu,
                 batch_size=params.batch_size,
             )
         active_engine = engine_cache[cond_model]
+        cond_info = model_info if cond_model == params.model_type else model_actually_used(cond_model)
+        if cond_model != params.model_type:
+            print(f"[CellQuant] {cond_name}: {describe(cond_info)}")
 
         # User-selected segmentation channels (per-condition or global)
         seg_suffixes = cond_overrides.get("segmentation_suffixes") or seg_params.get("segmentation_suffixes")
@@ -111,6 +123,7 @@ def run_segmentation_task(
                     n_cells = int(session.masks[cond_name][base_name].max())
                     total_cells += n_cells
                     print(f"[CellQuant] Skipping {cond_name}/{base_name} (mask exists, {n_cells} cells)")
+                    run_entry["images"][f"{cond_name}/{base_name}"] = {"model": run_record.EXISTING_MASK}
                     processed += 1
                     queue.update_progress(
                         task,
@@ -175,7 +188,7 @@ def run_segmentation_task(
                     )
                 print(f"[CellQuant]   -> pre-smoothed with sigma={cond_pre_smooth}")
 
-            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model={cond_model})...")
+            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model: {cond_info['label']})...")
             result = active_engine.segment_single(
                 seg_input,
                 diameter=cond_diameter,
@@ -187,6 +200,8 @@ def run_segmentation_task(
 
             masks = result.masks
             n_cells = result.n_cells
+            run_entry["images"][f"{cond_name}/{base_name}"] = {
+                "model": cond_info["label"], "used": cond_info["used"], "requested": cond_info["requested"]}
             total_cells += n_cells
             print(f"[CellQuant]   -> {n_cells} cells detected")
 
@@ -283,7 +298,65 @@ def run_segmentation_task(
         eng.clear_gpu_memory()
     if nuclear_seg_engine:
         nuclear_seg_engine.clear_gpu_memory()
-    return {"total_cells": total_cells, "images_processed": processed}
+    run_entry["finished_at"] = run_record.now()
+    run_record.append_run(session.directory, run_entry)
+    return {"total_cells": total_cells, "images_processed": processed,
+            "model_used": model_info["label"]}
+
+
+# QC filters: request value field -> the field saying whether its box is ticked.
+QC_FILTER_TICKS = {
+    "area_iqr_factor": "use_area_iqr",
+    "min_solidity": "use_solidity",
+    "max_eccentricity": "use_eccentricity",
+    "min_circularity": "use_circularity",
+    "max_aspect_ratio": "use_aspect_ratio",
+}
+# What the app sent for every shape filter, ticked or not, before requests said
+# which boxes were ticked. Only such older requests read these values as "off".
+_LEGACY_UNTICKED_VALUES = {
+    "min_solidity": 0.80,
+    "max_eccentricity": 0.90,
+    "min_circularity": 0.40,
+    "max_aspect_ratio": 3.0,
+}
+
+
+def qc_config_from_request(qc_raw: dict):
+    """The QC filters a quantification request asks for.
+
+    A ticked filter applies at the value sent, whatever it is; an unticked one
+    is off. A request that does not say what is ticked (no ``use_*`` field)
+    comes from an older client and is read the way it always was: no value, or
+    exactly the old slider starting value, meant off, and the area IQR factor
+    was never applied.
+    """
+    from cellquant.core.quantification.qc_filters import QCFilterConfig
+
+    says_ticked = any(qc_raw.get(flag) is not None for flag in QC_FILTER_TICKS.values())
+
+    def value(key: str):
+        v = qc_raw.get(key)
+        if says_ticked:
+            if not qc_raw.get(QC_FILTER_TICKS[key]):
+                return None
+            if v is None:
+                raise ValueError(f"QC filter '{key}' is ticked but no value was sent")
+            return v
+        if key == "area_iqr_factor" or v is None or v == _LEGACY_UNTICKED_VALUES[key]:
+            return None
+        return v
+
+    return QCFilterConfig(
+        remove_border_objects=qc_raw.get("remove_border_objects", True),
+        min_area=qc_raw.get("min_area"),
+        max_area=qc_raw.get("max_area"),
+        area_iqr_factor=value("area_iqr_factor"),
+        min_solidity=value("min_solidity"),
+        max_eccentricity=value("max_eccentricity"),
+        min_circularity=value("min_circularity"),
+        max_aspect_ratio=value("max_aspect_ratio"),
+    )
 
 
 def run_quantification_task(
@@ -327,40 +400,9 @@ def run_quantification_task(
     outlier_threshold = quant_params.get("outlier_threshold", 3.5)
 
     # ── QC filter config ──────────────────────────────────────────
-    # Morphological filters are opt-in: only applied when the frontend
-    # sends an explicit non-None value that differs from the "disabled"
-    # sentinel.  Border removal is the only default-on filter.
     qc_raw = quant_params.get("qc_filters", {})
     qc_enabled = qc_raw.get("enabled", True) if isinstance(qc_raw, dict) else True
-
-    # Old frontend versions always send the old hardcoded defaults
-    # (0.80, 0.90, 0.40, 3.0) even when the user hasn't opted in.
-    # Treat those exact old defaults as "not set".
-    _OLD_DEFAULTS = {
-        "min_solidity": 0.80,
-        "max_eccentricity": 0.90,
-        "min_circularity": 0.40,
-        "max_aspect_ratio": 3.0,
-    }
-    def _filter_val(key: str):
-        v = qc_raw.get(key)
-        if v is None:
-            return None
-        # If it matches the old hardcoded default, treat as disabled
-        if key in _OLD_DEFAULTS and v == _OLD_DEFAULTS[key]:
-            return None
-        return v
-
-    qc_config = QCFilterConfig(
-        remove_border_objects=qc_raw.get("remove_border_objects", True),
-        min_area=qc_raw.get("min_area"),
-        max_area=qc_raw.get("max_area"),
-        area_iqr_factor=qc_raw.get("area_iqr_factor", 1.5),
-        min_solidity=_filter_val("min_solidity"),
-        max_eccentricity=_filter_val("max_eccentricity"),
-        min_circularity=_filter_val("min_circularity"),
-        max_aspect_ratio=_filter_val("max_aspect_ratio"),
-    ) if isinstance(qc_raw, dict) else QCFilterConfig()
+    qc_config = qc_config_from_request(qc_raw) if isinstance(qc_raw, dict) else QCFilterConfig()
 
     # ── Preprocessing config ──────────────────────────────────────
     pp_config = PreprocessingConfig(
@@ -397,6 +439,22 @@ def run_quantification_task(
         if loaded_count > 0:
             print(f"[CellQuant] Loaded {loaded_count} masks from disk")
 
+    from cellquant.tasks import run_record
+    import dataclasses
+    run_entry = {"kind": "quantification", "at": run_record.now(),
+                 "settings": {k: quant_params.get(k) for k in (
+                     "background_method", "marker_suffixes", "marker_names", "outlier_threshold",
+                     "negative_control_path", "manual_background_value", "jc1")},
+                 # the filters actually applied (None = QC switched off), what the request
+                 # said, and what each filter removed per image
+                 "qc_filters": dataclasses.asdict(qc_config) if qc_enabled else None,
+                 "qc_request": dict(qc_raw) if isinstance(qc_raw, dict) else None,
+                 "qc_removed": {},
+                 "mitochondrial_markers": list(mitochondrial_markers),
+                 "nuclei_for_mito_correction": None,
+                 # every image processed: quantified, n_segmented, n_after_qc, n_measured
+                 "images": {}}
+
     # ── Nuclear engine for mito correction ───────────────────────────────
     # If any mitochondrial markers are flagged, run a second Cellpose pass
     # using the 'nuclei' model on the DAPI/nuclear channel per image set,
@@ -423,10 +481,14 @@ def run_quantification_task(
                     torch.cuda.empty_cache()
             except Exception:
                 pass
+        from cellquant.core.segmentation.model_names import describe, model_actually_used
+        nuclei_info = model_actually_used("nuclei")
         print(
-            f"[CellQuant] Initializing nuclear engine for mito correction "
-            f"(model=nuclei, gpu={use_gpu}, nuclear_channel={nuclear_suffix_global})"
+            f"[CellQuant] Finding nuclei for mito correction: {nuclei_info['label']} on the nuclear "
+            f"channel {nuclear_suffix_global} (gpu={use_gpu}; {describe(nuclei_info)})"
         )
+        run_entry["nuclei_for_mito_correction"] = {
+            **nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"}
         nuclear_engine = CellposeEngine(model_type="nuclei", use_gpu=use_gpu)
     elif mitochondrial_markers:
         print("[CellQuant] Warning: mitochondrial markers flagged but no nuclear channel configured — skipping nuclear subtraction")
@@ -464,6 +526,7 @@ def run_quantification_task(
                     masks, qc_config, morphology
                 )
                 total_rejected += rej_counts.get("total_rejected", 0)
+                run_entry["qc_removed"][f"{cond_name}/{base_name}"] = dict(rej_counts)
                 # Detailed per-filter breakdown
                 breakdown = []
                 for key in ("border", "area_small", "area_large", "solidity",
@@ -477,6 +540,12 @@ def run_quantification_task(
                     f"kept {rej_counts.get('total_kept', 0)}, "
                     f"rejected {rej_counts.get('total_rejected', 0)}{detail}"
                 )
+                if "area_iqr_skipped_cells" in rej_counts:
+                    print(
+                        f"[CellQuant] Area filter skipped for {cond_name}/{base_name}: "
+                        f"{rej_counts['area_iqr_skipped_cells']} cells left after the other filters "
+                        f"(needs at least 4)"
+                    )
                 # Send structured QC data to frontend
                 task.progress_data = {
                     "qc": {
@@ -496,6 +565,15 @@ def run_quantification_task(
                 }
             else:
                 filtered_masks = masks
+            # Every processed image is recorded, so "no cell passed QC" (n_measured 0)
+            # can be told apart from "never quantified". n_measured is filled in at the end.
+            image_record = {
+                "quantified": True,
+                "n_segmented": int(len(morphology.labels)),
+                "n_after_qc": int(rej_counts.get("total_kept", 0)) if qc_enabled else int(len(morphology.labels)),
+                "n_measured": 0,
+            }
+            run_entry["images"][f"{cond_name}/{base_name}"] = image_record
 
             if not np.any(filtered_masks > 0):
                 print(
@@ -524,6 +602,7 @@ def run_quantification_task(
                     marker_images[name] = img
 
             if not marker_images:
+                image_record["quantified"] = False  # no marker image found: nothing measured
                 processed += 1
                 continue
 
@@ -582,10 +661,15 @@ def run_quantification_task(
                         f"[CellQuant] Nuclear seg {cond_name}/{base_name}: "
                         f"{nuc_result.n_cells} nuclei detected"
                     )
+                    if not np.any(nuclear_masks_for_quant > 0):
+                        print(
+                            f"[CellQuant] Warning: 0 nuclei found in {cond_name}/{base_name} — "
+                            f"its cells are NOT corrected (mito_corrected = False)"
+                        )
                 else:
                     print(
                         f"[CellQuant] Warning: nuclear channel '{nuclear_suffix_global}' not found "
-                        f"in {cond_name}/{base_name} — mito correction skipped for this image"
+                        f"in {cond_name}/{base_name} — its cells are NOT corrected (mito_corrected = False)"
                     )
 
             # ── Stage 4: Enhanced CTCF ────────────────────────────
@@ -613,6 +697,7 @@ def run_quantification_task(
 
     if nuclear_engine is not None:
         nuclear_engine.clear_gpu_memory()
+    run_entry["cancelled"] = task.status == "cancelled"
 
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)
@@ -622,10 +707,18 @@ def run_quantification_task(
 
         # ── Stage 6: JC-1 ratio ───────────────────────────────────
         jc1_raw = quant_params.get("jc1")
+        jc1_removed = None
         if jc1_raw:
             from cellquant.core.quantification.jc1 import JC1Config, add_jc1_ratio_column
             jc1_cfg = JC1Config(**jc1_raw)
+            n_before_jc1 = len(combined)
             combined = add_jc1_ratio_column(combined, jc1_cfg)
+            jc1_removed = n_before_jc1 - len(combined)
+
+        # rows each image has in the final table (after any JC-1 removal)
+        for (cond, base), n in combined.groupby(["Condition", "ImageSet"]).size().items():
+            run_entry["images"][f"{cond}/{base}"]["n_measured"] = int(n)
+        run_record.append_run(session.directory, run_entry)
 
         session.results_df = combined
         session.save_results()
@@ -633,13 +726,17 @@ def run_quantification_task(
         outlier_cols = [c for c in combined.columns if c.startswith("is_outlier_")]
         if outlier_cols:
             n_outliers = int(combined[outlier_cols].any(axis=1).sum())
-        return {
+        result = {
             "total_cells": len(combined),
             "conditions": len(session.masks),
             "qc_rejected": total_rejected,
             "outliers_flagged": n_outliers,
         }
+        if jc1_removed is not None:
+            result["jc1_removed"] = jc1_removed  # cells left out of the table for the ratio
+        return result
 
+    run_record.append_run(session.directory, run_entry)
     return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
 
 
@@ -1144,6 +1241,8 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
             if engine is None:
                 from cellquant.core.segmentation.cellpose_engine import CellposeEngine
                 engine = CellposeEngine(model_type=video_params.get("model_type", "cpsam"))
+                from cellquant.core.segmentation.model_names import describe, model_actually_used
+                print(f"Video segmentation {describe(model_actually_used(video_params.get('model_type', 'cpsam')))}")
             result = engine.segment_single(
                 normalize_image(projection),
                 diameter=video_params.get("diameter", 30.0),
@@ -1237,6 +1336,9 @@ def run_sabetagal_task(task, queue, session, sabetagal_params: dict) -> dict:
             gray = 255.0 - np.asarray(rgb, dtype=np.float64).mean(axis=-1)
             engine = CellposeEngine(
                 model_type=sabetagal_params.get("model_type", "cyto3"))
+            from cellquant.core.segmentation.model_names import describe, model_actually_used
+            print(f"{base_name}: segmentation "
+                  f"{describe(model_actually_used(sabetagal_params.get('model_type', 'cyto3')))}")
             result = engine.segment_single(
                 normalize_image(gray),
                 diameter=sabetagal_params.get("diameter", 30.0),

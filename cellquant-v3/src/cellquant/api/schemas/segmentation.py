@@ -24,6 +24,8 @@ class SegmentationRequest(BaseModel):
     min_size: int = 15
     channels: List[int] = [0, 0]
     use_gpu: bool = True
+    # Accepted from older clients and ignored: the worker segments one image
+    # at a time, so this never changed a run. The app no longer offers it.
     batch_size: int = 4
     skip_existing: bool = False
     custom_model_path: Optional[str] = None
