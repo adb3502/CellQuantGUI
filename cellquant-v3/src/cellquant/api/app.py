@@ -30,6 +30,7 @@ from cellquant.api.routers import (
 from cellquant.api.routers import auth, admin, projects
 from cellquant.api.routers import system
 from cellquant.api.routers import ai
+from cellquant.api.routers import samples
 
 
 def _start_pyramid_prune() -> None:
@@ -99,6 +100,7 @@ def create_app() -> FastAPI:
     app.include_router(training.router, prefix=prefix)
     app.include_router(system.router, prefix=prefix)
     app.include_router(ai.router, prefix=prefix)
+    app.include_router(samples.router, prefix=prefix)
 
     from fastapi.responses import JSONResponse
     from cellquant.tasks.queue import SessionClosed
