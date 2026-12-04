@@ -162,6 +162,8 @@ export interface QuantificationParams {
 	/** Markers also measured inside the nucleus / in the cytoplasm (channel table; need a nuclear channel). */
 	nuclear_quant_markers?: string[];
 	cyto_quant_markers?: string[];
+	/** Background away from every segmented object ('all_objects', what the app sends) or the kept cells only (omitted). */
+	background_scope?: 'all_objects' | 'kept_cells';
 }
 
 export interface ResultsPage {

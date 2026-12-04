@@ -5,7 +5,9 @@ request the app sends (Cellpose replaced by a deterministic stub).
 
 Hand check, ctrl / "img 01" / cell 1 (a disc of radius 8: A = 197 pixels;
 its nucleus a disc of radius 3: A_n = 29), background b = 106 (Voronoi, the
-method "auto" picks here), Red pixels: I = 239,548 over the cell,
+method "auto" picks here; measured away from every segmented object, as the
+app asks; the border cell 8 removed by QC is far from cell 1, so b is the same
+under the old rule), Red pixels: I = 239,548 over the cell,
 I_n = 35,258 over the nucleus:
 
     Red_Nuc_CTCF  = 35,258 - 29*106              =  32,184     Nuc_Mean  = 32,184/29   = 1,109.79...
@@ -33,6 +35,7 @@ APP_REQUEST = {
     "mitochondrial_markers": ["Green"],
     "nuclear_quant_markers": ["Red"],
     "cyto_quant_markers": ["Red"],
+    "background_scope": "all_objects",
 }
 
 COLUMNS = [
@@ -99,6 +102,7 @@ def test_the_run_record_names_the_rules(project):
     _run(project)
     run = json.loads((out / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"][-1]
     assert run["mitochondrial_markers"] == ["Green"]
+    assert run["background_scope"] == "all_objects"
     assert run["nuclear_quant_markers"] == ["Red"] and run["cyto_quant_markers"] == ["Red"]
     from cellquant.tasks.worker import MEASUREMENT_RULES
     assert run["measurement_rules"] == MEASUREMENT_RULES

@@ -55,6 +55,41 @@ def _labels_from_masks(masks: np.ndarray) -> np.ndarray:
     return labels[labels != 0]
 
 
+def _objects_image(masks: np.ndarray, exclude: np.ndarray) -> np.ndarray:
+    """One label image of every object whose pixels may not be background:
+    the cells being measured (``masks``, labels unchanged) plus the objects
+    in ``exclude`` that are not among them.
+
+    When ``exclude`` is the segmentation the kept cells were taken from
+    (same label values; the worker's case), the result is that segmentation
+    itself, so a kept cell's background is exactly what it would be had its
+    removed neighbours been kept. Otherwise (a boolean array, or labels that
+    clash with the kept cells') the extra objects get labels above the kept
+    ones.
+    """
+    exclude = np.asarray(exclude)
+    if exclude.shape != masks.shape:
+        raise ValueError(
+            f"exclude has shape {exclude.shape}, the masks {masks.shape}"
+        )
+    extra = (exclude > 0) & (masks == 0)
+    if not np.any(extra):
+        return masks
+    if exclude.dtype != bool and np.issubdtype(exclude.dtype, np.integer):
+        extra_labels = exclude[extra]
+        clash = np.isin(np.unique(extra_labels), _labels_from_masks(masks)).any()
+        if not clash:
+            objects = masks.astype(np.result_type(masks.dtype, exclude.dtype))
+            objects[extra] = extra_labels
+            return objects
+    from scipy.ndimage import label as _label
+
+    extra_lab, _ = _label(extra)
+    objects = masks.astype(np.int64)
+    objects[extra] = extra_lab[extra] + (int(masks.max()) if masks.size else 0)
+    return objects
+
+
 def _cell_coverage(masks: np.ndarray) -> float:
     return float(np.count_nonzero(masks)) / masks.size
 
@@ -408,6 +443,7 @@ def estimate_background(
     ball_radius: int = 50,
     poly_order: int = 3,
     global_statistic: str = "median",
+    exclude: Optional[np.ndarray] = None,
 ) -> BackgroundResult:
     """Estimate background intensity using the specified method.
 
@@ -422,11 +458,23 @@ def estimate_background(
         ball_radius: Radius for rolling ball / top-hat (methods d, e).
         poly_order: Polynomial degree (method f).
         global_statistic: Statistic for global ROI (method g).
+        exclude: Optional label or boolean array (same shape as ``image``) of
+            further objects whose pixels may never be used as background,
+            e.g. the cells removed by QC or edge removal. Every method then
+            treats them as objects: rings, Voronoi territories, surface fits
+            and the global statistic use only pixels in no object, and the
+            automatic method choice sees every object. Values are returned for
+            the cells in ``masks`` only. ``None``: exactly the behaviour
+            without this argument.
 
     Returns:
         ``BackgroundResult`` with global and/or per-cell values.
     """
     labels = _labels_from_masks(masks)
+    # Every object that is not background. Without ``exclude`` this is
+    # ``masks`` itself, so that path is unchanged bit for bit.
+    objects = masks if exclude is None else _objects_image(masks, exclude)
+    object_labels = labels if objects is masks else _labels_from_masks(objects)
     reason = ""
     low_confidence = False
 
@@ -452,13 +500,13 @@ def estimate_background(
 
     # ── Auto-select ───────────────────────────────────────────────
     if method == "auto":
-        method, reason = auto_detect_method(image, masks)
+        method, reason = auto_detect_method(image, objects)
 
     # ── Insufficient background check ─────────────────────────────
-    coverage = _cell_coverage(masks)
-    bg_pixel_count = int(np.sum(masks == 0))
+    coverage = _cell_coverage(objects)
+    bg_pixel_count = int(np.sum(objects == 0))
 
-    if coverage > 0.95 and bg_pixel_count < 50 * max(len(labels), 1):
+    if coverage > 0.95 and bg_pixel_count < 50 * max(len(object_labels), 1):
         # Not enough background for reliable estimation
         low_confidence = True
         reason += (
@@ -466,7 +514,7 @@ def estimate_background(
             "as approximation. Provide a negative control for accuracy."
         )
         val = float(np.percentile(image.astype(np.float64), 1))
-        bg = image[masks == 0].astype(np.float64)
+        bg = image[objects == 0].astype(np.float64)
         std = float(np.std(bg)) if bg.size > 0 else 0.0
         return BackgroundResult(
             global_value=val,
@@ -479,7 +527,7 @@ def estimate_background(
     # ── Dispatch to method ────────────────────────────────────────
     if method == "annular_ring":
         per_cell, bg_std = _background_annular_ring(
-            image, masks, labels, ring_width, ring_gap
+            image, objects, labels, ring_width, ring_gap
         )
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
@@ -491,7 +539,7 @@ def estimate_background(
 
     if method == "masked_annular_ring":
         per_cell, bg_std = _background_masked_annular_ring(
-            image, masks, labels, ring_width, ring_gap
+            image, objects, labels, ring_width, ring_gap
         )
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
@@ -502,7 +550,7 @@ def estimate_background(
         )
 
     if method == "voronoi":
-        per_cell, bg_std = _background_voronoi(image, masks, labels)
+        per_cell, bg_std = _background_voronoi(image, objects, labels)
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
             per_cell_values=per_cell,
@@ -513,7 +561,7 @@ def estimate_background(
 
     if method == "rolling_ball":
         per_cell, _, bg_std = _background_rolling_ball(
-            image, masks, labels, ball_radius
+            image, objects, labels, ball_radius
         )
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
@@ -525,7 +573,7 @@ def estimate_background(
 
     if method == "white_tophat":
         per_cell, _, bg_std = _background_white_tophat(
-            image, masks, labels, ball_radius
+            image, objects, labels, ball_radius
         )
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
@@ -537,7 +585,7 @@ def estimate_background(
 
     if method == "polynomial_surface":
         per_cell, _, bg_std = _background_polynomial_surface(
-            image, masks, labels, poly_order
+            image, objects, labels, poly_order
         )
         return BackgroundResult(
             global_value=float(np.median(per_cell)),
@@ -548,7 +596,7 @@ def estimate_background(
         )
 
     if method == "global_roi":
-        val, bg_std = _background_global_roi(image, masks, global_statistic)
+        val, bg_std = _background_global_roi(image, objects, global_statistic)
         return BackgroundResult(
             global_value=val,
             method_used="global_roi",

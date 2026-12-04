@@ -40,6 +40,8 @@ async def start_quantification(req: QuantificationRequest):
         "use_gpu": req.use_gpu,
     }
     # Only when asked for: a request without them records exactly the old settings.
+    if req.background_scope is not None:
+        quant_params["background_scope"] = req.background_scope
     for field in ("nuclear_quant_markers", "cyto_quant_markers"):
         names = list(dict.fromkeys(getattr(req, field)))
         unknown = [n for n in names if n not in req.marker_names]

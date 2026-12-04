@@ -50,6 +50,11 @@ describe('nucleus and cytoplasm measurements', () => {
 		expect(choices.use_gpu).toBe(true);
 	});
 
+	it('both Run buttons measure background away from every segmented object', () => {
+		expect(quantRunChoices([nuclear], [], false).background_scope).toBe('all_objects');
+		expect(quantRunChoices([], [], true).background_scope).toBe('all_objects');
+	});
+
 	it('a channel ticked Nuc and Cyto appears in both lists, under its marker name', () => {
 		const roles = [nuclear, role({ suffix: 'w2', name: '', isNuclearQuant: true, isCytoQuant: true })];
 		const c = quantChannels(roles);

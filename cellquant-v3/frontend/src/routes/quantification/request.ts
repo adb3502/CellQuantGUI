@@ -63,8 +63,9 @@ export function quantRunChoices(
 	roles: ChannelRole[],
 	suggestedMarkers: string[],
 	useGpu: boolean
-): ReturnType<typeof quantChannels> & { use_gpu: boolean } {
-	return { ...quantChannels(roles, suggestedMarkers), use_gpu: useGpu };
+): ReturnType<typeof quantChannels> & { use_gpu: boolean; background_scope: 'all_objects' } {
+	// Background is measured away from every segmented object, kept or removed.
+	return { ...quantChannels(roles, suggestedMarkers), use_gpu: useGpu, background_scope: 'all_objects' };
 }
 
 /** What the QC Filters panel shows: a checkbox and a value per filter. */

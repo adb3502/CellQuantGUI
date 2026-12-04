@@ -12,6 +12,8 @@ from cellquant.tasks.queue import TaskInfo, TaskQueue
 # partial update never mixes rows computed under different rules).
 # 2026-12-04: cytoplasmic MCF for mitochondrial markers.
 MEASUREMENT_RULES = "2026-12-04"
+# Request values of ``background_scope`` (omitted = "kept_cells", the old rule).
+BACKGROUND_SCOPES = ("kept_cells", "all_objects")
 
 NO_NUCLEAR_CHANNEL = (
     "Nucleus and cytoplasm measurements need a nuclear channel (a DNA stain such as DAPI or Hoechst). "
@@ -551,6 +553,13 @@ def run_quantification_task(
     import numpy as np
 
     bg_method = quant_params.get("background_method", "auto")
+    # Which pixels may be background: away from the cells kept after QC
+    # ("kept_cells", the rule of requests that do not say) or away from every
+    # segmented object, kept or removed ("all_objects", what the app sends).
+    background_scope = quant_params.get("background_scope") or "kept_cells"
+    if background_scope not in BACKGROUND_SCOPES:
+        raise ValueError(f"Unknown background_scope {background_scope!r}; "
+                         f"expected one of {', '.join(BACKGROUND_SCOPES)}")
     marker_suffixes = quant_params.get("marker_suffixes", [])
     marker_names = quant_params.get("marker_names", [])
     mitochondrial_markers = quant_params.get("mitochondrial_markers", [])
@@ -632,6 +641,7 @@ def run_quantification_task(
                  "qc_removed": {},
                  "mitochondrial_markers": list(mitochondrial_markers),
                  "nuclei_for_mito_correction": None,
+                 "background_scope": background_scope,
                  "nuclear_quant_markers": nuclear_quant_markers,
                  "cyto_quant_markers": cyto_quant_markers,
                  # every image processed: quantified, n_segmented, n_after_qc, n_measured
@@ -862,6 +872,8 @@ def run_quantification_task(
                     method=bg_method,
                     negative_control=negative_control,
                     manual_bg=manual_bg,
+                    # the segmentation as loaded, before edge removal and QC
+                    exclude=masks if background_scope == "all_objects" else None,
                 )
                 backgrounds[name] = bg_result.global_value
                 bg_stds[name] = bg_result.background_std
