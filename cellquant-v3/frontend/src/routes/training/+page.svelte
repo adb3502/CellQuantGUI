@@ -209,8 +209,9 @@
 </script>
 
 {#snippet contextBar()}
-	<span class="ctx-count">{pairCount} training pair{pairCount !== 1 ? 's' : ''}</span>
-	<span class="ctx-count">{models.length} model{models.length !== 1 ? 's' : ''} in the library</span>
+	<!-- No zero counters: the empty panels already say there is nothing yet. -->
+	{#if pairCount}<span class="ctx-count">{countOf(pairCount, 'training pair')}</span>{/if}
+	{#if models.length}<span class="ctx-count">{countOf(models.length, 'model')} in the library</span>{/if}
 	<span class="ctx-spacer"></span>
 	<Button
 		variant="primary"
