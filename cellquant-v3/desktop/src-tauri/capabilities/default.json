@@ -35,6 +35,10 @@
     "allow-editor-run-op",
     "allow-editor-close-session",
     "allow-editor-undo-recovery",
+    "allow-editor-import-rois",
+    "allow-editor-open-in-fiji",
+    "allow-editor-choose-fiji",
+    "allow-editor-fiji-status",
     "core:window:allow-destroy"
   ]
 }

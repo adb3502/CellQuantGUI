@@ -498,6 +498,157 @@ def test_editor_mask_menu_dilates_the_whole_image_as_one_undoable_edit_that_save
     assert page.console_errors() == []
 
 
+def _imagej_menu(page, label: str):
+    """Open the toolbar's ImageJ menu (if it is not open) and press one of its buttons."""
+    if not page.eval("!!document.getElementById('imagej-menu-panel')"):
+        page.eval("document.querySelector('.imagej-menu button[aria-haspopup]').click()")
+        page.wait_for("!!document.getElementById('imagej-menu-panel')", "the ImageJ menu")
+    page.wait_for("[...document.querySelectorAll('#imagej-menu-panel .run')].some((b) => b.textContent.trim() === %s && !b.disabled)"
+                  % json.dumps(label), f"the {label} button")
+    page.eval("((label) => [...document.querySelectorAll('#imagej-menu-panel .run')]"
+              ".find((b) => b.textContent.trim() === label).click())(%s)" % json.dumps(label))
+
+
+def _answer_file_dialogs_with(page, path):
+    """Native file dialogs cannot be driven over CDP (and Tauri's `invoke` cannot be replaced): with the test
+    hooks on (`cq.perf`, set by `_open_first_image`), the editor's ImageJ menu asks `window.__cqPickFile`
+    instead. `path` None: cancelled."""
+    page.eval("((path) => { window.__cqPickFile = () => path; })(%s)" % json.dumps(path))
+
+
+def _real_file_dialogs(page):
+    page.eval("delete window.__cqPickFile")
+
+
+def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, project):
+    """ImageJ: leaving an image writes <image>_RoiSet.zip beside its mask, which roifile (an independent
+    reader of the ImageJ format) reads with one traced ROI per cell named Cell_<id>; Write RoiSet on a
+    current RoiSet writes nothing; Import ROIs... with a RoiSet written by roifile adds its square as one
+    undoable edit that saves and reports the line it skipped; Open in Fiji takes no program from the webview,
+    refuses a kept Fiji that lies in the dataset folder, offers Choose Fiji... and launches nothing."""
+    import numpy as np
+    import roifile
+    from cellquant.core.io.roi_export import load_roiset
+    from cellquant.editor.roi_import import rasterize_rois
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    roiset = mask_file.with_name(f"{base}_RoiSet.zip")
+    index = roiset.with_name(roiset.name + ".index.json")
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "earlier edits to be saved", timeout=30)
+
+    # 1. Leaving the image writes its RoiSet, after its save settled.
+    roiset.unlink(missing_ok=True)
+    index.unlink(missing_ok=True)
+    _leave_and_reopen(page)
+    deadline = time.time() + 60
+    while not (roiset.is_file() and index.is_file()) and time.time() < deadline:
+        time.sleep(0.25)
+    assert roiset.is_file(), "leaving the image wrote its RoiSet"
+    mask = np.load(mask_file)
+    rois = roifile.roiread(roiset)
+    assert sorted(int(r.name.split("_")[1]) for r in rois) == sorted(int(v) for v in np.unique(mask[mask > 0]))
+    assert {r.roitype for r in rois} == {roifile.ROI_TYPE.TRACED}
+    cells = json.loads(index.read_text(encoding="utf-8"))["cells"]
+    exact = [int(k) for k, v in cells.items() if v["exact"]]
+    labels, empty = rasterize_rois(load_roiset(roiset), mask.shape)
+    assert empty == []
+    for cid in exact[:300]:
+        top, left, bottom, right = cells[str(cid)]["bbox"]
+        assert np.array_equal(labels[top:bottom, left:right] == cid, mask[top:bottom, left:right] == cid), cid
+
+    # 2. Write RoiSet on a current RoiSet: reported, nothing rewritten.
+    stamp = roiset.stat().st_mtime_ns
+    _imagej_menu(page, "Write RoiSet")
+    page.wait_for(f"document.body.innerText.includes({json.dumps(f'RoiSet of {condition}/{base} written')})", "the RoiSet toast",
+                  timeout=60)
+    assert roiset.stat().st_mtime_ns == stamp, "current: not rewritten"
+
+    # 3. Import a square and a line written by roifile, as Add, through the menu.
+    h, w = mask.shape
+    spot = next((y, x) for y in range(8, h - 30, 8) for x in range(8, w - 30, 8) if not mask[y - 2:y + 22, x - 2:x + 22].any())
+    y0, x0 = spot
+    square = roifile.ImagejRoi.frompoints(np.array([[x0, y0], [x0 + 20, y0], [x0 + 20, y0 + 20], [x0, y0 + 20]]),
+                                          name="square from fiji")
+    line = roifile.ImagejRoi(roitype=roifile.ROI_TYPE.LINE, version=228, name="a line", x1=1.0, y1=1.0, x2=9.0, y2=9.0)
+    roi_path = app.root / "fiji out" / "my rois.zip"
+    roi_path.parent.mkdir(exist_ok=True)
+    roifile.roiwrite(roi_path, [square, line])
+    new_id = int(mask.max()) + 1
+    assert _rust_pick(page, x0 + 10, y0 + 10) == 0
+    _answer_file_dialogs_with(page, str(roi_path))
+    try:
+        _imagej_menu(page, "Import ROIs…")
+        _imagej_menu(page, "Add to the cells")
+        message = "Imported 1 ROIs; 0 overlapped existing cells"
+        page.wait_for(f"document.body.innerText.includes({json.dumps(message)})", "the import summary", timeout=120)
+        assert "a line: a straight line, not an area" in page.text()
+        assert _rust_pick(page, x0 + 10, y0 + 10) == new_id
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=60)
+        expected = mask.copy()
+        expected[y0:y0 + 20, x0:x0 + 20] = new_id
+        after = np.load(mask_file)
+        assert after.dtype == mask.dtype and np.array_equal(after, expected), "the file holds exactly the square, id above the largest"
+        staged = app.cache / "editor-staged"
+        assert not [p for p in staged.glob("*.npy") if not p.name.startswith("cq-base-")], "the staged result was deleted"
+
+        _key(page, "z", "KeyZ", ctrl=True)  # one undo takes back the whole import
+        page.wait_for(f"window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                      f" x: {x0 + 10}, y: {y0 + 10}}}).then((v) => v === 0)", "the import undone", timeout=30)
+        page.wait_for(f"{SAVE_STATE} === 'dirty' || {SAVE_STATE} === 'saving' || {SAVE_STATE} === 'saved'", "the undo's save")
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave of the undo", timeout=60)
+        assert np.array_equal(np.load(mask_file), mask)
+    finally:
+        _real_file_dialogs(page)
+        try:
+            if _rust_pick(page, x0 + 10, y0 + 10) != 0:
+                page.eval("window.__TAURI_INTERNALS__.invoke('editor_undo', {handle: window.__cqEditor.info().handle}).then(() => 0)")
+        except Exception as cleanup:  # noqa: BLE001
+            print(f"cleanup after the ImageJ test: {cleanup}")
+
+    # 4. Open in Fiji. Nothing chosen or found: the menu says so and offers Choose Fiji... (a native dialog
+    # opened by Rust, which nothing here drives). A program path sent by the webview is ignored.
+    settings = app.root / "settings" / "fiji.json"
+    assert not settings.exists()
+    _imagej_menu(page, "Open in Fiji")
+    page.wait_for("(document.querySelector('#imagej-menu-panel [role=alert]')?.textContent ?? '').includes('Fiji was not found')",
+                  "Fiji not found", timeout=60)
+    assert "No Fiji chosen yet" in page.text()
+    page.wait_for("[...document.querySelectorAll('#imagej-menu-panel .run')].some((b) => b.textContent.trim() === 'Choose Fiji\u2026')",
+                  "the Choose Fiji button")
+    planted = project.folder / "fiji-windows-x64.exe"
+    planted.write_bytes(b"MZ not a program")
+    sent = page.eval("window.__TAURI_INTERNALS__.invoke('editor_open_in_fiji', {handle: window.__cqEditor.info().handle, fijiExe: %s,"
+                     " fiji_exe: %s}).then(() => 'started', (e) => `${e.kind}: ${e.message}`)" % (json.dumps(str(planted)), json.dumps(str(planted))))
+    assert sent.startswith("NotFound: Fiji was not found"), sent
+    # A kept choice that lies in the dataset folder (as if put there): refused at launch, nothing started.
+    import hashlib
+    data = planted.read_bytes()
+    st = planted.stat()
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"version": 1, "exe": str(planted), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                    "sha256": hashlib.sha256(data).hexdigest(), "how": "chosen"}), encoding="utf-8")
+    status = page.eval("window.__TAURI_INTERNALS__.invoke('editor_fiji_status', {}).then((s) => s.path)")
+    assert status == str(planted), status
+    try:
+        page.eval("document.querySelector('.imagej-menu button[aria-haspopup]').click()")  # close, then reopen
+        _imagej_menu(page, "Open in Fiji")
+        page.wait_for("(document.querySelector('#imagej-menu-panel [role=alert]')?.textContent ?? '').includes('cannot be used as Fiji')",
+                      "the refusal", timeout=60)
+        assert "never started from" in page.text()
+        assert "CellQuant will start the program you chose" in page.text()
+    finally:
+        planted.unlink(missing_ok=True)
+        settings.unlink(missing_ok=True)
+    assert page.eval("localStorage.getItem('cq.fijiPath')") is None, "no program path in the webview"
+    listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq fiji-windows-x64.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=30).stdout
+    assert "fiji-windows-x64.exe" not in listing.lower(), "nothing was launched"
+    assert page.console_errors() == []
+
+
 def test_editor_brushes_a_new_cell_across_a_tile_seam_and_saves_it(app, project):
     """B, then a real drag over the background across the x = 511 / 512 tile seam: one new cell (max id + 1)
     on both sides in Rust and in the webview's tiles, one undo entry, and the saved mask file holds it."""

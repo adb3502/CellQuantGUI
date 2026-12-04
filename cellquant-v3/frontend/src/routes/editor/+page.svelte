@@ -561,6 +561,9 @@
 					onAction={(a) => canvasRef?.runAction(a)}
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
 					onDiscarded={() => canvasRef?.reloadLabels()}
+					onImportRois={(path, mode) => canvasRef?.importRois(path, mode)}
+					onWriteRoiset={() => canvasRef?.writeRoisetNow()}
+					onOpenInFiji={() => canvasRef?.openInFiji() ?? Promise.resolve()}
 				/>
 				<!-- Two notices, stacked (never over each other): the open image's recovery
 				     notice, then images left behind whose edits wait in their journals. -->

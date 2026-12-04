@@ -1274,7 +1274,7 @@ impl Merged {
 /// Make the store's labels the staged mask `staged`, as ONE undoable edit
 /// named `label`: one change per level-0 tile, covering the pixels that
 /// differ. The result must have been computed from the file the store reads
-/// (`base`) with nothing unsaved on it, which is checked here under the
+/// (`base`; `None`: there is no mask file yet) with nothing unsaved on it, which is checked here under the
 /// history lock: if the person edited meanwhile, nothing is changed.
 /// `empty` is the message when the result equals the labels.
 ///
@@ -1286,13 +1286,13 @@ pub(crate) fn apply_staged(
     store: &Store,
     history: &mut History,
     staged: &StagedMask,
-    base: super::engine_api::Fingerprint,
+    base: Option<super::engine_api::Fingerprint>,
     label: String,
     empty: &str,
     edit_ids: &AtomicU64,
 ) -> Result<Edited, EditorError> {
     store.end_stroke();
-    if history.is_dirty() || store.labels.fingerprint() != Some(base) {
+    if history.is_dirty() || store.labels.fingerprint() != base {
         return Err(EditorError::Invalid(
             "The image changed while the operation ran, so its result was not applied. Run it again.".into(),
         ));

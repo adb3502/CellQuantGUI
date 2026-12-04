@@ -28,6 +28,10 @@ fn main() {
         "editor_run_op",
         "editor_close_session",
         "editor_undo_recovery",
+        "editor_import_rois",
+        "editor_open_in_fiji",
+        "editor_choose_fiji",
+        "editor_fiji_status",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

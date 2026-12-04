@@ -262,6 +262,9 @@ class App:
             CELLQUANT_DATA_DIR=str(self.data),
             CELLQUANT_LOG_DIR=str(self.logs),
             CELLQUANT_CACHE_DIR=str(self.cache),
+            # Per-user desktop settings (the chosen Fiji) and where Fiji is looked for: never the real ones.
+            CELLQUANT_SETTINGS_DIR=str(root / "settings"),
+            CELLQUANT_FIJI_SEARCH_ROOTS=str(root / "no fiji here"),
             CELLQUANT_DEV_PYTHON=sys.executable,
             CELLQUANT_DEV_SRC=str(PROJECT / "src"),
             WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),

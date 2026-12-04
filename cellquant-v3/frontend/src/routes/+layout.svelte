@@ -12,6 +12,7 @@
 	import { engine, isDesktop } from '$api/base';
 	import { onExitRequested } from '$lib/desktop';
 	import { flushAll } from '$lib/editor/core';
+	import { writeCurrentRoiset } from '$lib/editor/imagej';
 	import { unsavedEdits, watchSaveEvents } from '$lib/editor/state';
 	import { watchEngineRestart } from '$lib/engineRestart';
 	import { releaseCurrentExperiment } from '$lib/signout';
@@ -62,6 +63,8 @@
 				// The window is closing: nobody would see a notice. Each of these is in its
 				// image's journal, and the next open of that image offers to recover it.
 				if (report.failed.length) console.warn('Not saved before closing (kept in the edit journal):', report.failed);
+				// The open image's RoiSet, best effort, inside the same time cap as the flush.
+				else await writeCurrentRoiset();
 				return report;
 			},
 			cleanup: releaseCurrentExperiment

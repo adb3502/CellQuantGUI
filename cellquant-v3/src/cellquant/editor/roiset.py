@@ -8,8 +8,26 @@ pixel for pixel; that is what ``exact`` means. Cells with holes or several
 fragments are written as the outer boundary of their largest fragment and are
 reported as lossy.
 
-The Export screen's encoder (``core/io/roi_export.py``) is separate and
-unchanged.
+The zip is written with the standard library's ``zipfile``, entries stored
+(uncompressed: an ROI is ~150 bytes) into memory and then to the file in one
+go. Fiji's ROI Manager reads RoiSets with Java's ``ZipInputStream``, which
+reads local headers in order and rejects stored entries that use data
+descriptors: ``zipfile`` writing to a seekable buffer puts the sizes and CRC
+in every local header and uses no data descriptors; it adds zip64 end
+records only above 65535 entries; names are ASCII ``Cell_<id>.roi``.
+
+The RoiSet is never written by a commit. The engine writes it on request
+(``POST /editor/{session}/roiset``): the editor asks after an image's save
+has settled when the person leaves it (up to :data:`ROISET_AUTO_MAX_CELLS`
+cells), at window close, and on demand (Write RoiSet, Open in Fiji).
+
+A sidecar ``<roiset>.index.json`` records the mask fingerprint the RoiSet was
+written from, the sha256 of the zip, and per cell the sha1 of its crop, its
+bbox and whether it was exact. A RoiSet is current only when both the mask
+fingerprint and the zip's digest match (a zip that Fiji or anyone else saved
+over is never taken for ours), and only then are its entries reused.
+
+The Export screen's encoder (``core/io/roi_export.py``) is separate.
 """
 
 from __future__ import annotations
@@ -19,7 +37,9 @@ import io
 import json
 import os
 import secrets
+import stat
 import struct
+import threading
 import zipfile
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -29,15 +49,24 @@ from typing import Optional
 import numpy as np
 from scipy import ndimage as ndi
 
+from cellquant.core.segmentation.mask_utils import cell_bounding_boxes
 from cellquant.editor.state import replace_retrying
 
 ROI_TRACED = 8
 SUB_PIXEL_RESOLUTION = 128
 MAX_SHORT = 32767
-INDEX_VERSION = 1
+ROI_VERSION = 228
+INDEX_VERSION = 2
+# Above this many cells the RoiSet is written only when asked for (Write
+# RoiSet, Open in Fiji), never when leaving an image or closing the window.
+ROISET_AUTO_MAX_CELLS = 20000
+# A previous RoiSet larger than this is not read back for reuse.
+MAX_PREVIOUS_ZIP_BYTES = 2 << 30
 _HEADER = 64
 _HEADER2 = 64
 _EIGHT = np.ones((3, 3), dtype=bool)
+_FOUR = ndi.generate_binary_structure(2, 1)
+_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
 
 # Heading 0..3 = east, south, west, north (image coordinates, y down). The cell is
 # kept on the right of the direction of travel. For each heading, the pixels
@@ -47,12 +76,17 @@ _DX = (1, 0, -1, 0)
 _AHEAD_RIGHT = ((0, 0), (0, -1), (-1, -1), (-1, 0))
 _AHEAD_LEFT = ((-1, 0), (0, 0), (0, -1), (-1, -1))
 
+_locks_guard = threading.Lock()
+_locks: dict[str, threading.Lock] = {}
+
 
 @dataclass
 class RoisetReport:
     n_cells: int
     lossy_ids: list[int] = field(default_factory=list)
     reused: int = 0
+    # False when nothing was written (``max_cells`` was exceeded).
+    written: bool = True
 
 
 def _outer_boundary(comp: np.ndarray) -> list[tuple[int, int]]:
@@ -100,161 +134,133 @@ def encode_cell_roi(crop: np.ndarray, top: int, left: int, name: str) -> tuple[b
     component without holes.
     """
     crop = np.asarray(crop, dtype=bool)
-    labelled, n_comp = ndi.label(crop)
+    labelled, n_comp = ndi.label(crop, structure=_FOUR)
     if n_comp == 0:
         raise ValueError("cannot encode an empty cell")
     if n_comp == 1:
         comp = crop
     else:
         comp = labelled == (int(np.argmax(np.bincount(labelled.ravel())[1:])) + 1)
-    exact = n_comp == 1 and int(ndi.binary_fill_holes(comp, structure=_EIGHT).sum()) == int(comp.sum())
+    exact = n_comp == 1 and not _has_hole(comp)
 
-    verts = np.array(_outer_boundary(comp), dtype=np.int64) + np.array([left, top], dtype=np.int64)
+    verts = [(x + left, y + top) for x, y in _outer_boundary(comp)]
     return _encode_traced(verts, name), exact
 
 
-def _encode_traced(verts: np.ndarray, name: str) -> bytes:
+def _has_hole(comp: np.ndarray) -> bool:
+    """Background inside ``comp`` that does not reach the outside even
+    diagonally (what the traced outline would swallow)."""
+    padded = np.ones((comp.shape[0] + 2, comp.shape[1] + 2), dtype=bool)
+    padded[1:-1, 1:-1] = ~comp
+    return ndi.label(padded, structure=_EIGHT)[1] > 1
+
+
+def _encode_traced(verts: list[tuple[int, int]], name: str) -> bytes:
+    """A version-228 traced ROI with its name in header2 (see the format notes
+    in ``core/io/roi_export.py``). Coordinates above 32767 are written as
+    sub-pixel floats (absolute), which ImageJ reads instead of the shorts; more
+    than 65535 vertices put the count in the int at 18."""
     n = len(verts)
-    x0, y0 = int(verts[:, 0].min()), int(verts[:, 1].min())
-    x1, y1 = int(verts[:, 0].max()), int(verts[:, 1].max())
-    rel = verts - np.array([x0, y0])
-    sub_pixel = int(verts.max()) > MAX_SHORT
+    xs = [v[0] for v in verts]
+    ys = [v[1] for v in verts]
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    sub_pixel = max(x1, y1) > MAX_SHORT
 
     header = bytearray(_HEADER)
     header[0:4] = b"Iout"
-    struct.pack_into(">h", header, 4, 228 if sub_pixel else 227)
+    struct.pack_into(">h", header, 4, ROI_VERSION)
     header[6] = ROI_TRACED
     struct.pack_into(">HHHH", header, 8, y0 & 0xFFFF, x0 & 0xFFFF, y1 & 0xFFFF, x1 & 0xFFFF)
-    struct.pack_into(">H", header, 16, n)
+    if n <= 0xFFFF:
+        struct.pack_into(">H", header, 16, n)
+    else:
+        struct.pack_into(">i", header, 18, n)
     if sub_pixel:
         struct.pack_into(">h", header, 50, SUB_PIXEL_RESOLUTION)
 
-    body = bytearray()
-    ints = np.clip(rel, 0, 0xFFFF)
-    body += ints[:, 0].astype(">u2").tobytes() + ints[:, 1].astype(">u2").tobytes()
-    if not sub_pixel:
-        return bytes(header + body)
-
-    body += verts[:, 0].astype(">f4").tobytes() + verts[:, 1].astype(">f4").tobytes()
+    # Relative shorts (ImageJ reads them with getShort; with sub-pixel
+    # resolution it uses the floats instead).
+    body = (struct.pack(f">{n}H", *(min(x - x0, 0xFFFF) for x in xs))
+            + struct.pack(f">{n}H", *(min(y - y0, 0xFFFF) for y in ys)))
+    if sub_pixel:
+        body += struct.pack(f">{n}f", *xs) + struct.pack(f">{n}f", *ys)
     header2_at = _HEADER + len(body)
     struct.pack_into(">i", header, 60, header2_at)
     header2 = bytearray(_HEADER2)
     struct.pack_into(">ii", header2, 16, header2_at + _HEADER2, len(name))
-    return bytes(header + body + header2 + name.encode("utf-16-be"))
+    return bytes(header) + body + bytes(header2) + name.encode("utf-16-be")
 
 
 def index_path(roiset_path: Path) -> Path:
     return roiset_path.with_name(roiset_path.name + ".index.json")
 
 
-def _load_index(roiset_path: Path) -> dict:
+def _plain_file(path: Path) -> Optional[os.stat_result]:
+    """``lstat`` of ``path`` if it is a regular file, not a link or junction."""
     try:
-        raw = json.loads(index_path(roiset_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        st = os.lstat(path)
+    except OSError:
+        return None
+    reparse = getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if stat.S_ISLNK(st.st_mode) or reparse or not stat.S_ISREG(st.st_mode):
+        return None
+    return st
+
+
+def _read_plain(path: Path, limit: int) -> Optional[bytes]:
+    st = _plain_file(path)
+    if st is None or st.st_size > limit:
+        return None
+    try:
+        with open(path, "rb") as f:
+            # The size it had (+1 to see growth), never the limit: read(n) reserves n bytes.
+            data = f.read(st.st_size + 1)
+    except OSError:
+        return None
+    return data if len(data) == st.st_size else None
+
+
+def _load_index(roiset_path: Path) -> dict:
+    raw = _read_plain(index_path(roiset_path), 1 << 30)
+    if raw is None:
         return {}
-    if not isinstance(raw, dict) or raw.get("version") != INDEX_VERSION:
+    try:
+        index = json.loads(raw.decode("utf-8"))
+    except ValueError:
         return {}
-    return raw
+    if not isinstance(index, dict) or index.get("version") != INDEX_VERSION:
+        return {}
+    return index
+
+
+def _current_zip(roiset_path: Path, index: dict) -> Optional[bytes]:
+    """The RoiSet's bytes, if it is the zip the index describes (same sha256)."""
+    want = index.get("zip_sha256")
+    if not isinstance(want, str):
+        return None
+    data = _read_plain(roiset_path, MAX_PREVIOUS_ZIP_BYTES)
+    if data is None or hashlib.sha256(data).hexdigest() != want:
+        return None
+    return data
 
 
 def previous_report(roiset_path: Path, fingerprint) -> Optional[RoisetReport]:
-    """The report of the last write when its sidecar recorded this
-    ``fingerprint`` of the mask and the zip is still there, else ``None``."""
+    """The report of the last write when the RoiSet is current: its sidecar
+    recorded this ``fingerprint`` of the mask and the zip on disk is the one
+    that write made. Else ``None``."""
     roiset_path = Path(roiset_path)
+    if fingerprint is None:
+        return None
     index = _load_index(roiset_path)
     rep = index.get("report")
-    if fingerprint is None or index.get("fingerprint") != fingerprint or not rep:
+    if index.get("fingerprint") != fingerprint or not isinstance(rep, dict):
         return None
-    if not roiset_path.is_file():
+    if _current_zip(roiset_path, index) is None:
         return None
     try:
         return RoisetReport(int(rep["n_cells"]), [int(i) for i in rep["lossy_ids"]], int(rep["reused"]))
     except (KeyError, TypeError, ValueError):
         return None
-
-
-class _StoredZipWriter:
-    """Minimal streaming writer for a zip of stored (uncompressed) entries.
-
-    ROI entries are ~100 bytes, so compression buys nothing, and
-    ``zipfile.ZipFile`` spends most of its time seeking back to patch headers
-    (about 30 s per 100 000 entries here). Sizes and CRCs are known up front,
-    so each entry is written once. Local headers carry the sizes (no data
-    descriptors: ImageJ reads zips with Java's ``ZipInputStream``, which
-    rejects stored entries that use them). Zip64 end records are added from
-    65535 entries on. Timestamps are fixed, so equal cells give equal bytes.
-    """
-
-    _DOS_DATE = (1 << 5) | 1            # 1980-01-01
-
-    def __init__(self, out):
-        self._out = out
-        self._offset = 0
-        self._central: list[bytes] = []
-
-    def write(self, name: str, data: bytes) -> None:
-        raw_name = name.encode("utf-8")
-        crc = zlib.crc32(data)
-        flags = 0x800 if len(raw_name) != len(name) else 0
-        head = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 0, 0, self._DOS_DATE,
-                           crc, len(data), len(data), len(raw_name), 0)
-        self._central.append(struct.pack(
-            "<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, 0, 0, self._DOS_DATE, crc,
-            len(data), len(data), len(raw_name), 0, 0, 0, 0, 0, self._offset) + raw_name)
-        self._out.write(head)
-        self._out.write(raw_name)
-        self._out.write(data)
-        self._offset += len(head) + len(raw_name) + len(data)
-        if self._offset >= 0xFFFFFFFF:
-            raise ValueError("RoiSet would exceed 4 GiB")
-
-    def close(self) -> None:
-        directory = b"".join(self._central)
-        n = len(self._central)
-        tail = b""
-        if n >= 0xFFFF:
-            at = self._offset + len(directory)
-            tail = struct.pack("<IQHHIIQQQQ", 0x06064B50, 44, 45, 45, 0, 0, n, n,
-                               len(directory), self._offset)
-            tail += struct.pack("<IIQI", 0x07064B50, 0, at, 1)
-        eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, min(n, 0xFFFF), min(n, 0xFFFF),
-                           len(directory), self._offset, 0)
-        self._out.write(directory)
-        self._out.write(tail)
-        self._out.write(eocd)
-
-
-class _PreviousZip:
-    """Entries of the previous RoiSet, served from one in-memory copy of the
-    file (no handle stays open, so the file can be replaced afterwards).
-    Anything unreadable, compressed or failing its CRC is simply absent."""
-
-    def __init__(self, path: Optional[Path]):
-        self._buf = b""
-        self._infos: dict[str, zipfile.ZipInfo] = {}
-        if path is None:
-            return
-        try:
-            self._buf = path.read_bytes()
-            with zipfile.ZipFile(io.BytesIO(self._buf)) as zf:
-                self._infos = {i.filename: i for i in zf.infolist()
-                               if i.compress_type == zipfile.ZIP_STORED}
-        except (OSError, zipfile.BadZipFile):
-            self._buf, self._infos = b"", {}
-
-    def get(self, name: str) -> Optional[bytes]:
-        info = self._infos.get(name)
-        if info is None:
-            return None
-        at = info.header_offset
-        if self._buf[at:at + 4] != b"PK\x03\x04":
-            return None
-        name_len, extra_len = struct.unpack_from("<HH", self._buf, at + 26)
-        start = at + 30 + name_len + extra_len
-        data = self._buf[start:start + info.file_size]
-        if len(data) != info.file_size or zlib.crc32(data) != info.CRC:
-            return None
-        return data
 
 
 def _crop_digest(crop: np.ndarray) -> str:
@@ -263,84 +269,150 @@ def _crop_digest(crop: np.ndarray) -> str:
     return h.hexdigest()
 
 
-def write_roiset(mask_path: Path, roiset_path: Path, *, fingerprint=None) -> RoisetReport:
-    """Write ``roiset_path`` (a zip of ``Cell_<id>.roi``) for the label mask in
-    ``mask_path`` (``.npy``).
+def _slice(old_zip: bytes, prev: dict) -> Optional[bytes]:
+    """A cell's entry in the previous zip, where the index says it is, if its CRC matches."""
+    at, n, crc = prev.get("at"), prev.get("len"), prev.get("crc")
+    if not (isinstance(at, int) and isinstance(n, int) and isinstance(crc, int)) or at < 0 or n < 64:
+        return None
+    data = old_zip[at:at + n]
+    if len(data) != n or data[:4] != b"Iout" or zlib.crc32(data) != crc:
+        return None
+    return data
 
-    Incremental: ``<roiset>.index.json`` keeps, per cell, the sha1 of its crop
-    and its bounding box; a cell that has not changed reuses its entry from the
-    previous zip. ``fingerprint`` (any JSON value, from the caller) is stored
-    so ``previous_report`` can skip an unchanged mask. The zip is written to a
-    temp file and moved into place.
+
+def _lock_for(roiset_path: Path) -> threading.Lock:
+    key = str(roiset_path).lower()
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def write_roiset(mask_path: Path, roiset_path: Path, *, fingerprint=None,
+                 labels: Optional[np.ndarray] = None,
+                 max_cells: Optional[int] = None) -> RoisetReport:
+    """Write ``roiset_path`` (a zip of ``Cell_<id>.roi``) for the label mask in
+    ``mask_path`` (``.npy``), or for ``labels`` when given (already read).
+
+    Incremental: a cell whose crop and bbox are unchanged since the last
+    write reuses its entry from the previous zip, provided that zip is the
+    one the sidecar describes. ``fingerprint`` (any JSON value, from the
+    caller: the mask's) is stored so :func:`previous_report` can skip an
+    unchanged mask. With ``max_cells``, a mask with more cells writes nothing
+    and returns ``written=False``. The zip and the sidecar are each written to
+    a new, exclusively created temp file and moved into place; the sidecar is
+    removed first and written last, so no crash leaves a sidecar that
+    describes another zip (and the digest catches any that does).
     """
     mask_path, roiset_path = Path(mask_path), Path(roiset_path)
-    labels = np.load(mask_path, allow_pickle=False)
+    if labels is None:
+        labels = np.load(mask_path, allow_pickle=False)
     if labels.ndim != 2:
         raise ValueError("mask must be 2-D")
-    if not np.issubdtype(labels.dtype, np.integer):
-        labels = labels.astype(np.int64)
+    if labels.dtype.kind not in "iu":
+        raise ValueError("mask must hold integer labels")
 
-    old = _load_index(roiset_path).get("cells", {})
-    old_zip = _PreviousZip(roiset_path) if old else _PreviousZip(None)
+    boxes = cell_bounding_boxes(labels)       # one pass; memory never follows the label values
+    if max_cells is not None and len(boxes) > max_cells:
+        return RoisetReport(n_cells=len(boxes), written=False)
 
-    cells: dict[str, dict] = {}
-    lossy: list[int] = []
-    reused = 0
-    roiset_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = roiset_path.with_name(f"{roiset_path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
-    try:
-        with os.fdopen(fd, "wb", buffering=1 << 20) as raw:
-            zf = _StoredZipWriter(raw)
-            for i, sl in enumerate(ndi.find_objects(labels)):
-                if sl is None:
-                    continue
-                cid = i + 1
+    with _lock_for(roiset_path):
+        index = _load_index(roiset_path)
+        old_cells = index.get("cells") if isinstance(index.get("cells"), dict) else {}
+        # Entries are reused only from the very zip the index describes (its
+        # sha256 is checked), at the offsets the index recorded, CRC-checked.
+        old_zip = _current_zip(roiset_path, index) if old_cells else None
+
+        cells: dict[str, dict] = {}
+        lossy: list[int] = []
+        reused = 0
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for cid, sl in boxes:
                 crop = labels[sl] == cid
                 top, left = sl[0].start, sl[1].start
                 digest = _crop_digest(crop)
                 bbox = [top, left, sl[0].stop, sl[1].stop]
-                name = f"Cell_{cid}.roi"
-                prev = old.get(str(cid))
+                prev = old_cells.get(str(cid))
                 data = None
-                if prev and prev.get("sha1") == digest and prev.get("bbox") == bbox:
-                    data = old_zip.get(name)
+                if old_zip is not None and isinstance(prev, dict) and prev.get("sha1") == digest \
+                        and prev.get("bbox") == bbox:
+                    data = _slice(old_zip, prev)
                 if data is not None:
                     exact = bool(prev.get("exact"))
                     reused += 1
                 else:
                     data, exact = encode_cell_roi(crop, top, left, f"Cell_{cid}")
-                zf.write(name, data)
-                cells[str(cid)] = {"sha1": digest, "bbox": bbox, "exact": exact}
+                name = f"Cell_{cid}.roi"
+                info = zipfile.ZipInfo(name, _ZIP_DATE)
+                info.compress_type = zipfile.ZIP_STORED
+                zf.writestr(info, data)
+                # Stored, no extra field: the data follows the 30-byte local header and the name.
+                at = info.header_offset + 30 + len(name)
+                cells[str(cid)] = {"sha1": digest, "bbox": bbox, "exact": exact,
+                                   "at": at, "len": len(data), "crc": info.CRC}
                 if not exact:
                     lossy.append(cid)
-            zf.close()
+        payload = buf.getbuffer()
+
+        report = RoisetReport(n_cells=len(cells), lossy_ids=lossy, reused=reused)
+        roiset_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path(roiset_path).unlink(missing_ok=True)
+        _write_exclusive_then_replace(roiset_path, payload)
+        _write_exclusive_then_replace(index_path(roiset_path), json.dumps({
+            "version": INDEX_VERSION, "fingerprint": fingerprint,
+            "zip_sha256": hashlib.sha256(payload).hexdigest(),
+            "report": asdict(report), "cells": cells}, separators=(",", ":")).encode("utf-8"))
+        return report
+
+
+def _write_exclusive_then_replace(path: Path, data) -> None:
+    """Write ``data`` to a new temp file beside ``path`` under an unpredictable
+    name, created exclusively (nothing planted there is written through),
+    then move it over ``path`` (which replaces a link at ``path`` itself,
+    never what it points to)."""
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        replace_retrying(tmp, path, timeout=1.0)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
-    report = RoisetReport(n_cells=len(cells), lossy_ids=lossy, reused=reused)
-    # The sidecar is removed before the zip changes and rewritten after it, so a
-    # crash in between leaves no index that disagrees with the zip.
-    index_path(roiset_path).unlink(missing_ok=True)
-    try:
-        replace_retrying(tmp, roiset_path, timeout=1.0)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
-    _write_index(roiset_path, {"version": INDEX_VERSION, "fingerprint": fingerprint,
-                               "report": asdict(report), "cells": cells})
-    return report
+
+def roiset_path_for(mask_path: Path) -> Path:
+    """``<base>_RoiSet.zip`` beside ``<base>_masks.npy`` (as ``prepare`` reports it)."""
+    from cellquant.editor.sources import _roiset_path
+    return _roiset_path(Path(mask_path))
 
 
-def _write_index(roiset_path: Path, data: dict) -> None:
-    path = index_path(roiset_path)
-    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{secrets.token_hex(8)}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(data, separators=(",", ":")))
+def write_for_session(session, condition: str, base_name: str, kind: str,
+                      auto: bool = False) -> tuple[RoisetReport, Path]:
+    """Write the RoiSet of one image's committed mask, unless the one on disk
+    is current (then its report is returned and nothing is written).
+
+    The mask is read under the commit lock (a save waits for the read, never
+    fails because of it) and the RoiSet is written after the lock is let go.
+    ``auto``: the editor asked on its own (leaving an image, closing): above
+    :data:`ROISET_AUTO_MAX_CELLS` cells nothing is written.
+    """
+    from fastapi import HTTPException
+
+    from cellquant.editor import commit, ops
+
+    if kind == "tracked":
+        raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
+    target = commit.target_path(session, condition, base_name, kind)
+    roiset = roiset_path_for(target)
+    current = commit.fingerprint(target)
+    if current is not None:
+        prev = previous_report(roiset, current.model_dump())
+        if prev is not None:
+            return prev, roiset
+    labels, current = ops.read_committed(session, condition, base_name, kind, None)
     try:
-        replace_retrying(tmp, path, timeout=1.0)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
+        report = write_roiset(target, roiset, fingerprint=current.model_dump(), labels=labels,
+                              max_cells=ROISET_AUTO_MAX_CELLS if auto else None)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return report, roiset

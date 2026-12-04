@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionFor, chordMatches, isTypingTarget, KEYMAP, parseChord, releases } from './keys';
+import { actionFor, chordMatches, isKey, isTypingTarget, KEYMAP, parseChord, releases } from './keys';
 
 const key = (init: KeyboardEventInit, target?: EventTarget) => {
 	const e = new KeyboardEvent('keydown', { bubbles: true, ...init });
@@ -177,9 +177,12 @@ describe('one KEYMAP after merging the tool keys (Task 7 fixes) and navigation (
 		}
 	});
 
-	it('Esc: the tool cancels a shape first (byTool), then cell stepping ends, then the selection clears', () => {
+	it('Esc: an open menu closes (menu mode), the tool cancels a shape (byTool), then cell stepping ends, then the selection clears', () => {
 		const esc = KEYMAP.filter((b) => b.keys === 'Esc').map((b) => b.action);
-		expect(esc).toEqual(['cancel-shape', 'leave-cell-stepping', 'clear-selection']);
+		expect(esc).toEqual(['close-menu', 'cancel-shape', 'leave-cell-stepping', 'clear-selection']);
+		expect(KEYMAP.find((b) => b.action === 'close-menu')).toMatchObject({ keys: 'Esc', mode: 'menu' });
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape' }), 'close-menu')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true }), 'close-menu')).toBe(false);
 		const e = new KeyboardEvent('keydown', { key: 'Escape' });
 		expect(actionFor(e, { tool: 'draw', typing: false, mode: 'cell-stepping' })).toBe('leave-cell-stepping');
 		expect(actionFor(e, { tool: 'draw', typing: false })).toBe('clear-selection');

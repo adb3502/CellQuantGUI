@@ -6,6 +6,8 @@
 
 pub mod base_copy;
 pub mod engine_api;
+pub mod fiji;
+pub mod fiji_trust;
 pub mod history;
 pub mod index;
 pub mod journal;
@@ -64,6 +66,10 @@ pub const COMMANDS: &[&str] = &[
     "editor_run_op",
     "editor_close_session",
     "editor_undo_recovery",
+    "editor_import_rois",
+    "editor_open_in_fiji",
+    "editor_choose_fiji",
+    "editor_fiji_status",
 ];
 
 /// Why an edit is refused while a save conflict waits for the person.
@@ -671,6 +677,10 @@ struct HostInner {
     /// Stores given up ([`EditorHost::close_session`]) that may still have a
     /// save in flight.
     abandoned: Mutex<Vec<std::sync::Weak<Store>>>,
+    /// What starting Fiji needs from the system ([`fiji_trust`]); tests substitute fakes.
+    fiji: Mutex<fiji_trust::FijiEnv>,
+    /// One choice of Fiji at a time (it may wait on the person in a dialog).
+    fiji_choice: Mutex<()>,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -710,6 +720,8 @@ impl EditorHost {
             wake: Wake::default(),
             swept: Mutex::default(),
             abandoned: Mutex::default(),
+            fiji: Mutex::new(fiji_trust::FijiEnv::system()),
+            fiji_choice: Mutex::default(),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -998,7 +1010,7 @@ impl EditorHost {
         let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
         let (label, empty) = (op.label(&ids), format!("{} changed nothing", op.name()));
         self.edit_with(handle, EditKind::Apply, Gate::OwnMenuOp, |store, history| {
-            ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
+            ops::apply_staged(store, history, &mask, Some(base), label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
 
@@ -1419,7 +1431,7 @@ pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorErr
 }
 
 /// A symbolic link, junction or other reparse point (Windows).
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -1578,6 +1590,48 @@ pub async fn editor_close_session(host: State<'_, EditorHost>, session_id: Strin
 pub async fn editor_undo_recovery(host: State<'_, EditorHost>, handle: u32) -> Result<u32, EditorError> {
     let host = host.inner().clone();
     blocking(move || host.undo_recovery(handle)).await
+}
+
+/// Import an ImageJ `.roi` or RoiSet `.zip` as one undoable edit
+/// ([`EditorHost::import_rois`]); `mode` is `"replace"` or `"add"`.
+#[tauri::command]
+pub async fn editor_import_rois(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    path: String,
+    mode: String,
+) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || {
+        let mode = fiji::ImportMode::parse(&mode)?;
+        host.import_rois(handle, &path, mode).map(|r| r.encode())
+    })
+    .await
+    .map(tauri::ipc::Response::new)
+}
+
+/// Open the image with its RoiSet in Fiji ([`EditorHost::open_in_fiji`]).
+/// Takes no program path: Fiji is only ever the program kept by
+/// [`editor_choose_fiji`] or found in a well-known install folder.
+#[tauri::command]
+pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.open_in_fiji(handle)).await
+}
+
+/// Choose Fiji's program in the native dialog, opened by Rust
+/// ([`EditorHost::choose_fiji`]); `null` when cancelled.
+#[tauri::command]
+pub async fn editor_choose_fiji(host: State<'_, EditorHost>) -> Result<Option<fiji::FijiStatus>, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.choose_fiji()).await
+}
+
+/// The kept choice of Fiji ([`EditorHost::fiji_status`]).
+#[tauri::command]
+pub async fn editor_fiji_status(host: State<'_, EditorHost>) -> Result<fiji::FijiStatus, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || Ok(host.fiji_status())).await
 }
 
 #[tauri::command]
