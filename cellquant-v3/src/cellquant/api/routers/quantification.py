@@ -76,6 +76,22 @@ def _nuclear_channel(session):
         (c.get("nuclear_suffix") for c in (session.conditions or {}).values() if c.get("nuclear_suffix")), None)
 
 
+_REGION_CTCF = ("_Nuc_CTCF", "_Cyto_CTCF")
+
+
+def _json_records(df) -> list:
+    """Rows for a JSON answer: an empty value (NaN, e.g. the nucleus / cytoplasm
+    values of a cell without a nucleus) becomes null, which JSON can carry."""
+    if df.isna().to_numpy().any():
+        df = df.astype(object).where(df.notna(), None)
+    return df.to_dict(orient="records")
+
+
+def _finite(value):
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
 STATE_UNREADABLE = ("CellQuant cannot tell which images were edited: the editor's state file "
                     "cannot be read. Try again in a moment.")
 
@@ -138,7 +154,7 @@ async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000)
         total_rows=total_rows,
         total_pages=total_pages,
         columns=list(df.columns),
-        data=page_df.to_dict(orient="records"),
+        data=_json_records(page_df),
     )
 
 
@@ -170,7 +186,7 @@ async def get_chart_data(session_id: str):
 
     return {
         "columns": list(chart_df.columns),
-        "data": chart_df.to_dict(orient="records"),
+        "data": _json_records(chart_df),
         "total_rows": len(chart_df),
     }
 
@@ -193,7 +209,8 @@ async def get_summary(session_id: str):
 
     for cond in df["Condition"].unique():
         cond_df = df[df["Condition"] == cond]
-        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF")]
+        # Whole-cell CTCF per marker (the nucleus / cytoplasm columns are not markers)
+        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF") and not c.endswith(_REGION_CTCF)]
 
         stats = {
             "condition": cond,
@@ -202,9 +219,9 @@ async def get_summary(session_id: str):
         }
         for col in ctcf_cols:
             marker = col.replace("_CTCF", "")
-            stats[f"{marker}_mean"] = float(cond_df[col].mean())
-            stats[f"{marker}_std"] = float(cond_df[col].std())
-            stats[f"{marker}_median"] = float(cond_df[col].median())
+            stats[f"{marker}_mean"] = _finite(cond_df[col].mean())
+            stats[f"{marker}_std"] = _finite(cond_df[col].std())
+            stats[f"{marker}_median"] = _finite(cond_df[col].median())
 
         per_condition.append(stats)
 
@@ -237,8 +254,8 @@ async def get_qc_summary(session_id: str):
     summary_df = hierarchical_summary(df, fov_df)
 
     return QCSummaryResponse(
-        summary=summary_df.to_dict(orient="records") if len(summary_df) > 0 else [],
-        fov_data=fov_df.to_dict(orient="records") if len(fov_df) > 0 else [],
+        summary=_json_records(summary_df) if len(summary_df) > 0 else [],
+        fov_data=_json_records(fov_df) if len(fov_df) > 0 else [],
     )
 
 

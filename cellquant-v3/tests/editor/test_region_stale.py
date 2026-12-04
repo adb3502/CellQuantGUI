@@ -84,3 +84,32 @@ def test_the_route_refuses_region_markers_without_a_nuclear_channel(tiny_project
     (session.channel_config or {}).pop("nuclear_suffix", None)
     r = client.post(f"{API}/quantification/run", json={"session_id": sid, **QUANT_BODY, **REGION})
     assert r.status_code == 400 and "nuclear channel" in r.json()["detail"]
+
+
+def test_empty_region_values_reach_the_results_screens_as_empty(tiny_project, stub_cellpose):
+    """Cells without a nucleus have NaN region values: the results page and the
+    chart data must send them as null (JSON has no NaN), not fail."""
+    import math
+
+    from tests.editor.conftest import API
+
+    client, sid, out = tiny_project
+    add_a2_masks(out, sid)
+    df = run_quant(client, sid, **REGION)
+    assert (~df["has_nucleus"]).any() and df["GFP_Nuc_CTCF"].isna().any()
+    r = client.get(f"{API}/quantification/results/{sid}/page/0")
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    rows = body["data"]
+    assert "GFP_Cyto_Mean" in body["columns"] and "has_nucleus" in body["columns"]
+    empty = [row for row in rows if row["has_nucleus"] is False]
+    assert empty and all(row["GFP_Nuc_CTCF"] is None for row in empty)
+    assert all(not (isinstance(v, float) and math.isnan(v)) for row in rows for v in row.values())
+    r = client.get(f"{API}/quantification/chart-data/{sid}")
+    assert r.status_code == 200, r.text[:300]
+    for path in (f"summary/{sid}", f"qc-summary/{sid}"):
+        r = client.get(f"{API}/quantification/{path}")
+        assert r.status_code == 200, (path, r.text[:300])
+    summary = client.get(f"{API}/quantification/summary/{sid}").json()
+    keys = {k for c in summary["per_condition"] for k in c}
+    assert "GFP_mean" in keys and not any(k.startswith(("GFP_Nuc", "GFP_Cyto")) for k in keys)

@@ -11,7 +11,8 @@ vi.mock('$api/client', async (orig) => ({
 	saveChannelRoles: vi.fn().mockResolvedValue({ status: 'ok', path: 'x' })
 }));
 
-import { pendingScanFolder, setProjectAccess, experimentPath } from '$stores/experiment';
+import { get } from 'svelte/store';
+import { pendingScanFolder, setProjectAccess, experimentPath, channelRoles } from '$stores/experiment';
 import { sessionId } from '$stores/session';
 import Page from './+page.svelte';
 
@@ -54,9 +55,14 @@ describe('experiment page re-scan', () => {
 		experimentPath.set(null);
 	});
 
-	async function rescan(readOnly: boolean) {
+	async function rescan(readOnly: boolean, detection?: Record<string, unknown>) {
 		scanMock.mockImplementation(async () => {
 			const r = scanResult(readOnly);
+			if (detection) {
+				Object.assign(r.detection, detection);
+				const chans = Object.fromEntries((r.detection.channel_suffixes as string[]).map((s) => [s, `${s}.tif`]));
+				r.conditions[0].image_sets[0].channels = chans as { C1: string };
+			}
 			setProjectAccess(r);
 			return r;
 		});
@@ -81,11 +87,34 @@ describe('experiment page re-scan', () => {
 		expect(target.querySelector('.error-text')).toBeNull();
 	});
 
-	it('the channel table offers no Nuc / Cyto region columns (nothing measures them)', async () => {
-		await rescan(false);
+	const THREE_CHANNELS = {
+		channel_suffixes: ['C1', 'C2', 'C3'], suggested_nuclear: 'C1', suggested_cyto: 'C2', suggested_markers: ['C3']
+	};
+
+	it('new channels start with Nuc and Cyto off whatever their role', async () => {
+		await rescan(false, THREE_CHANNELS);
+		const roles = get(channelRoles);
+		expect(roles.map((r) => r.role)).toEqual(['nuclear', 'whole_cell', 'marker']);
+		expect(roles.every((r) => !r.isNuclearQuant && !r.isCytoQuant)).toBe(true);
 		const headers = [...target.querySelectorAll('th')].map((th) => th.textContent?.trim());
-		expect(headers).toContain('Mito');
-		expect(headers).not.toContain('Nuc');
-		expect(headers).not.toContain('Cyto');
+		expect(headers).toContain('Nucleus');
+		expect(headers).toContain('Cytoplasm');
+		const nuc = target.querySelector<HTMLTableCellElement>('th[data-col="nucleus"]')!;
+		const cyto = target.querySelector<HTMLTableCellElement>('th[data-col="cytoplasm"]')!;
+		expect(nuc.title).toContain('Measure this channel inside the nucleus');
+		expect(cyto.title).toContain('Measure this channel in the cell outside the nucleus');
+		const boxes = [...target.querySelectorAll<HTMLInputElement>('input[data-col="nucleus"], input[data-col="cytoplasm"]')];
+		expect(boxes).toHaveLength(6);
+		expect(boxes.every((b) => !b.checked && !b.disabled)).toBe(true);
+		expect(target.querySelector('[data-testid="region-blocked"]')).toBeNull();
+	});
+
+	it('Nuc and Cyto are disabled with the reason shown when no nuclear channel is set', async () => {
+		await rescan(false); // one channel, no nuclear stain
+		const boxes = [...target.querySelectorAll<HTMLInputElement>('input[data-col="nucleus"], input[data-col="cytoplasm"]')];
+		expect(boxes).toHaveLength(2);
+		expect(boxes.every((b) => b.disabled)).toBe(true);
+		expect(boxes[0].title).toMatch(/nuclear channel/i);
+		expect(target.querySelector('[data-testid="region-blocked"]')?.textContent).toMatch(/nuclear channel/i);
 	});
 });

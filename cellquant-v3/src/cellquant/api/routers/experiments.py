@@ -497,27 +497,25 @@ async def configure_channels(session_id: str, config: ChannelConfigSchema):
 @router.post("/{session_id}/save-channel-roles")
 async def save_channel_roles(session_id: str, body: dict):
     """Save full channel role configuration to disk next to the experiment folder."""
-    import json
+    from cellquant.sessions.channel_roles import ROLES_FILE, write_roles
     session = get_session(session_id)
     if not session.experiment_path:
         raise HTTPException(400, "No experiment folder loaded")
-    config_path = Path(session.experiment_path) / ".cellquant_channel_config.json"
-    config_path.write_text(json.dumps(body.get("roles", []), indent=2), encoding="utf-8")
+    config_path = Path(session.experiment_path) / ROLES_FILE
+    write_roles(config_path, body.get("roles", []))
     return {"status": "ok", "path": str(config_path)}
 
 
 @router.get("/{session_id}/load-channel-roles")
 async def load_channel_roles(session_id: str):
-    """Load saved channel role configuration from disk."""
-    import json
+    """Load saved channel role configuration from disk (older files: the
+    Nucleus / Cytoplasm defaults they saved are reset, see channel_roles)."""
+    from cellquant.sessions.channel_roles import ROLES_FILE, read_roles
     session = get_session(session_id)
     if not session.experiment_path:
         return {"roles": None}
-    config_path = Path(session.experiment_path) / ".cellquant_channel_config.json"
-    if not config_path.exists():
+    config_path = Path(session.experiment_path) / ROLES_FILE
+    roles = read_roles(config_path)
+    if roles is None:
         return {"roles": None}
-    try:
-        roles = json.loads(config_path.read_text(encoding="utf-8"))
-        return {"roles": roles, "path": str(config_path)}
-    except Exception:
-        return {"roles": None}
+    return {"roles": roles, "path": str(config_path)}
