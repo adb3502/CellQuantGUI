@@ -1142,24 +1142,33 @@ fn flood_add(store: &Store, x: u32, y: u32, threshold: f32, channel: u8) -> Resu
     if Tiles::new(store).value(x, y)? != 0 {
         return Ok(Plan::Nothing("Click on the background to add a cell".into()));
     }
-    let window = raster::flood_window(x, y, width, height);
     let t = raster::threshold_f64(threshold);
-    let found = match pyr.dtype {
-        PixelType::U16 => {
-            let plane = window_plane(pyr, window, |d| match d {
-                TileData::U16(v) => Some(v),
-                TileData::F32(_) => None,
-            })?;
-            raster::flood(&plane, window, (x, y), t, width, height)
-        }
-        PixelType::F32 => {
-            let plane = window_plane(pyr, window, |d| match d {
-                TileData::F32(v) => Some(v),
-                TileData::U16(_) => None,
-            })?;
-            raster::flood(&plane, window, (x, y), t, width, height)
-        }
+    let search = |window: [u32; 4]| -> Result<raster::Flood, EditorError> {
+        Ok(match pyr.dtype {
+            PixelType::U16 => {
+                let plane = window_plane(pyr, window, |d| match d {
+                    TileData::U16(v) => Some(v),
+                    TileData::F32(_) => None,
+                })?;
+                raster::flood(&plane, window, (x, y), t, width, height)
+            }
+            PixelType::F32 => {
+                let plane = window_plane(pyr, window, |d| match d {
+                    TileData::F32(v) => Some(v),
+                    TileData::U16(_) => None,
+                })?;
+                raster::flood(&plane, window, (x, y), t, width, height)
+            }
+        })
     };
+    // A small window first: a flood that never reaches its inner edges is the
+    // whole connected region, exactly what the full window gives.
+    let full = raster::flood_window(x, y, width, height);
+    let first = raster::flood_window_sized(x, y, width, height, raster::FLOOD_FIRST);
+    let mut found = search(first)?;
+    if found.cut_off && first != full {
+        found = search(full)?;
+    }
     let Some(bbox) = raster::spans_bbox(&found.spans) else {
         return Ok(Plan::Nothing("Nothing to add here".into()));
     };

@@ -1055,6 +1055,24 @@ fn flood_matches_add_cell_from_click_u16_and_f32() {
     }
 }
 
+/// A region far larger than the wand's first search window (the whole
+/// background of a uniform plane) is still found whole: the search widens.
+#[test]
+fn the_wand_widens_its_search_for_a_region_larger_than_its_first_window() {
+    let original = many_cells();
+    let plane = Plane::U16(vec![100; (original.w * original.h) as usize]);
+    let ds = Dataset::new("cq draw wand wide ", &original).channel("DAPI", &plane);
+    let mut app = ds.launch();
+    app.show_all(&original);
+    let mut model = original.clone();
+    let (x, y) = (300u32, 330u32);
+    let meta = app.edit(EditOp::FloodAdd { x, y, threshold: 0.3, channel: 0 });
+    let (id, cut_off) = model.flood(&plane, x, y, 0.3);
+    assert!(!cut_off);
+    assert_eq!(meta["label"].as_str().unwrap(), format!("Add cell {id}"));
+    app.check(&model, "the whole background, past the first window");
+}
+
 #[test]
 fn the_wand_says_why_it_did_nothing() {
     let original = many_cells();
