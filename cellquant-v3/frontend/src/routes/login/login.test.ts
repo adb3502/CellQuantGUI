@@ -78,10 +78,10 @@ describe('login page', () => {
 		expect(find('button.login-btn[type=submit]').textContent?.trim()).toBe('Create account');
 	});
 
-	it('while the engine starts, the form is inert and says Starting engine…', async () => {
+	it('while the engine starts, the form is inert and says Starting the analysis engine…', async () => {
 		await render('Starting');
 		expect(find('form').getAttribute('aria-busy')).toBe('true');
-		expect(target.textContent).toContain('Starting engine…');
+		expect(target.textContent).toContain('Starting the analysis engine…');
 	});
 
 	it('the form becomes usable on Ready and marks login-usable', async () => {
@@ -99,7 +99,7 @@ describe('login page', () => {
 			await new Promise((r) => setTimeout(r, 30)); // the mark closes on the next frame
 			expect(find<HTMLButtonElement>('.login-btn').disabled).toBe(false);
 			expect(marks()).toContain('login-usable');
-			expect(target.textContent).not.toContain('Starting engine…');
+			expect(target.textContent).not.toContain('Starting the analysis engine…');
 		} finally {
 			localStorage.removeItem('cq.perf');
 			delete w.__cqPerf;

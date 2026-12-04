@@ -377,18 +377,30 @@ def test_no_external_requests(app):
     page = app.page
     page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
     page.wait_for("document.fonts.status === 'loaded'", "the fonts to settle")
-    assert page.eval("document.fonts.check(\"12px 'Geist Variable'\")"), "the bundled Geist font did not load"
+    assert page.eval("document.fonts.check(\"12px 'IBM Plex Sans'\")"), "the bundled IBM Plex Sans font did not load"
     entries = json.loads(page.eval(
         "JSON.stringify([...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')]"
         ".map(e => e.name))"))
     assert entries, "no navigation or resource entries: the check would pass on nothing"
-    assert any("geist" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
+    assert any("ibm-plex" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
     app_origin = page.eval("location.origin")
     foreign = [url for url in entries
                if not (url.startswith(app_origin + "/") or re.match(r"^https?://127\.0\.0\.1(:\d+)?/", url)
                        or url.startswith("http://ipc.localhost/")  # Tauri's in-process IPC, not the network
                        or url.startswith(("data:", "blob:")))]
     assert foreign == [], foreign
+
+
+def _dismiss_tour(page, wait: float = 4.0):
+    """The first-run tour opens once per login after sign-in; close it (Esc) so the test drives the app."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if page.eval("!!document.querySelector('[data-testid=tour]')"):
+            page.eval("document.querySelector('[data-testid=tour]').dispatchEvent("
+                      "new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            page.wait_for("!document.querySelector('[data-testid=tour]')", "the tour to close")
+            return
+        time.sleep(0.2)
 
 
 def _create_admin(page):
@@ -400,6 +412,7 @@ def _create_admin(page):
     page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the submit button")
     page.click_text("button.login-btn[type=submit]", "Create account")
     page.wait_for("location.pathname !== '/login'", "leaving the login page", timeout=30)
+    _dismiss_tour(page)
 
 
 def test_creating_the_admin_lands_in_the_app(app):
@@ -986,6 +999,7 @@ def _sign_in(page):
         if page.eval(signed_in):
             time.sleep(1.5)
             if page.eval(signed_in):
+                _dismiss_tour(page)
                 return
         time.sleep(0.25)
     raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")

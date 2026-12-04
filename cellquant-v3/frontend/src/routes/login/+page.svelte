@@ -5,6 +5,9 @@
 	import { engine, isDesktop } from '$api/base';
 	import { pickFile } from '$lib/desktop';
 	import { markShell } from '$lib/shell/perf';
+	import PlateLayout from '$lib/art/PlateLayout.svelte';
+	import { PLATES } from '$lib/art/catalog';
+	import { bootDrawn } from '$lib/art/boot';
 
 	const MIN_PASSWORD = 8;
 
@@ -143,15 +146,9 @@
 	<title>CellQuant — Sign In</title>
 </svelte:head>
 
-<div class="login-page">
+<!-- The sign-in plate: the launch micrograph, its outlines finished once the engine is Ready. -->
+<PlateLayout id={PLATES.launch} motif={ready ? 'static' : 'progress'} progress={$bootDrawn} data-testid="login-page">
 	<div class="login-card">
-		<div class="login-brand">
-			<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-				<circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2" />
-				<ellipse cx="11" cy="12.5" rx="4" ry="3.2" fill="currentColor" />
-			</svg>
-			<h1 class="brand-title">CellQuant</h1>
-		</div>
 
 		{#if needsSetup}
 			<form class="login-form" onsubmit={handleSetup}>
@@ -312,42 +309,16 @@
 		{/if}
 
 		{#if !ready}
-			<p class="starting" aria-hidden="true">Starting engine…</p>
+			<p class="starting" aria-hidden="true">Starting the analysis engine…</p>
 		{/if}
 	</div>
-</div>
+</PlateLayout>
 
 <style>
-	/* Studio Panels login (spec §14.1): a 320 px card on --cq-bg. */
-	.login-page {
-		display: grid;
-		place-items: center;
-		height: 100%;
-		min-height: 0;
-		overflow: auto;
-		padding: var(--cq-s8);
-		background: var(--cq-bg);
-	}
+	/* The form sits in the plate's ruled column (PlateLayout); no card of its own. */
 	.login-card {
-		width: 320px;
-		padding: var(--cq-s8) var(--cq-s8) var(--cq-s7);
-		background: var(--cq-p1);
-		border: 1px solid var(--cq-line);
-		border-radius: var(--cq-r-xl);
-		box-shadow: var(--cq-e1);
-	}
-	.login-brand {
 		display: flex;
-		align-items: center;
-		gap: var(--cq-s4);
-		margin-bottom: var(--cq-s7);
-		color: var(--cq-accent);
-	}
-	.brand-title {
-		margin: 0;
-		font-size: var(--cq-fs-xl);
-		font-weight: 600;
-		color: var(--cq-ink);
+		flex-direction: column;
 	}
 	.login-form {
 		display: flex;
