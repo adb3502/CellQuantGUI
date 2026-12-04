@@ -61,6 +61,11 @@ class QuantificationResult:
     nuclear_signal: Optional[np.ndarray] = None
     is_mitochondrial: bool = False
     mito_corrected: Optional[np.ndarray] = None
+    # Mitochondrial markers only: cytoplasm area A - A_n and mean cytoplasmic
+    # intensity CTCF / (A - A_n) of corrected cells; NaN (empty) for a cell
+    # that was not corrected or whose nucleus covers it entirely.
+    cyto_area: Optional[np.ndarray] = None
+    mcf_cyto: Optional[np.ndarray] = None
 
     @property
     def n_cells(self) -> int:
@@ -79,7 +84,12 @@ class QuantificationResult:
                 else np.full_like(self.ctcf, self.background)
             ),
         }
-        if self.mcf is not None:
+        if self.is_mitochondrial and self.mcf_cyto is not None:
+            # The whole-cell MCF of a corrected cell divides cytoplasmic
+            # signal by the whole-cell area: replaced, not kept beside it.
+            d[f"{mk}_MCF_Cyto"] = self.mcf_cyto
+            d[f"{mk}_CytoArea"] = self.cyto_area
+        elif self.mcf is not None:
             d[f"{mk}_MCF"] = self.mcf
         if self.ctcf_sigma is not None:
             d[f"{mk}_CTCF_sigma"] = self.ctcf_sigma
@@ -185,11 +195,12 @@ def calculate_ctcf_vectorized(
     # I_n instead would remove the background over the nucleus twice.
     nuclear_signal = None
     mito_corrected = None
+    nuc_area = None
     if is_mitochondrial:
         nuclear_signal = np.zeros(len(labels), dtype=np.float64)
         mito_corrected = np.zeros(len(labels), dtype=bool)
         if nuclear_masks is not None:
-            nuc_intensity, nuc_area = _calculate_nuclear_signal(
+            nuc_intensity, nuc_area = nuclear_region_stats(
                 marker_f, masks, nuclear_masks, labels
             )
             cell_bg = per_cell_backgrounds if per_cell_backgrounds is not None else background
@@ -202,6 +213,18 @@ def calculate_ctcf_vectorized(
     # ── MCF ───────────────────────────────────────────────────────
 
     mcf = np.where(areas > 0, ctcf / areas, 0.0)
+
+    # Cytoplasmic MCF of mitochondria-corrected cells: the corrected CTCF is
+    # cytoplasmic signal, so it is divided by the cytoplasm area A - A_n.
+    cyto_area = None
+    mcf_cyto = None
+    if is_mitochondrial:
+        cyto_area = np.full(len(labels), np.nan)
+        mcf_cyto = np.full(len(labels), np.nan)
+        if nuc_area is not None:
+            ok = mito_corrected & (areas - nuc_area > 0)
+            cyto_area[ok] = areas[ok] - nuc_area[ok]
+            mcf_cyto[ok] = ctcf[ok] / cyto_area[ok]
 
     # ── Error propagation ─────────────────────────────────────────
     # σ_CTCF = √( A · σ²_I  +  A² · σ²_bg )
@@ -251,28 +274,48 @@ def calculate_ctcf_vectorized(
         nuclear_signal=nuclear_signal,
         is_mitochondrial=is_mitochondrial,
         mito_corrected=mito_corrected,
+        cyto_area=cyto_area,
+        mcf_cyto=mcf_cyto,
     )
 
 
 # ── Nuclear signal helper ──────────────────────────────────────────
 
 
-def _calculate_nuclear_signal(
+def nuclear_region_stats(
     marker_image: np.ndarray,
     cell_masks: np.ndarray,
     nuclear_masks: np.ndarray,
     cell_labels: np.ndarray,
-) -> np.ndarray:
-    """Summed marker intensity and pixel count of the nuclear region in each cell."""
-    nuclear_signals = np.zeros(len(cell_labels), dtype=np.float64)
-    nuclear_areas = np.zeros(len(cell_labels), dtype=np.float64)
-    for i, cell_id in enumerate(cell_labels):
-        cell_region = cell_masks == cell_id
-        nuclear_in_cell = cell_region & (nuclear_masks > 0)
-        if np.any(nuclear_in_cell):
-            nuclear_signals[i] = marker_image[nuclear_in_cell].sum()
-            nuclear_areas[i] = float(np.count_nonzero(nuclear_in_cell))
-    return nuclear_signals, nuclear_areas
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(nuclear_intensity, nuclear_area)`` per entry of ``cell_labels``, float64.
+
+    The nuclear region of a cell is its pixels that are in any nucleus
+    (``nuclear_masks > 0``): several nuclei in one cell are summed, a nucleus
+    spanning two cells gives each cell its own pixels, nuclear pixels in no
+    cell are ignored. One pass over those pixels; memory follows the pixels
+    and the labels present, never the label values."""
+    cell_labels = np.asarray(cell_labels)
+    intensity = np.zeros(len(cell_labels), dtype=np.float64)
+    area = np.zeros(len(cell_labels), dtype=np.float64)
+    region = (nuclear_masks > 0) & (cell_masks > 0)
+    owners = cell_masks[region]
+    if owners.size == 0 or len(cell_labels) == 0:
+        return intensity, area
+    present, inverse = np.unique(owners, return_inverse=True)
+    sums = np.bincount(inverse, weights=marker_image[region].astype(np.float64, copy=False),
+                       minlength=len(present))
+    counts = np.bincount(inverse, minlength=len(present)).astype(np.float64)
+    pos = np.searchsorted(present, cell_labels)
+    pos = np.clip(pos, 0, len(present) - 1)
+    found = present[pos] == cell_labels
+    intensity[found] = sums[pos[found]]
+    area[found] = counts[pos[found]]
+    return intensity, area
+
+
+# The name mitochondrial correction used before the helper was shared.
+_calculate_nuclear_signal = nuclear_region_stats
 
 
 # ── Multi-marker quantification ────────────────────────────────────

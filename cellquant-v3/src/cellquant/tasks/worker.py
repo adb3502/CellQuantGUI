@@ -7,6 +7,12 @@ from typing import Optional
 from cellquant.core.io.channel_detect import resolve_channel_path
 from cellquant.tasks.queue import TaskInfo, TaskQueue
 
+# Which version of the measurement rules produced a quantification's rows
+# (recorded per run; part of what a kept per-image frame must match, so a
+# partial update never mixes rows computed under different rules).
+# 2026-12-04: cytoplasmic MCF for mitochondrial markers.
+MEASUREMENT_RULES = "2026-12-04"
+
 
 def run_segmentation_task(
     task: TaskInfo,
@@ -595,6 +601,7 @@ def run_quantification_task(
     # are reused only under the same settings and calibration frames.
     params_sha = frames.canonical_sha({
         "params": quant_params,
+        "rules": MEASUREMENT_RULES,
         "dark": frames.array_sha(pp_config.dark_master),
         "flat": frames.array_sha(pp_config.flat_norm),
         "negative_control": frames.file_fp(neg_control_path) if neg_control_path else None,
@@ -621,6 +628,7 @@ def run_quantification_task(
                  # every setting, so an update after edits can rerun exactly this
                  "params": dict(quant_params),
                  "params_sha": params_sha,
+                 "measurement_rules": MEASUREMENT_RULES,
                  "partial": only is not None}
 
     # ── Nuclear engine for mito correction ───────────────────────────────

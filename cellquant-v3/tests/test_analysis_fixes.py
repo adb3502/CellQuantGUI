@@ -431,8 +431,10 @@ def test_mito_correction_leaves_the_true_cytoplasmic_signal():
     assert r.mito_corrected.tolist() == [True]
     d = r.to_dict()
     assert d["TOM20_NuclearSignal"].tolist() == [14400.0]
-    # MCF still divides by the whole-cell area (owner decision pending)
-    assert d["TOM20_MCF"][0] == 72800.0 / 400
+    # Owner decision 2026-12-04: a corrected cell's MCF divides by the cytoplasm
+    # area, in its own column; the whole-cell MCF is not written for this marker.
+    assert "TOM20_MCF" not in d
+    assert d["TOM20_CytoArea"][0] == 364 and d["TOM20_MCF_Cyto"][0] == 72800.0 / 364
 
 
 def test_mito_correction_uses_each_cells_own_background():
