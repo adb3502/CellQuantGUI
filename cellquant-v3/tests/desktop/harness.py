@@ -417,8 +417,8 @@ def _sign_in(page):
                  " && !document.querySelector('button.login-btn[type=submit]')")
     end = time.monotonic() + 120
     while time.monotonic() < end:
-        if page.eval("!!document.querySelector('button.login-btn[type=submit]')") and page.eval(
-                "!document.querySelector('button.login-btn[type=submit]').disabled"):
+        if page.eval("[...document.querySelectorAll('button.login-btn[type=submit]')]"
+                     ".some(b => b.innerText.trim().startsWith('Sign in') && !b.disabled)"):
             page.fill("input#username", ADMIN["username"])
             page.fill("input#password", ADMIN["password"])
             page.click_text("button.login-btn[type=submit]", "Sign in")
@@ -431,13 +431,38 @@ def _sign_in(page):
     raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")
 
 
-def sign_in_or_set_up(page):
-    """Whatever a launched app shows first (the first-run setup, the sign-in form or the app), end signed in."""
-    page.wait_for("document.querySelector('a[href=\"/experiment\"]') || document.querySelector('button.login-btn[type=submit]')",
-                  "the app, its sign-in or its first-run setup", timeout=90)
-    if page.eval("document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')"):
-        _create_admin(page)
-    _sign_in(page)
+def sign_in_or_set_up(page, timeout: float = 180):
+    """Whatever a launched app shows first, end signed in. The sign-in form can show before the engine is up
+    and then turn into the first-run setup, so the form is used only once it has stayed for 2 s."""
+    setup = "!!document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')"
+    shell = ("!!document.querySelector('a[href=\"/experiment\"]') && location.pathname !== '/login'"
+             " && !document.querySelector('button.login-btn[type=submit]')")
+    form = ("[...document.querySelectorAll('button.login-btn[type=submit]')]"
+            ".some(b => b.innerText.trim().startsWith('Sign in') && !b.disabled)")
+    end = time.monotonic() + timeout
+    form_since = None
+    while time.monotonic() < end:
+        try:
+            if page.eval(setup):
+                _create_admin(page)
+                form_since = None
+                continue
+            if page.eval(shell):
+                time.sleep(1.5)
+                if page.eval(shell):
+                    return
+                continue
+            if page.eval(form):
+                form_since = form_since or time.monotonic()
+                if time.monotonic() - form_since >= 2:
+                    _sign_in(page)
+                    return
+            else:
+                form_since = None
+        except RuntimeError:
+            pass  # between documents
+        time.sleep(0.25)
+    raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")
 
 
 # ── input, as the editor hears it ─────────────────────────────────

@@ -25,6 +25,31 @@ npm run tauri build -- --debug --no-bundle          # src-tauri\target\debug\Cel
 `beforeDevCommand` / `beforeBuildCommand` run the frontend's `npm run dev` / `npm run build`
 automatically. `cargo` lives in `%USERPROFILE%\.cargo\bin`; open a new shell after installing rustup.
 
+## Performance
+
+The editor's budgets (the table in `docs/superpowers/plans/2026-12-02-roi-editor.md`) are measured in
+the real app by `tests/desktop/test_editor_perf.py`, on a **release** build, at the console of the lab
+machine (not over remote desktop), with the app window visible and no other CellQuant running:
+
+```bash
+cd desktop && npm run tauri build -- --no-bundle     # src-tauri/target/release/CellQuant.exe, frontend embedded
+cd ..
+export CELLQUANT_PERF=1 CELLQUANT_APP_EXE="$PWD/desktop/src-tauri/target/release/CellQuant.exe"
+export CELLQUANT_PERF_DATA="$TEMP/cq perf data"      # optional: keep the generated projects between runs
+export CELLQUANT_WAIT_FOR_SLOT=1200                  # optional: wait for another CellQuant.exe to close
+PYTHONPATH="$PWD/src" python -m pytest tests/desktop/test_editor_perf.py -m slow -s
+```
+
+- The synthetic projects come from `scripts/make_perf_dataset.py <out>` (2048² x 4 channels with three
+  image sets; 16384² x 2 channels with 100 489 cells; `CELLQUANT_PERF_EXTRA`, default `4096,8192`, adds
+  sizes for the whole-image menu operation). About 3 GB on disk; delete the folder afterwards.
+- Every measured row prints as a JSON line while the run goes; the whole table is printed at the end
+  and written to `CELLQUANT_PERF_OUT` (default `perf-results.json` in the run's temp dir).
+- Rows with a budget are asserted (the test fails and names them); the others are reported only.
+- The Rust micro-benchmarks: from `src-tauri`, `cargo test --release -- --ignored perf_ --nocapture`
+  (a separate `CARGO_TARGET_DIR` keeps the test build, which has other features, from invalidating the
+  release exe's build).
+
 ## Layout
 
 - `src-tauri/tauri.conf.json` - window, build and bundle configuration
