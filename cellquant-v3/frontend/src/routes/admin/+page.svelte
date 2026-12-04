@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { countOf } from '$lib/ui/number';
 	import { onMount } from 'svelte';
 	import {
 		adminListUsers,
@@ -189,7 +190,7 @@
 		{ id: 'username', label: 'Username', width: 140, mono: true },
 		{ id: 'email', label: 'Email', width: 200 },
 		{ id: 'role', label: 'Role', width: 70, tag: (v) => ({ tone: v === 'admin' ? 'accent' : 'muted', text: String(v) }) },
-		{ id: 'is_active', label: 'Status', width: 76, tag: (v) => (v ? { tone: 'ok', text: 'Active' } : { tone: 'bad', text: 'Inactive' }) },
+		{ id: 'is_active', label: 'Status', width: 76, tag: (v) => (v ? null : { tone: 'bad', text: 'Inactive' }) },
 		{ id: 'created_at', label: 'Created', width: 150, mono: true, format: fmtDate },
 		{ id: 'last_login', label: 'Last login', width: 150, mono: true, format: fmtDate }
 	];
@@ -245,10 +246,11 @@
 
 {#snippet contextBar()}
 	{#if activeTab === 'users'}
-		<span class="ctx-count">{users.length} users</span>
+		<span class="ctx-count">{countOf(users.length, 'user')}</span>
 		<span class="ctx-spacer"></span>
 		<Button icon={RefreshCw} onclick={loadUsers}>Refresh</Button>
-		<Button variant="primary" icon={Plus} onclick={openNewUser} data-testid="admin-new-user">New user…</Button>
+		<!-- One primary action: while the new-user form is open, its Create user is the primary. -->
+		<Button variant={showNewUser ? 'default' : 'primary'} icon={Plus} onclick={openNewUser} data-testid="admin-new-user">New user…</Button>
 	{:else}
 		<CtxItem label="User">
 			<Select label="Filter by user" value={activityUser} options={userOptions} onchange={(v) => (activityUser = v)} />
@@ -298,7 +300,7 @@
 			<WorkspaceDock id="admin" sides={['inspector']}>
 				<DockColumn id="centre" fill label="Users">
 					<DockStack id="centre">
-					<Panel id="users" title="Users" fill meta="{users.length} accounts" data-testid="admin-users">
+					<Panel id="users" title="Users" fill meta={countOf(users.length, 'user')} data-testid="admin-users">
 						<PanelState
 							state={usersError ? 'error' : usersLoading && users.length === 0 ? 'loading' : 'ready'}
 							error={usersError}
@@ -395,7 +397,7 @@
 	message={pendingDelete ? `Delete user "${pendingDelete.username}"? This cannot be undone.` : ''}
 	actions={[
 		{ label: 'Cancel', variant: 'secondary', onclick: () => (pendingDelete = null) },
-		{ label: 'Delete user', variant: 'primary', onclick: confirmDelete }
+		{ label: 'Delete user', variant: 'danger', onclick: confirmDelete }
 	]}
 />
 

@@ -532,7 +532,7 @@
 	.tags {
 		display: inline-flex;
 		flex-wrap: wrap;
-		gap: 4px;
+		gap: var(--cq-s4);
 	}
 	.muted {
 		color: var(--cq-faint-aa);

@@ -150,29 +150,29 @@ describe('segmentation page', () => {
 		expect(target.textContent).not.toContain(WAITING);
 		expect(target.textContent).not.toContain('Cancelled');
 		expect(target.querySelector('.badge-error')).toBeNull();
-		expect(buttonByText('Run Analysis')?.disabled).toBe(false);
+		expect(buttonByText('Run analysis')?.disabled).toBe(false);
 	});
 
 	it('disables the run buttons with a tooltip while the project is read-only', () => {
 		setProjectAccess({ read_only: true, locked_by: 'alice' });
 		render();
-		const run = buttonByText('Run Analysis') ?? buttonByText('Run Segmentation');
+		const run = buttonByText('Run analysis') ?? buttonByText('Run segmentation');
 		expect(run).toBeDefined();
 		expect(run!.disabled).toBe(true);
 		expect(run!.title).toBe('Read-only project');
 	});
 
-	/** Click Run Analysis and confirm; returns the body sent to /segmentation/run. */
+	/** Click Run analysis and confirm; returns the body sent to /segmentation/run. */
 	async function runAndConfirm(): Promise<Record<string, unknown>> {
 		runSegMock.mockReset();
 		runSegMock.mockResolvedValue({ task_id: 'seg-1' });
 		render();
-		buttonByText('Run Analysis')!.click();
+		buttonByText('Run analysis')!.click();
 		await tick();
 		flushSync();
 		// ConfirmDialog renders in a portal on document.body (Studio Panels Task 8).
 		const dialog = document.querySelector('[role="alertdialog"]')!;
-		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run analysis')!.click();
 		await tick();
 		expect(runSegMock).toHaveBeenCalledTimes(1);
 		return runSegMock.mock.calls[0][1];
@@ -181,7 +181,7 @@ describe('segmentation page', () => {
 	it('offers no batch size and sends none, even from old saved settings', async () => {
 		segParams.update((p) => ({ ...p, batch_size: 8 }));
 		const body = await runAndConfirm();
-		expect(target.textContent).not.toContain('Batch Size');
+		expect(target.textContent).not.toContain('Batch size');
 		expect(target.textContent).not.toMatch(/batch \d/);
 		expect(body).not.toHaveProperty('batch_size');
 		segParams.update((p) => ({ ...p, batch_size: 4 }));
@@ -242,7 +242,7 @@ describe('segmentation page', () => {
 
 	it('leaves the run button enabled for a writable project', () => {
 		render();
-		const run = buttonByText('Run Analysis') ?? buttonByText('Run Segmentation');
+		const run = buttonByText('Run analysis') ?? buttonByText('Run segmentation');
 		expect(run!.disabled).toBe(false);
 		expect(run!.title).toBe('');
 	});
@@ -293,14 +293,14 @@ describe('segmentation page', () => {
 		nellieTaskId.set(null);
 	});
 
-	it('Ctrl+R (the run.main command) opens the Run Analysis confirmation', async () => {
+	it('Ctrl+R (the run.main command) opens the Run analysis confirmation', async () => {
 		render();
 		expect(await runCommand('run.main')).toBe(true);
 		await tick();
 		flushSync();
 		const dialog = document.querySelector('[role="alertdialog"]')!;
 		expect(dialog).not.toBeNull();
-		expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toContain('Run Analysis');
+		expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toContain('Run analysis');
 		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
 		flushSync();
 	});

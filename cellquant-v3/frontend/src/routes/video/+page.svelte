@@ -750,7 +750,7 @@
 
 	const doseColumns: Column[] = [
 		{ id: 'source', label: 'Source', width: 160 },
-		{ id: 'parsed', label: 'Parsed', width: 56, tag: (v) => (v ? null : { tone: 'bad', text: 'NO' }) },
+		{ id: 'parsed', label: 'Parsed', width: 56, tag: (v) => (v ? null : { tone: 'bad', text: 'No' }) },
 		{ id: 'molar', label: 'Molar', width: 80, align: 'right', mono: true, format: (v) => (v ?? '–') as string },
 		{ id: 'volume_ul', label: 'Volume (µL)', width: 80, align: 'right', mono: true, format: (v) => (v ?? '–') as string },
 		{ id: 'group_key', label: 'Group', width: 100, mono: true },
@@ -1179,7 +1179,7 @@
 	.colourbar-ramp {
 		width: 140px;
 		height: 8px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 	}
 	.colourbar-label {
 		font-family: var(--cq-font-ui);
@@ -1209,7 +1209,7 @@
 		height: 3px;
 		margin-top: -1.5px;
 		background: var(--cq-p3);
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		pointer-events: none;
 	}
 	.range {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { countOf } from '$lib/ui/number';
 	import { Trash2, Play, CheckCircle, AlertCircle, RefreshCw } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { sessionId } from '$stores/session';
@@ -296,7 +297,7 @@
 				</Panel>
 			</DockColumn>
 			<DockColumn id="library" fill label="Model library">
-				<Panel id="library" title="Model library" meta="{models.length} models" data-testid="training-library">
+				<Panel id="library" title="Model library" meta={countOf(models.length, 'model')} data-testid="training-library">
 					<PanelState
 						state={loading && models.length === 0 ? 'loading' : models.length === 0 ? 'empty' : 'ready'}
 						empty={{ title: 'No custom models yet', body: 'Fine-tune a model to add it here.' }}
@@ -315,7 +316,7 @@
 	message={pendingRemove ? `Remove ${pendingRemove.condition}/${pendingRemove.base_name} from the training data? The image and its masks are not deleted.` : ''}
 	actions={[
 		{ label: 'Cancel', variant: 'secondary', onclick: () => (pendingRemove = null) },
-		{ label: 'Remove', variant: 'primary', onclick: confirmRemove }
+		{ label: 'Remove', variant: 'danger', onclick: confirmRemove }
 	]}
 />
 

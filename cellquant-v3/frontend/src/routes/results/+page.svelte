@@ -106,7 +106,7 @@
 	const tabs: { id: TabId; label: string }[] = [
 		{ id: 'distribution', label: 'Distribution' },
 		{ id: 'scatter', label: 'Scatter' },
-		{ id: 'spatial', label: 'Spatial Map' },
+		{ id: 'spatial', label: 'Spatial map' },
 		{ id: 'background', label: 'Background' },
 		{ id: 'qcsummary', label: 'QC Summary' },
 		{ id: 'perfov', label: 'Per-FOV' },
@@ -875,7 +875,7 @@
 					<div class="chart-body">
 				{#if activeTab === 'distribution'}
 					<ChartCard
-						title="{activeCtcfCol} by Condition"
+						title="{activeCtcfCol} by condition"
 						subtitle="{distType === 'violin' ? 'Violin' : distType === 'box' ? 'Box' : 'Density'} plot{logScale ? ' · log₁₀(x+1)' : ''}{excludeZeros ? ' · zeros excluded' : ''}{!showOutliers ? ' · outliers removed (IQR ×1.5)' : ''}"
 						loading={chartLoading}
 					empty={chartRows.length === 0 && !chartLoading}
@@ -920,7 +920,7 @@
 						: 'Spatial distribution of background values (RdYlBu: blue = low, red = high)'}
 					loading={chartLoading}
 					empty={(chartRows.length === 0 && !chartLoading) || bgColumns.length === 0}
-					emptyMessage={bgColumns.length === 0 ? 'No background columns found — run quantification first' : 'Run quantification to see background data'}
+					emptyMessage={bgColumns.length === 0 ? 'No background columns yet. Run quantification first.' : 'Run quantification to see background data'}
 				>
 					{#snippet children()}
 						<div class="chart-plot" id="plotly-background"></div>
@@ -943,8 +943,8 @@
 
 				{:else if activeTab === 'jc1'}
 					<ChartCard
-						title="JC-1 Red / Green Ratio by Condition"
-						subtitle="{jc1RedActive.replace('_CTCF','')} ÷ {jc1GreenActive.replace('_CTCF','')} — mitochondrial membrane potential indicator"
+						title="JC-1 red / green ratio by condition"
+						subtitle="{jc1RedActive.replace('_CTCF','')} ÷ {jc1GreenActive.replace('_CTCF','')} (mitochondrial membrane potential)"
 						loading={chartLoading}
 						empty={(chartRows.length === 0 && !chartLoading) || ctcfColumns.length < 2 || jc1RedActive === jc1GreenActive}
 						emptyMessage={ctcfColumns.length < 2 ? 'Need at least 2 quantified channels for JC-1 ratio' : jc1RedActive === jc1GreenActive ? 'Select different channels for red and green' : 'Run quantification to see JC-1 ratio'}

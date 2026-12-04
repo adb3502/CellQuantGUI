@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { countOf } from '$lib/ui/number';
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { Activity, Play, RotateCcw, ChevronRight, ChevronLeft, FolderOpen, History } from 'lucide-svelte';
@@ -383,7 +384,7 @@
 </script>
 
 {#snippet contextBar()}
-	<span class="ctx-count">{$nellieCompletedImages.length} images processed</span>
+	{#if $nellieCompletedImages.length}<span class="ctx-count">{countOf($nellieCompletedImages.length, 'image')} processed</span>{/if}
 	{#if summaryData}<span class="ctx-count">{totalCells} cells</span>{/if}
 	<span class="ctx-spacer"></span>
 	{#if !$nellieRunning && $nellieWsStatus === 'pending' && !summaryData}
@@ -457,10 +458,9 @@
 							</ParamRow>
 						</KeyValue>
 						<p class="about">
-							Full nellie pipeline (Nature Methods 2025): adaptive filtering → instance labelling → network skeleton →
-							motion capture → Hu-moment tracking → hierarchical feature extraction. Features are aggregated per cell
-							and merged into the results table alongside CTCF data. Supports 2D, 3D and timelapse — mitochondria, ER
-							and other network organelles.
+							Nellie (Nature Methods 2025) finds organelle networks such as mitochondria and ER in 2D, 3D or
+							time-lapse images, and measures each organelle and branch. Values are averaged per cell and added to
+							the Results table next to CTCF.
 						</p>
 					</div>
 				</Panel>
@@ -521,7 +521,7 @@
 									</div>
 								{/if}
 								<details class="log-panel">
-									<summary>Terminal output {#if $nellieLogs.length > 0}<span class="ctx-count">{$nellieLogs.length} lines</span>{/if}</summary>
+									<summary>Terminal output {#if $nellieLogs.length > 0}<span class="ctx-count">{countOf($nellieLogs.length, 'line')}</span>{/if}</summary>
 									<pre class="log-output" bind:this={logPre}>{$nellieLogs.length > 0 ? $nellieLogs.join('\n') : 'Waiting for output...'}</pre>
 								</details>
 							</div>
