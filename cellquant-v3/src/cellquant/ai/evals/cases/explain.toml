@@ -217,7 +217,6 @@ id = "explain-batch-size-no-effect"
 split = "train"
 feature = "explain"
 screen = "segmentation"
-control = "segmentation.batch_size"
 message = "Will a bigger batch size make segmentation faster?"
 [case.expect]
 must_call = ["lookup_parameter"]

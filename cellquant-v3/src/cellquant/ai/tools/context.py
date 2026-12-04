@@ -23,7 +23,8 @@ MAX_SUFFIXES = 40
 MAX_LOG_LINES = 20
 LOG_TAIL_BYTES = 2_000_000
 
-Scope = Literal["experiment", "segmentation", "quantification", "video", "tracking", "training", "nellie"]
+Scope = Literal["experiment", "segmentation", "quantification", "video", "tracking", "training", "nellie",
+                "sabetagal"]
 _SCOPE_PREFIXES = {
     "experiment": ("experiment.",),
     "segmentation": ("segmentation.",),
@@ -32,6 +33,7 @@ _SCOPE_PREFIXES = {
     "tracking": ("tracking.",),
     "training": ("training.",),
     "nellie": ("nellie.",),
+    "sabetagal": ("sabetagal.",),
 }
 _OVERRIDE = "segmentation.override."
 
@@ -88,7 +90,7 @@ def ui_value(ctx: ToolContext, p: Param, condition: str | None = None) -> tuple[
     else:
         head, _, key = pid.partition(".")
         section = getattr(ui, head, None) if head in ("segmentation", "quantification", "video", "tracking",
-                                                        "training", "nellie") else None
+                                                        "training", "nellie", "sabetagal") else None
         section = section or {}
     if not isinstance(section, dict) or key not in section:
         return False, None

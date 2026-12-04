@@ -19,6 +19,8 @@ import { sessionId } from '$stores/session';
 import { sabetagalSummary } from '$stores/sabetagal';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 describe('SA-β-gal workspace', () => {
@@ -85,4 +87,21 @@ describe('SA-β-gal workspace', () => {
 		expect(buttonByText(m.ctx, 'Run SA-β-gal')).toBeDefined();
 		expect(m.page.querySelector('[data-testid="sabetagal-table"]')).not.toBeNull();
 	});
+
+	it('registers the four SA-beta-gal parameters (new knowledge-base ids); a proposal applies and Run sends it', async () => {
+		m = mountRoute(Page);
+		await settle();
+		expect(kbControlIds('sabetagal')).toEqual(['sabetagal.diameter', 'sabetagal.min_area', 'sabetagal.threshold', 'sabetagal.white_percentile']);
+		for (const id of kbControlIds('sabetagal')) expect(getControl(id), id).toBeDefined();
+		expect(m.page.querySelectorAll('[data-testid="sabetagal-params"] [data-cq-control^="sabetagal."]')).toHaveLength(4);
+		const r = await roundTrip('sabetagal.min_area', 25);
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: 10, after: 25 });
+		expect((await roundTrip('sabetagal.white_percentile', 20)).result.state).toBe('failed');
+		expect((await roundTrip('sabetagal.threshold', 0.3)).after).toBe(0.3);
+		expect(await runCommand('run.main')).toBe(true);
+		await settle();
+		const call = fetchMock.mock.calls.find(([u]) => String(u).includes('sabetagal'));
+		expect(JSON.parse(call![1].body)).toMatchObject({ min_area: 25, threshold: 0.3 });
+	});
+
 });

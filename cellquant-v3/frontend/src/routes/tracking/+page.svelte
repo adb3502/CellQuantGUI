@@ -6,6 +6,8 @@
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
@@ -185,6 +187,23 @@
 		{ value: 'greedy_nodiv', label: 'Greedy (no divisions)' },
 		{ value: 'ilp', label: 'ILP (optimal, requires ilpy)' }
 	];
+
+	// The assistant's handles: the tracking stores with the page's own choices.
+	useControls({
+		'tracking.model': {
+			get: () => $trackingModel,
+			set: (x) => trackingModel.set(choiceValue(x, ['general_2d']))
+		},
+		'tracking.mode': {
+			get: () => $trackingMode,
+			set: (x) => trackingMode.set(choiceValue(x, MODES.map((m) => m.value)) as typeof $trackingMode),
+			focus: () =>
+				(
+					document.querySelector<HTMLElement>('[data-cq-control="tracking.mode"] input:checked') ??
+					document.querySelector<HTMLElement>('[data-cq-control="tracking.mode"] input')
+				)?.focus()
+		}
+	});
 
 	useContextBar(contextBar);
 </script>

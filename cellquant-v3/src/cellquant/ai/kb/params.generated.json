@@ -449,6 +449,38 @@
  },
  {
   "choices": null,
+  "default": 30.0,
+  "id": "sabetagal.diameter",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.diameter",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 10,
+  "id": "sabetagal.min_area",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.min_area",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "sabetagal.threshold",
+  "nullable": true,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 95.0,
+  "id": "sabetagal.white_percentile",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.white_percentile",
+  "type": "float"
+ },
+ {
+  "choices": null,
   "default": 4,
   "id": "segmentation.batch_size",
   "nullable": false,

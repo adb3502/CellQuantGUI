@@ -32,26 +32,10 @@
   "screen": "experiment"
  },
  {
-  "anchor": "experiment.channel.isCytoQuant",
-  "id": "experiment.channel.isCytoQuant",
-  "label": "Cyto",
-  "param_id": "experiment.channel.isCytoQuant",
-  "route": "/experiment",
-  "screen": "experiment"
- },
- {
   "anchor": "experiment.channel.isMitochondrial",
   "id": "experiment.channel.isMitochondrial",
   "label": "Mito",
   "param_id": "experiment.channel.isMitochondrial",
-  "route": "/experiment",
-  "screen": "experiment"
- },
- {
-  "anchor": "experiment.channel.isNuclearQuant",
-  "id": "experiment.channel.isNuclearQuant",
-  "label": "Nuc",
-  "param_id": "experiment.channel.isNuclearQuant",
   "route": "/experiment",
   "screen": "experiment"
  },
@@ -352,12 +336,36 @@
   "screen": "results"
  },
  {
-  "anchor": "segmentation.batch_size",
-  "id": "segmentation.batch_size",
-  "label": "Batch Size",
-  "param_id": "segmentation.batch_size",
-  "route": "/segmentation",
-  "screen": "segmentation"
+  "anchor": "sabetagal.diameter",
+  "id": "sabetagal.diameter",
+  "label": "Cell diameter",
+  "param_id": "sabetagal.diameter",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.min_area",
+  "id": "sabetagal.min_area",
+  "label": "Min area",
+  "param_id": "sabetagal.min_area",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.threshold",
+  "id": "sabetagal.threshold",
+  "label": "OD threshold",
+  "param_id": "sabetagal.threshold",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.white_percentile",
+  "id": "sabetagal.white_percentile",
+  "label": "White percentile",
+  "param_id": "sabetagal.white_percentile",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
  },
  {
   "anchor": "segmentation.cellprob_threshold",

@@ -6,6 +6,8 @@
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue, numberValue, requiredNumber } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
@@ -699,6 +701,38 @@
 		{ value: 'static_roi', label: 'Per-cell (segment once, fixed ROIs)' },
 		{ value: 'whole_field', label: 'Whole field (no segmentation)' }
 	];
+
+	// The assistant's handles: this page's own state with each control's own rules.
+	const values = <T,>(o: { value: string }[]) => o.map((x) => x.value as T);
+	useControls({
+		'video.mode': {
+			get: () => $videoMode,
+			set: (x) => videoMode.set(choiceValue(x, values<typeof $videoMode>(modeOptions)))
+		},
+		'video.projection': {
+			get: () => projection,
+			set: (x) => (projection = choiceValue(x, values<typeof projection>(projectionOptions)))
+		},
+		'video.projection_percentile': {
+			get: () => projectionPercentile,
+			set: (x) => (projectionPercentile = requiredNumber(x, { min: 90, max: 99.9 }))
+		},
+		'video.diameter': { get: () => diameter, set: (x) => (diameter = requiredNumber(x, { min: 5, max: 300 })) },
+		'video.baseline_mode': {
+			get: () => baselineMode,
+			set: (x) => (baselineMode = choiceValue(x, values<typeof baselineMode>(baselineOptions)))
+		},
+		'video.baseline_fraction': {
+			get: () => baselineFraction,
+			set: (x) => (baselineFraction = requiredNumber(x, { min: 0.02, max: 0.5 }))
+		},
+		'video.stim_frame': { get: () => stimFrame, set: (x) => (stimFrame = numberValue(x, { min: 1, integer: true, allowEmpty: true })) },
+		'video.interval_s': { get: () => intervalS, set: (x) => (intervalS = numberValue(x, { min: 0, allowEmpty: true })) },
+		'video.event_threshold_sigma': {
+			get: () => thresholdSigma,
+			set: (x) => (thresholdSigma = requiredNumber(x, { min: 1, max: 8 }))
+		}
+	});
 
 	const cellColumns = $derived<Column[]>([
 		{ id: 'CellID', label: 'Cell', width: 52, align: 'right', mono: true },

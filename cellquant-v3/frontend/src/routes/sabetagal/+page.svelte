@@ -13,6 +13,8 @@
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { numberValue, requiredNumber } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
@@ -37,6 +39,14 @@
 	let threshold = $state<number | null>(null);
 	let minArea = $state(10);
 	let diameter = $state(30.0);
+
+	// The assistant's handles: this page's own state with each NumberField's own rules.
+	useControls({
+		'sabetagal.white_percentile': { get: () => whitePercentile, set: (x) => (whitePercentile = requiredNumber(x, { min: 50, max: 100 })) },
+		'sabetagal.threshold': { get: () => threshold, set: (x) => (threshold = numberValue(x, { min: 0, allowEmpty: true })) },
+		'sabetagal.min_area': { get: () => minArea, set: (x) => (minArea = requiredNumber(x, { min: 1, integer: true })) },
+		'sabetagal.diameter': { get: () => diameter, set: (x) => (diameter = requiredNumber(x, { min: 5 })) }
+	});
 
 	function connectWebSocket() {
 		if (!$sessionId) return;
@@ -176,16 +186,16 @@
 				<Panel id="params" title="Parameters" data-testid="sabetagal-params">
 					<div class="scroll">
 						<KeyValue>
-							<ParamRow key="White percentile" value={whitePercentile}>
+							<ParamRow key="White percentile" control="sabetagal.white_percentile" value={whitePercentile}>
 								<NumberField label="White reference percentile" value={whitePercentile} min={50} max={100} step={1} onchange={(v) => (whitePercentile = v ?? whitePercentile)} />
 							</ParamRow>
-							<ParamRow key="OD threshold" value={threshold}>
+							<ParamRow key="OD threshold" control="sabetagal.threshold" value={threshold}>
 								<NumberField label="OD threshold" value={threshold} min={0} step={0.01} allowEmpty placeholder="auto (Otsu)" onchange={(v) => (threshold = v)} />
 							</ParamRow>
-							<ParamRow key="Min area" value={minArea}>
+							<ParamRow key="Min area" control="sabetagal.min_area" value={minArea}>
 								<NumberField label="Min area (px)" value={minArea} min={1} step={1} unit="px" onchange={(v) => (minArea = v ?? minArea)} />
 							</ParamRow>
-							<ParamRow key="Cell diameter" value={diameter}>
+							<ParamRow key="Cell diameter" control="sabetagal.diameter" value={diameter}>
 								<NumberField label="Cell diameter (px)" value={diameter} min={5} step={1} unit="px" onchange={(v) => (diameter = v ?? diameter)} />
 							</ParamRow>
 						</KeyValue>

@@ -25,8 +25,8 @@ import type { KbParam, UiSnapshot } from './types';
 export interface ControlHandle {
 	/** The current value (`condition` for per-condition settings). */
 	get?: (condition?: string | null) => unknown;
-	/** Set a value through the page's own setter. */
-	set?: (value: unknown, condition?: string | null) => void | Promise<void>;
+	/** Set a value through the page's own setter (a returned value is ignored; a throw is a refusal). */
+	set?: (value: unknown, condition?: string | null) => unknown;
 	/** Press the control (a page's Run or Export button). */
 	activate?: () => void | Promise<void>;
 	/** Bring the control into view and focus it. */
@@ -108,7 +108,7 @@ export function focusControl(id: string): boolean {
 	return true;
 }
 
-const SECTIONS = ['segmentation', 'quantification', 'video', 'tracking', 'training', 'nellie'] as const;
+const SECTIONS = ['segmentation', 'quantification', 'video', 'tracking', 'training', 'nellie', 'sabetagal'] as const;
 
 /**
  * The settings on screen, from the registered getters, in the shape the

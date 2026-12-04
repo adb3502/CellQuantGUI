@@ -146,6 +146,7 @@ export interface UiSnapshot {
 	tracking?: Record<string, unknown>;
 	training?: Record<string, unknown>;
 	nellie?: Record<string, unknown>;
+	sabetagal?: Record<string, unknown>;
 }
 
 export interface ChatRequest {

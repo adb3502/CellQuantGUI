@@ -112,6 +112,7 @@ class UiSnapshot(BaseModel):
     tracking: Optional[dict] = None
     training: Optional[dict] = None
     nellie: Optional[dict] = None
+    sabetagal: Optional[dict] = None
 
 
 # Proposals are immutable once made (review batch B, Minor 6): every model is

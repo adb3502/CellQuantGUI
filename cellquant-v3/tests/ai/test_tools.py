@@ -317,7 +317,8 @@ def test_propose_settings_uses_default_when_page_did_not_report(project):
     ({"changes": [{"param_id": "segmentation.skip_existing", "value": True}], "reason": "r"}, "not shown"),
     ({"changes": [{"param_id": "quantification.negative_control_path", "value": "C:\\x.tif"}], "reason": "r"},
      "file"),
-    ({"changes": [{"param_id": "segmentation.batch_size", "value": 8}], "reason": "r"}, "no effect"),
+    # No longer on any screen (removed with the analysis fixes); it has no effect either.
+    ({"changes": [{"param_id": "segmentation.batch_size", "value": 8}], "reason": "r"}, "not shown on any screen"),
     ({"changes": [{"param_id": "experiment.channel.role", "value": "marker"}], "reason": "r"}, "per channel"),
     ({"changes": [{"param_id": "segmentation.flow_threshold", "value": 0.6},
                   {"param_id": "quantification.outlier_threshold", "value": 4}], "reason": "r"}, "one screen"),

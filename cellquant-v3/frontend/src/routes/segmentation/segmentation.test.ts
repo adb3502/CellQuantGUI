@@ -48,6 +48,9 @@ import Page from './+page.svelte';
 import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
 import { runCommand } from '$lib/shell/commands';
 import { getControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
+import { conditions } from '$stores/experiment';
+import { conditionOverrides } from '$stores/segmentation';
 import { get } from 'svelte/store';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -342,4 +345,42 @@ describe('segmentation page', () => {
 		for (const legacy of ['.section-header', '.panel', '.btn-primary', '.form-grid'])
 			expect(target.querySelector(legacy), legacy).toBeNull();
 	});
+
+	it('registers every Segment control of the knowledge base; a settings proposal applies through the Parameters panel and is what Run sends', async () => {
+		render();
+		for (const id of kbControlIds('segmentation')) expect(getControl(id), id).toBeDefined();
+		const flow = await roundTrip('segmentation.flow_threshold', 0.6);
+		expect(flow).toMatchObject({ result: { state: 'applied' }, from: 0.4, after: 0.6 });
+		expect(flow.sent.current).toEqual([{ param_id: 'segmentation.flow_threshold', condition: null, value: 0.4 }]);
+		flushSync();
+		const input = target.querySelector<HTMLInputElement>('[data-cq-control="segmentation.flow_threshold"] input')!;
+		expect(Number(input.value)).toBe(0.6);
+		unmount(app);
+		const body = await runAndConfirm();
+		expect(body.flow_threshold).toBe(0.6);
+		segParams.update((p) => ({ ...p, flow_threshold: 0.4 }));
+	});
+
+	it("the panel's rules hold for the assistant: out of range, not a model, or stale changes nothing", async () => {
+		render();
+		const before = get(segParams);
+		expect((await roundTrip('segmentation.flow_threshold', 5)).result.state).toBe('failed');
+		expect((await roundTrip('segmentation.model_type', 'no-such-model')).result.state).toBe('failed');
+		expect((await roundTrip('segmentation.min_size', 15.5 as unknown as number, { refuse: { status: 409, stale: ['segmentation.min_size'] } })).result.state).toBe('stale');
+		expect(get(segParams)).toEqual(before);
+	});
+
+	it('a per-condition override round-trips for that condition only', async () => {
+		conditions.set([{ name: 'ctrl', n_image_sets: 1, image_sets: [] } as never]);
+		conditionOverrides.set({});
+		render();
+		const r = await roundTrip('segmentation.override.diameter', 45, { condition: 'ctrl' });
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: null, after: 45 });
+		expect(r.sent.current).toEqual([{ param_id: 'segmentation.override.diameter', condition: 'ctrl', value: null }]);
+		expect(get(conditionOverrides)).toEqual({ ctrl: { diameter: 45 } });
+		expect((await roundTrip('segmentation.override.diameter', 45, { condition: 'nope' })).result.state).toBe('failed');
+		conditionOverrides.set({});
+		conditions.set([]);
+	});
+
 });

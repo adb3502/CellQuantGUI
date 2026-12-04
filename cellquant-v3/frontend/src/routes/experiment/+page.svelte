@@ -9,6 +9,11 @@
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
 	import { useControls } from '$lib/shell/controls';
+	import { boolValue, choiceValue, ControlValueError, textValue } from '$lib/shell/control-values';
+	import type { RoleChange } from '$lib/ai/types';
+	import SetupHelperCard from '$lib/components/ai/SetupHelperCard.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import { assistantAvailable } from '$lib/shell/explain';
 	import { addRecent, recents, removeRecent } from '$lib/shell/recents';
 	import { projectName } from '$lib/shell/project';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
@@ -482,6 +487,34 @@
 		])
 	);
 
+	const ROLES = ['nuclear', 'whole_cell', 'marker'] as const;
+	type ChannelField = 'role' | 'name' | 'color' | 'useForSegmentation' | 'quantify' | 'isMitochondrial' | 'excluded';
+	/**
+	 * One column of the channel table: get gives `{suffix: value}` for every channel; set takes the
+	 * same shape (only the channels named change) and saves like a person's edit in that column.
+	 */
+	function perChannel<K extends ChannelField>(key: K, check: (v: unknown) => ChannelRole[K]) {
+		return {
+			get: () => Object.fromEntries(channels.map((c) => [c.suffix, c[key]])),
+			set: async (v: unknown) => {
+				if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ControlValueError('Not a value per channel.');
+				const next = channels.map((c) => ({ ...c }));
+				for (const [suffix, value] of Object.entries(v as Record<string, unknown>)) {
+					const row = next.find((c) => c.suffix === suffix);
+					if (!row) throw new ControlValueError(`No channel ${suffix} in this experiment.`);
+					row[key] = check(value);
+				}
+				channels = next;
+				await saveChannelConfig();
+			},
+			focus: () => {
+				const el = document.querySelector<HTMLElement>(`[data-cq-control="experiment.channel.${key}"] input, [data-cq-control="experiment.channel.${key}"] select, [data-cq-control="experiment.channel.${key}"] button`);
+				el?.scrollIntoView?.({ block: 'nearest' });
+				el?.focus();
+			}
+		};
+	}
+
 	useControls({
 		'experiment.folder': {
 			get: () => folderPath,
@@ -491,14 +524,39 @@
 			},
 			activate: () => openFolderPicker('experiment')
 		},
+		// The assistant's channel-role suggestion: a list of {suffix, from, to}. Each `to` value that
+		// is set replaces that column of the matching channel; colour and Use stay as they are.
+		// Then the same save as a person's edit in the table.
 		'experiment.channel_table': {
 			get: () => channels.map((c) => ({ ...c })),
-			set: (v) => {
-				if (!Array.isArray(v)) return;
-				channels = v as ChannelRole[];
-				void saveChannelConfig();
+			set: async (v) => {
+				if (!Array.isArray(v)) throw new ControlValueError('Not a channel list.');
+				const next = channels.map((c) => ({ ...c }));
+				for (const change of v as RoleChange[]) {
+					const row = next.find((c) => c.suffix === change?.suffix);
+					if (!row) throw new ControlValueError(`No channel ${change?.suffix} in this experiment.`);
+					const to = change.to ?? ({} as RoleChange['to']);
+					if (to.role !== null && to.role !== undefined) row.role = choiceValue(to.role, ROLES);
+					if (to.name !== null && to.name !== undefined) row.name = textValue(to.name);
+					if (to.useForSegmentation !== null && to.useForSegmentation !== undefined) row.useForSegmentation = boolValue(to.useForSegmentation);
+					if (to.quantify !== null && to.quantify !== undefined) row.quantify = boolValue(to.quantify);
+					if (to.isMitochondrial !== null && to.isMitochondrial !== undefined) row.isMitochondrial = boolValue(to.isMitochondrial);
+				}
+				channels = next;
+				await saveChannelConfig();
 			}
-		}
+		},
+		'experiment.channel.role': perChannel('role', (x) => choiceValue(x, ROLES)),
+		'experiment.channel.name': perChannel('name', textValue),
+		'experiment.channel.color': perChannel('color', (x) => {
+			const c = textValue(x);
+			if (!/^#[0-9a-fA-F]{6}$/.test(c)) throw new ControlValueError('Not a colour.');
+			return c;
+		}),
+		'experiment.channel.useForSegmentation': perChannel('useForSegmentation', boolValue),
+		'experiment.channel.quantify': perChannel('quantify', boolValue),
+		'experiment.channel.isMitochondrial': perChannel('isMitochondrial', boolValue),
+		'experiment.channel.excluded': perChannel('excluded', boolValue)
 	});
 </script>
 
@@ -613,6 +671,11 @@
 		</DockColumn>
 		<DockColumn id="right" size={280} min={220} max={440} collapsible label="Inspector and detection">
 			<DockStack id="right">
+				{#if hasProject && $assistantAvailable}
+					<Panel id="setup-helper" title="Set-up helper" size={150} min={80} collapsible data-testid="setup-helper">
+						<div class="cq-scroll"><SetupHelperCard aiAvailable /></div>
+					</Panel>
+				{/if}
 				<ChannelInspector bind:channels index={selectedChannel} meta={channelMeta} onchange={saveChannelConfig} />
 				<DetectionPanel
 					conditions={$conditions}

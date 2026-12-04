@@ -61,6 +61,11 @@ SOURCES: list[tuple[str, str, set[str]]] = [
     ("cellquant.api.schemas.tracking:TrackingRequest", "tracking", set()),
     ("cellquant.api.schemas.training:FinetuneRequest", "training", set()),
     ("cellquant.api.schemas.nellie:NellieParams", "nellie", set()),
+    ("cellquant.api.schemas.sabetagal:SABetaGalRunRequest", "sabetagal", {
+        "chromogen_index",  # not on the screen: the stain channel used as the X-gal proxy is fixed
+        "stain_vectors",  # not on the screen: the stock stain separation is always used
+        "model_type",  # not on the screen: SA-beta-gal always segments with Cellpose-SAM
+    }),
 ]
 
 # Fields whose choices come from a Literal elsewhere in the code.

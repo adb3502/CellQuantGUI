@@ -19,6 +19,8 @@ import { sessionId } from '$stores/session';
 import { resetNellieState } from '$stores/nellie';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 const TOTAL = 1234;
@@ -115,4 +117,19 @@ describe('Nellie workspace', () => {
 			expect.arrayContaining(['nellie.channel_suffix', 'nellie.device', 'nellie.include_levels', 'nellie.remove_edges', 'nellie.otsu_thresh_intensity', 'nellie.low_memory', 'nellie.pixel_size_xy', 'nellie.pixel_size_z', 'nellie.time_interval'])
 		);
 	});
+
+	it('registers every Nellie control of the knowledge base; a proposal applies through the page', async () => {
+		m = mountRoute(Page);
+		await settle();
+		for (const id of kbControlIds('nellie')) expect(getControl(id), id).toBeDefined();
+		const r = await roundTrip('nellie.pixel_size_xy', 0.108);
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: null, after: 0.108 });
+		flushSync();
+		expect((m.page.querySelector('#pxy') as HTMLInputElement).value).toBe('0.108');
+		expect((await roundTrip('nellie.pixel_size_xy', -1)).after).toBe(0.108);
+		const levels = await roundTrip('nellie.include_levels', ['organelle']);
+		expect(levels).toMatchObject({ from: ['organelle', 'branch'], after: ['organelle'] });
+		expect((await roundTrip('nellie.device', 'tpu')).result.state).toBe('failed');
+	});
+
 });

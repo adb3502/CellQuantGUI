@@ -85,11 +85,12 @@ pitfalls = "This is an area, not a width: a round cell 10 pixels across covers a
 ["segmentation.batch_size"]
 label = "Batch Size"
 screen = "segmentation"
-control = "segmentation.batch_size"
+control = ""
 unit = ""
 range = [1, 32]
+range_note = "No screen shows this value any more; the range is the one the old control had."
 no_effect = true
-plain = "How many images would be sent to the graphics card together. In this version of CellQuant each image is segmented on its own, so this setting changes neither speed nor results."
+plain = "How many images would be sent to the graphics card together. In this version of CellQuant each image is segmented on its own, so this setting changes neither speed nor results, and the Segmentation screen no longer shows it."
 when_to_change = "Leave it at the default."
 raise = "No effect in this version of CellQuant."
 lower = "No effect in this version of CellQuant."
@@ -655,10 +656,10 @@ pitfalls = "In this version the subtraction happens when quantification runs fro
 ["experiment.channel.isNuclearQuant"]
 label = "Nuc"
 screen = "experiment"
-control = "experiment.channel.isNuclearQuant"
+control = ""
 unit = ""
 no_effect = true
-plain = "Meant to measure this channel inside the nucleus only. In this version it is saved with the channel set-up but does not change the measurements."
+plain = "Meant to measure this channel inside the nucleus only. In this version the channel table no longer shows it, and a value saved with an older channel set-up does not change the measurements."
 when_to_change = "It has no effect on the results in this version."
 raise = ""
 lower = ""
@@ -667,10 +668,10 @@ pitfalls = ""
 ["experiment.channel.isCytoQuant"]
 label = "Cyto"
 screen = "experiment"
-control = "experiment.channel.isCytoQuant"
+control = ""
 unit = ""
 no_effect = true
-plain = "Meant to measure this channel in the cytoplasm only, the whole cell minus the nucleus. In this version it is saved with the channel set-up but does not change the measurements."
+plain = "Meant to measure this channel in the cytoplasm only, the whole cell minus the nucleus. In this version the channel table no longer shows it, and a value saved with an older channel set-up does not change the measurements."
 when_to_change = "It has no effect on the results in this version."
 raise = ""
 lower = ""
@@ -1089,3 +1090,56 @@ when_to_change = "Set it for time-lapse recordings."
 raise = "The real time between frames is longer than the value entered."
 lower = "The real time between frames is shorter than the value entered."
 pitfalls = ""
+
+# ── SA-β-gal ───────────────────────────────────────────────────────
+
+["sabetagal.white_percentile"]
+label = "White percentile"
+screen = "sabetagal"
+control = "sabetagal.white_percentile"
+unit = "%"
+range = [50, 100]
+plain = "How CellQuant finds the colour of empty, unstained slide in each brightfield image: it takes this percentile of the pixel brightness as the white reference. Every pixel's staining (optical density) is measured against that white, so the blue X-gal colour is judged relative to clear background."
+when_to_change = "Keep 95 unless the images have very little clear background, or bright artefacts such as glare."
+raise = "Cells cover most of the image, so 95 still falls on stained cells and staining is underestimated. Use 98 to 99."
+lower = "Glare or bright dust makes the white reference too bright, so every cell looks more stained. Try 90."
+pitfalls = "Use the same value for every condition you compare; the white reference shifts every cell's staining."
+
+["sabetagal.threshold"]
+label = "OD threshold"
+screen = "sabetagal"
+control = "sabetagal.threshold"
+unit = "OD"
+range = [0, 3]
+range_note = "The screen sets only a minimum of 0; the maximum 3 was chosen by hand (stained cells rarely exceed an optical density of 1)."
+plain = "The staining level (mean optical density of the X-gal proxy channel inside a cell) above which a cell counts as SA-β-gal positive. Empty means CellQuant picks the split automatically per run with Otsu's method on all cells' staining."
+when_to_change = "Set it from a negative control (an unstained or non-senescent sample) before reporting percent positive, and keep it the same for every condition you compare."
+raise = "Cells that look unstained are counted as positive."
+lower = "Clearly blue cells are counted as negative."
+pitfalls = "The automatic split assumes two groups of cells; when nearly all cells are positive or nearly all negative it puts the line in the wrong place and misreports percent positive. The stain separation is a literature default, not calibrated to this lab's X-gal, so the numbers are provisional."
+
+["sabetagal.min_area"]
+label = "Min area"
+screen = "sabetagal"
+control = "sabetagal.min_area"
+unit = "px"
+range = [1, 100000]
+range_note = "The screen sets only a minimum of 1; the maximum was chosen by hand."
+plain = "Cells smaller than this area, in pixels, are left out of the SA-β-gal results. It removes debris and fragments that Cellpose outlined as cells."
+when_to_change = "Raise it when small fragments are counted as cells."
+raise = "Debris or fragments are counted, often as positive because dark specks score high."
+lower = "Real small cells are being left out."
+pitfalls = "The automatic threshold is computed before small objects are removed, so debris can still shift it."
+
+["sabetagal.diameter"]
+label = "Cell diameter"
+screen = "sabetagal"
+control = "sabetagal.diameter"
+unit = "px"
+range = [5, 500]
+range_note = "The screen sets only a minimum of 5; the maximum 500 matches the Segmentation screen's diameter range."
+plain = "The typical cell diameter, in pixels, Cellpose uses to outline cells in brightfield images that have no mask yet. Images that already have masks (for example corrected in the editor) keep them, and this value is not used for them."
+when_to_change = "Set it to the width of a typical cell in your brightfield images, measured in Fiji."
+raise = "Single cells are split into pieces."
+lower = "Neighbouring cells are merged into one outline."
+pitfalls = "It applies only to images without a mask; delete or re-segment existing masks to use a new diameter."

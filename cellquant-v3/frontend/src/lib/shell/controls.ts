@@ -1,48 +1,18 @@
 /**
- * Control anchors for the Phase 5 assistant (spec §16).
+ * Control anchors for the assistant (spec §16).
  *
- * Every migrated parameter control carries its knowledge-base control id twice:
+ * Every parameter control carries its knowledge-base control id twice:
  * - in the DOM, as `data-cq-control="<kb id>"` on the element that holds the control;
- * - in this registry, with the page's own getter and setter, so the assistant reads and
- *   changes settings through the page's validation and persistence, never through the DOM.
+ * - in the registry of `$lib/ai/controls`, with the page's own getter and setter, so the
+ *   assistant reads and changes settings through the page's validation and persistence,
+ *   never through the DOM.
  *
- * INTEGRATION: the AI branch (`origin/desktop/ai-assistant`) defines the same
- * `registerControl(id, { get, set, activate, focus, element })` in `$lib/ai/controls`.
- * When it merges, replace everything above `useControls` in this file with
- * `export * from '$lib/ai/controls';` (pages import only from here, so nothing else moves).
+ * Pages import only from here.
  */
 import { onMount } from 'svelte';
+import { registerControl, type ControlHandle } from '$lib/ai/controls';
 
-export interface ControlHandle {
-	/** The current value (`condition` for per-condition settings). */
-	get?: (condition?: string | null) => unknown;
-	/** Set a value through the page's own setter. */
-	set?: (value: unknown, condition?: string | null) => void | Promise<void>;
-	/** Press the control (a page's Run or Export button). */
-	activate?: () => void | Promise<void>;
-	/** Bring the control into view and focus it. */
-	focus?: () => void;
-	/** The control's element, for focus and highlight when `focus` is not given. */
-	element?: () => HTMLElement | null;
-}
-
-const registry = new Map<string, ControlHandle>();
-
-/** Registering an id again replaces the earlier handle; an old unregister does not remove the newer one. */
-export function registerControl(id: string, handle: ControlHandle): () => void {
-	registry.set(id, handle);
-	return () => {
-		if (registry.get(id) === handle) registry.delete(id);
-	};
-}
-
-export function getControl(id: string): ControlHandle | undefined {
-	return registry.get(id);
-}
-
-export function registeredControls(): string[] {
-	return [...registry.keys()].sort();
-}
+export * from '$lib/ai/controls';
 
 // ── page helpers (kept at integration) ─────────────────────────────
 
