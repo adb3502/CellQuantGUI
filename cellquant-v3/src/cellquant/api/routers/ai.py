@@ -99,7 +99,13 @@ async def kb_screens():
 
 @router.get("/status", response_model=AiStatusResponse)
 async def status(user: CurrentUser = Depends(get_current_user)):
-    return await compute_status(user)
+    try:
+        return await compute_status(user)
+    except Exception as exc:  # noqa: BLE001 - e.g. the assistant's database: say so, plainly
+        from cellquant.api.routers import ai_unavailable
+
+        ai_unavailable.log.exception("The assistant's status could not be read")
+        return ai_unavailable.unavailable_status(ai_unavailable.reason_for(exc))
 
 
 @router.post("/consent", status_code=204)
