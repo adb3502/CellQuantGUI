@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import WindowControls from './WindowControls.svelte';
+	import Logo from '$lib/art/Logo.svelte';
 
 	let {
 		project = null,
@@ -20,10 +21,7 @@
 
 <header class="cq-titlebar cq-chrome" data-region="title" data-tauri-drag-region>
 	<span class="logo" data-tauri-drag-region aria-hidden="true">
-		<svg width="18" height="18" viewBox="0 0 24 24" data-tauri-drag-region>
-			<circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2" data-tauri-drag-region />
-			<ellipse cx="11" cy="12.5" rx="4" ry="3.2" fill="currentColor" data-tauri-drag-region />
-		</svg>
+		<Logo size={18} drag />
 	</span>
 	{#if menus}
 		<div class="menus">{@render menus()}</div>
