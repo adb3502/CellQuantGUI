@@ -23,7 +23,8 @@ import {
 	setCells,
 	setIndexSink,
 	setOpened,
-	tileCache
+	tileCache,
+	updateCells
 } from './state';
 import { tileKey } from './tilecache';
 
@@ -296,6 +297,33 @@ describe('applyEditResult', () => {
 		);
 		expect(get(editor).cells).toBe(before);
 		expect([...get(editor).selection]).toEqual([3]);
+	});
+});
+
+describe('updateCells', () => {
+	const cell = (id: number, area = id) => ({ id, index: id, area, bbox: [0, 0, 1, 1] as [number, number, number, number] });
+
+	it('gives what a rebuild and sort by id gives, for random edits', () => {
+		let seed = 3;
+		const rand = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;
+		for (let trial = 0; trial < 200; trial++) {
+			const ids = [...new Set(Array.from({ length: rand(40) }, () => 1 + rand(80)))].sort((a, b) => a - b);
+			const cells = ids.map((id) => cell(id));
+			const removed = new Set(Array.from({ length: rand(4) }, () => 1 + rand(80)));
+			const changed = Array.from({ length: rand(5) }, () => cell(1 + rand(90), 1000 + rand(50))).filter((c) => !removed.has(c.id));
+			const byId = new Map(cells.map((c) => [c.id, c]));
+			for (const id of removed) byId.delete(id);
+			for (const c of changed) byId.set(c.id, c);
+			const want = [...byId.values()].sort((a, b) => a.id - b.id);
+			expect(updateCells(cells, removed, changed), `trial ${trial}`).toEqual(want);
+		}
+	});
+
+	it('keeps the untouched cells as they were (the same objects)', () => {
+		const cells = [cell(1), cell(2), cell(3)];
+		const out = updateCells(cells, new Set([2]), [cell(5, 9)]);
+		expect(out.map((c) => c.id)).toEqual([1, 3, 5]);
+		expect(out[0]).toBe(cells[0]);
 	});
 });
 

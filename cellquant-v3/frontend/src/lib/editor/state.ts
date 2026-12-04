@@ -9,6 +9,7 @@ import { defaultDisplay, hashColor, type DisplaySettings } from './display';
 import {
 	coarsePatches,
 	patchTile,
+	type CellStat,
 	type CellsInfo,
 	type EditResult,
 	type LabelPatch,
@@ -240,6 +241,33 @@ export function clearSelection(): void {
 	setSelection(new Set());
 }
 
+/**
+ * The cell list (ascending id) after an edit: `removed` ids out, `changed` ones replaced or added, still in
+ * ascending id. One pass over the list plus a sort of the few new ids: an edit touches a handful of
+ * cells, and the list can hold 100 000 (a whole rebuild and sort per edit cost tens of ms there).
+ */
+export function updateCells(cells: readonly CellStat[], removed: ReadonlySet<number>, changed: readonly CellStat[]): CellStat[] {
+	const update = new Map(changed.map((c) => [c.id, c]));
+	const kept: CellStat[] = [];
+	for (const c of cells) {
+		if (removed.has(c.id)) continue;
+		const now = update.get(c.id);
+		if (now) update.delete(c.id);
+		kept.push(now ?? c);
+	}
+	if (update.size === 0) return kept;
+	// New ids: merged into place.
+	const added = [...update.values()].filter((c) => !removed.has(c.id)).sort((a, b) => a.id - b.id);
+	const out: CellStat[] = [];
+	let i = 0;
+	for (const c of added) {
+		while (i < kept.length && kept[i].id < c.id) out.push(kept[i++]);
+		out.push(c);
+	}
+	while (i < kept.length) out.push(kept[i++]);
+	return out;
+}
+
 /** Patches label tiles where they are drawn: the renderer (its GPU texture and the CPU tile). */
 export interface LabelPatcher {
 	patch(p: LabelPatch): void;
@@ -291,10 +319,7 @@ export function applyEditResult(r: EditResult, patcher: LabelPatcher | null, sel
 	const removed = new Set(m.removed);
 	editor.update((s) => {
 		if (!s.cells?.ready) return s;
-		const byId = new Map(s.cells.cells.map((c) => [c.id, c]));
-		for (const id of removed) byId.delete(id);
-		for (const c of m.changed) byId.set(c.id, c);
-		const cells = [...byId.values()].sort((a, b) => a.id - b.id);
+		const cells = updateCells(s.cells.cells, removed, m.changed);
 		return { ...s, cells: { ...s.cells, cells, max_id: m.max_id } };
 	});
 	const current = get(editor).selection;
