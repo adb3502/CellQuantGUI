@@ -4,8 +4,17 @@ This note is for the people who use CellQuant's numbers. It covers the
 problems found in how the app measured cells: what the app did before, what it
 does now, which of your past results are affected, and whether to re-run.
 
-**If you never ticked a QC filter, never marked a channel "Mito" and never
-asked for JC-1, your numbers do not change.** We checked this. A standard run
+**Background is now measured away from every segmented cell, including the
+cells that QC or edge removal leaves out (section 12).** This one change
+moves almost everyone's numbers a little, default runs included, because a
+default run removes the cells touching the image edge. On the lab's test
+dataset the median CTCF went up by about 6 %; most of the change is in dim
+cells. Do not mix results from before and after this change in one
+comparison.
+
+**Apart from that background change: if you never ticked a QC filter, never
+marked a channel "Mito" and never asked for JC-1, your numbers do not
+change.** We checked this. A standard run with the old background rule
 (default settings, Cellpose-SAM, no filters ticked) gives exactly the same
 results table and the same masks, to the last digit, before and after these
 changes.
@@ -72,17 +81,19 @@ runs kept every cell, so their tables are the same as with the box unticked.
 
 **Re-run?** Only if you meant to remove cells of unusual size.
 
-**Removing a cell also changes the cells that stay.** The app measures each
-cell's background from the image around the cells it keeps. A removed cell is
-no longer "a cell", so its pixels count as background for its neighbours. If
-the removed cell was bright, the neighbours' background goes up and their
-CTCF goes down. The automatic background method can even switch to a
-different method. (This was already true of edge cells, and is unchanged; see
-"Needs a decision" below.)
+**Removing a cell used to change the cells that stay.** The app measured each
+cell's background from the image around the cells it kept. A removed cell was
+no longer "a cell", so its pixels counted as background for its neighbours. If
+the removed cell was bright, the neighbours' background went up and their
+CTCF went down. The automatic background method could even switch to a
+different method. This was also true of edge cells. **Fixed in section 12:**
+background is now measured away from every segmented cell, kept or removed.
+The table below shows the old rule.
 
-**Example.** An image with nine cells away from the edge, 9 to 709 pixels.
-With the factor at 1.5 the limits are 1 to 409.5 pixels, so the 709-pixel
-cell is removed. The cells that stay change too:
+**Example (old background rule).** An image with nine cells away from the
+edge, 9 to 709 pixels. With the factor at 1.5 the limits are 1 to 409.5
+pixels, so the 709-pixel cell is removed. Under the old background rule the
+cells that stay changed too (with the new rule they do not; section 12):
 
 |                                   | before (box ticked) | now (box ticked, 1.5) |
 |-----------------------------------|--------------------:|----------------------:|
@@ -455,6 +466,78 @@ file then records that this was done, and your later choices are kept.
 
 ---
 
+## 12. Background is measured away from every segmented cell
+
+**Before.** Each cell's background was measured from the image around the
+cells the run **kept**. Cells left out by QC (a ticked filter) or by edge
+removal ("Remove border objects", on by default) were no longer treated as
+cells, so their pixels were used as background for their neighbours. A bright
+removed cell raised its neighbours' background and lowered their CTCF; the
+automatic method could even switch to another method (section 1). Because a
+default run removes the edge cells, this touched almost every run.
+
+**Now.** The app measures background away from **every cell that was
+segmented**, whether it is kept or not, and reports only the kept cells.
+Every background method follows this: the ring around a cell, the Voronoi
+area, the fitted surfaces and the global value never use a pixel of any
+segmented cell, and the automatic method choice counts every segmented cell.
+So removing a cell, by a filter or at the edge, no longer changes the other
+cells' values. A manual background value or a negative-control image is used
+as before.
+
+The segmentation used is the mask as saved, including your corrections in the
+editor, before edge removal and QC.
+
+**Example on the test image** (ten cells; "ctrl / img 01", green channel;
+cell 2 is the neighbour of the large cell 7 that the Area Filter removes):
+
+| | old rule, filter off | old rule, Area Filter on | new rule, filter off | new rule, Area Filter on |
+|---|---:|---:|---:|---:|
+| cells kept | 9 | 8 | 9 | 8 |
+| cell 2: background | 107 | 170.75 | 106 | 106 |
+| cell 2: green CTCF | 57,920 | 41,790 | 58,173 | 58,173 |
+| method chosen by Auto | Voronoi | polynomial surface | Voronoi | Voronoi |
+| mean green CTCF of the image | 80,903 | 49,563 | 80,931 | 52,938 |
+
+With the new rule cell 2 keeps exactly the same values whether the filter is
+on or off. (The image mean still changes with the filter on, because the large
+bright cell 7 is no longer in it, which is what the filter is for.)
+
+**On the lab's test dataset** (6 images, 4,121 cells, default settings,
+masks from the live web app, re-measured with both rules): the background
+changed for 2,485 cells, by a median of −0.12 grey levels (from −12.5 to
++4.0). The CTCF of 1,403 cells changed by more than 1 % and of 888 by more
+than 5 %; these are mostly dim cells, where a small change of background is a
+large share of the signal. The median CTCF went from 5,686 to 6,044 (+6.3 %).
+15 cells changed their outlier flag. Areas, pixel sums and everything else
+about the cells are unchanged.
+
+**Which past results are affected.** Every run made before this version in
+which any cell was left out: by edge removal (on by default) or by a QC
+filter. A run with edge removal and every filter off had nothing left out
+and gives the same numbers under both rules (checked). How to tell:
+
+- `results/analysis_runs.json` now records `"background_scope"` for every
+  quantification run: `"all_objects"` is the new rule, `"kept_cells"` the old
+  one. A run without that entry (or a folder without that file) used the old
+  rule.
+- In the run log, a QC line with any removed cells ("rejected 1" or more,
+  including `border=`) means the old rule moved some neighbours.
+
+**Re-run?** If you will compare those results with new ones, yes: re-run the
+whole experiment with this version. **Do not compare** results measured
+under the old rule with results measured under the new one. Within one old
+experiment, all conditions used the same rule, but conditions where more
+cells were removed (for example more crowded images, with more edge cells)
+were affected more, so a re-run is the safe choice for anything you will
+publish.
+
+Scripts or older copies of the app that send settings without
+`background_scope` get the old rule, so they keep giving the results they
+always gave. The app itself always asks for the new rule.
+
+---
+
 ## The run record (new)
 
 Each output folder now gains **one new file**, `results/analysis_runs.json`.
@@ -476,21 +559,22 @@ overwritten:
   rules made the numbers), `nuclear_quant_markers` and `cyto_quant_markers`
   (section 11), and per image `nuclei_source` (`edited_mask`, `automatic` with
   the model actually used, or `none`).
+- `background_scope`: which background rule the run used (section 12).
 
 It is a plain text file; any text editor can open it.
 
 ---
 
-## Needs a decision (not changed)
+## Decisions (2026-12-04)
 
-- **Should background ignore every segmented object?** Today, cells removed by
-  QC (including edge cells, on every default run) count as background for
+- **Should background ignore every segmented object?** Until this version, cells removed by
+  QC (including edge cells, on every default run) counted as background for
   their neighbours (section 1). Measuring background away from *all*
   segmented objects, and only reporting the kept cells, would make filters
   stop changing the other cells' values. It would change everyone's numbers
   slightly, including default runs, so it needs its own announced change.
-  *Decided 2026-12-04: yes; not in this version yet. It will be announced in
-  its own section with a before/after comparison.*
+  *Decided 2026-12-04: yes. Done in this version: section 12, with a
+  before/after comparison.*
 - *Decided 2026-12-04:* MCF of mitochondria-corrected cells divides by the
   cytoplasm area (section 10); nucleus / cytoplasm measurements are built
   (section 11).
