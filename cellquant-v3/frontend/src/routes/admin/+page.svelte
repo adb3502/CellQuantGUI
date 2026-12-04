@@ -5,13 +5,32 @@
 		adminPatchUser,
 		adminDeleteUser,
 		adminGetActivity,
+		apiErrorMessage,
 		registerUser,
-		type AdminUser,
-		type ActivityPage
+		type AdminUser
 	} from '$api/client';
-	import { isAdmin } from '$stores/auth';
+	import { isAdmin, authUser } from '$stores/auth';
+	import { showToast } from '$stores/toast';
 	import { goto } from '$app/navigation';
-	import { Users, Activity, Plus, Trash2, ShieldCheck, UserX, RefreshCw } from 'lucide-svelte';
+	import { Users, Activity, Plus, Trash2, RefreshCw, Filter } from 'lucide-svelte';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import KVRow from '$lib/ui/KVRow.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Switch from '$lib/ui/Switch.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import VirtualTable, { type Column } from '$lib/ui/VirtualTable.svelte';
+	import { arraySource, pagedSource, type Row } from '$lib/ui/sources';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
+	import TextField from '$lib/components/workspace/TextField.svelte';
 
 	// ── Tab state ────────────────────────────────────────────────────
 	let activeTab = $state<'users' | 'activity'>('users');
@@ -20,6 +39,8 @@
 	let users = $state<AdminUser[]>([]);
 	let usersLoading = $state(true);
 	let usersError = $state('');
+	let selectedId = $state<number | null>(null);
+	const selected = $derived(users.find((u) => u.id === selectedId) ?? null);
 
 	// New user form
 	let showNewUser = $state(false);
@@ -30,20 +51,27 @@
 	let newUserError = $state('');
 	let newUserSaving = $state(false);
 
+	// Delete confirmation (the safe choice, Cancel, has focus)
+	let pendingDelete = $state<AdminUser | null>(null);
+
 	// ── Activity ─────────────────────────────────────────────────────
-	let activity = $state<ActivityPage | null>(null);
-	let activityPage = $state(1);
-	let activityLoading = $state(false);
+	const ACTIVITY_PER_PAGE = 50;
 	let activityFilter = $state('');
+	let activityUser = $state('');
+	/** The filter the table shows (applied with Filter or Enter, as before). */
+	let applied = $state<{ action: string; user: string; n: number }>({ action: '', user: '', n: 0 });
+	let activityTotal = $state<number | null>(null);
 
 	// ── Init ─────────────────────────────────────────────────────────
-	onMount(async () => {
+	onMount(() => {
 		if (!$isAdmin) {
 			goto('/experiment');
 			return;
 		}
-		await loadUsers();
-		await loadActivity();
+		void loadUsers();
+		return registerCommands([
+			{ id: 'admin.new-user', title: 'New user…', group: 'File', run: openNewUser, enabled: () => $isAdmin }
+		]);
 	});
 
 	async function loadUsers() {
@@ -58,36 +86,45 @@
 		}
 	}
 
-	async function loadActivity(page = activityPage) {
-		activityLoading = true;
+	function applyActivityFilter() {
+		applied = { action: activityFilter.trim(), user: activityUser, n: applied.n + 1 };
+	}
+
+	async function act(what: string, run: () => Promise<unknown>) {
 		try {
-			activity = await adminGetActivity({
-				page,
-				per_page: 50,
-				action: activityFilter || undefined
-			});
-			activityPage = page;
-		} catch {
-			// silently ignore
-		} finally {
-			activityLoading = false;
+			await run();
+		} catch (e) {
+			showToast(apiErrorMessage(e, `Could not ${what}`), 'error');
 		}
-	}
-
-	async function toggleActive(user: AdminUser) {
-		await adminPatchUser(user.id, { is_active: !user.is_active });
 		await loadUsers();
 	}
 
-	async function toggleRole(user: AdminUser) {
-		await adminPatchUser(user.id, { role: user.role === 'admin' ? 'user' : 'admin' });
-		await loadUsers();
+	function toggleActive(user: AdminUser) {
+		return act('change the account status', () => adminPatchUser(user.id, { is_active: !user.is_active }));
 	}
 
-	async function removeUser(user: AdminUser) {
-		if (!confirm(`Delete user "${user.username}"? This cannot be undone.`)) return;
-		await adminDeleteUser(user.id);
-		await loadUsers();
+	function setRole(user: AdminUser, role: string) {
+		if (role === user.role) return;
+		return act('change the role', () => adminPatchUser(user.id, { role }));
+	}
+
+	function removeUser(user: AdminUser) {
+		pendingDelete = user;
+	}
+
+	async function confirmDelete() {
+		const user = pendingDelete;
+		pendingDelete = null;
+		if (!user) return;
+		await act('delete the user', () => adminDeleteUser(user.id));
+		if (selectedId === user.id) selectedId = null;
+	}
+
+	function openNewUser() {
+		activeTab = 'users';
+		showNewUser = true;
+		selectedId = null;
+		setTimeout(() => document.getElementById('nu-username')?.focus(), 0);
 	}
 
 	async function createUser(e: Event) {
@@ -110,15 +147,16 @@
 		}
 	}
 
-	function fmtDate(iso: string | null) {
-		if (!iso) return '—';
+	function fmtDate(iso: unknown) {
+		if (!iso || typeof iso !== 'string') return '—';
 		return new Date(iso).toLocaleString(undefined, {
 			year: 'numeric', month: 'short', day: 'numeric',
 			hour: '2-digit', minute: '2-digit'
 		});
 	}
 
-	function fmtDetail(json: string) {
+	function fmtDetail(json: unknown) {
+		if (typeof json !== 'string') return '';
 		try {
 			const obj = JSON.parse(json);
 			if (Object.keys(obj).length === 0) return '';
@@ -129,599 +167,314 @@
 			return json;
 		}
 	}
+
+	// ── Tables ───────────────────────────────────────────────────────
+	const userColumns: Column[] = [
+		{ id: 'username', label: 'Username', width: 140, mono: true },
+		{ id: 'email', label: 'Email', width: 200 },
+		{ id: 'role', label: 'Role', width: 70, tag: (v) => ({ tone: v === 'admin' ? 'accent' : 'muted', text: String(v) }) },
+		{ id: 'is_active', label: 'Status', width: 76, tag: (v) => (v ? { tone: 'ok', text: 'Active' } : { tone: 'bad', text: 'Inactive' }) },
+		{ id: 'created_at', label: 'Created', width: 150, mono: true, format: fmtDate },
+		{ id: 'last_login', label: 'Last login', width: 150, mono: true, format: fmtDate }
+	];
+	const userSource = $derived(arraySource(users as unknown as Row[], { keyOf: (r) => r.id as number }));
+	const userSelection = $derived(new Set(users.flatMap((u, i) => (u.id === selectedId ? [i] : []))));
+
+	const activityColumns: Column[] = [
+		{ id: 'timestamp', label: 'Time', width: 150, mono: true, format: fmtDate },
+		{ id: 'username', label: 'User', width: 120, mono: true },
+		{ id: 'action', label: 'Action', width: 150, mono: true },
+		{ id: 'resource', label: 'Resource', width: 180, mono: true },
+		{ id: 'detail_json', label: 'Detail', width: 320, format: fmtDetail },
+		{ id: 'ip_address', label: 'IP', width: 110, mono: true, format: (v) => (v ? String(v) : '—') }
+	];
+
+	// Every page of the existing endpoint, fetched as the table scrolls (was Prev / Next).
+	const activitySource = $derived.by(() => {
+		const { action, user, n } = applied;
+		return pagedSource(
+			async (page, perPage) => {
+				const res = await adminGetActivity({
+					page: page + 1,
+					per_page: perPage,
+					action: action || undefined,
+					user_id: user ? Number(user) : undefined
+				});
+				activityTotal = res.total;
+				return { rows: res.data as unknown as Row[], total: res.total, version: `${n}|${res.total}` };
+			},
+			{ perPage: ACTIVITY_PER_PAGE, keyOf: (r) => r.id as number }
+		);
+	});
+
+	const userOptions = $derived([{ value: '', label: 'All users' }, ...users.map((u) => ({ value: String(u.id), label: u.username }))]);
+	const roleOptions = [
+		{ value: 'user', label: 'User' },
+		{ value: 'admin', label: 'Admin' }
+	];
+
+	function tabKey(e: KeyboardEvent) {
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+		e.preventDefault();
+		activeTab = activeTab === 'users' ? 'activity' : 'users';
+		setTimeout(() => document.getElementById(`admin-tab-${activeTab}`)?.focus(), 0);
+	}
+
+	useContextBar(contextBar);
 </script>
 
 <svelte:head>
 	<title>CellQuant — Admin</title>
 </svelte:head>
 
-<div class="admin-page">
-	<div class="page-header">
-		<h2 class="page-title font-display">Administration</h2>
-		<div class="tab-bar">
-			<button
-				class="tab-btn font-ui"
-				class:active={activeTab === 'users'}
-				onclick={() => (activeTab = 'users')}
-			>
-				<Users size={15} />
-				Users
-			</button>
-			<button
-				class="tab-btn font-ui"
-				class:active={activeTab === 'activity'}
-				onclick={() => (activeTab = 'activity')}
-			>
-				<Activity size={15} />
-				Activity Log
-			</button>
-		</div>
-	</div>
-
-	<!-- ── Users tab ─────────────────────────────────────────────── -->
+{#snippet contextBar()}
 	{#if activeTab === 'users'}
-		<div class="section">
-			<div class="section-toolbar">
-				<span class="section-count font-mono">{users.length} users</span>
-				<button class="btn-primary font-ui" onclick={() => (showNewUser = !showNewUser)}>
-					<Plus size={14} />
-					Add User
-				</button>
-				<button class="btn-icon" onclick={loadUsers} title="Refresh">
-					<RefreshCw size={14} />
-				</button>
-			</div>
-
-			{#if showNewUser}
-				<form class="new-user-form" onsubmit={createUser}>
-					<h3 class="form-title font-ui">New User</h3>
-					{#if newUserError}
-						<div class="form-error font-ui">{newUserError}</div>
-					{/if}
-					<div class="form-row">
-						<div class="field">
-							<label class="field-label font-ui" for="nu-username">Username</label>
-							<input id="nu-username" class="field-input font-ui" type="text" bind:value={newUsername} required />
-						</div>
-						<div class="field">
-							<label class="field-label font-ui" for="nu-email">Email</label>
-							<input id="nu-email" class="field-input font-ui" type="email" bind:value={newEmail} required />
-						</div>
-						<div class="field">
-							<label class="field-label font-ui" for="nu-pass">Password</label>
-							<input id="nu-pass" class="field-input font-ui" type="password" bind:value={newPassword} required minlength="6" />
-						</div>
-						<div class="field">
-							<label class="field-label font-ui" for="nu-role">Role</label>
-							<select id="nu-role" class="field-input font-ui" bind:value={newRole}>
-								<option value="user">User</option>
-								<option value="admin">Admin</option>
-							</select>
-						</div>
-					</div>
-					<div class="form-actions">
-						<button type="submit" class="btn-primary font-ui" disabled={newUserSaving}>
-							{newUserSaving ? 'Creating…' : 'Create User'}
-						</button>
-						<button type="button" class="btn-ghost font-ui" onclick={() => (showNewUser = false)}>
-							Cancel
-						</button>
-					</div>
-				</form>
-			{/if}
-
-			{#if usersError}
-				<div class="error-msg font-ui">{usersError}</div>
-			{:else if usersLoading}
-				<div class="loading-msg font-ui">Loading users…</div>
-			{:else}
-				<div class="table-wrap">
-					<table class="data-table">
-						<thead>
-							<tr>
-								<th class="font-ui">Username</th>
-								<th class="font-ui">Email</th>
-								<th class="font-ui">Role</th>
-								<th class="font-ui">Status</th>
-								<th class="font-ui">Created</th>
-								<th class="font-ui">Last Login</th>
-								<th class="font-ui">Actions</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each users as user}
-								<tr class:inactive={!user.is_active}>
-									<td class="font-mono cell-username">{user.username}</td>
-									<td class="font-ui cell-email">{user.email}</td>
-									<td>
-										<span class="badge font-ui" class:badge-admin={user.role === 'admin'}>
-											{user.role}
-										</span>
-									</td>
-									<td>
-										<span class="badge font-ui" class:badge-active={user.is_active} class:badge-inactive={!user.is_active}>
-											{user.is_active ? 'Active' : 'Inactive'}
-										</span>
-									</td>
-									<td class="font-mono cell-date">{fmtDate(user.created_at)}</td>
-									<td class="font-mono cell-date">{fmtDate(user.last_login)}</td>
-									<td class="cell-actions">
-										<button
-											class="action-btn font-ui"
-											onclick={() => toggleRole(user)}
-											title={user.role === 'admin' ? 'Demote to user' : 'Promote to admin'}
-										>
-											<ShieldCheck size={14} />
-										</button>
-										<button
-											class="action-btn font-ui"
-											onclick={() => toggleActive(user)}
-											title={user.is_active ? 'Deactivate' : 'Activate'}
-										>
-											<UserX size={14} />
-										</button>
-										<button
-											class="action-btn action-danger font-ui"
-											onclick={() => removeUser(user)}
-											title="Delete user"
-										>
-											<Trash2 size={14} />
-										</button>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			{/if}
-		</div>
+		<span class="ctx-count">{users.length} users</span>
+		<span class="ctx-spacer"></span>
+		<Button icon={RefreshCw} onclick={loadUsers}>Refresh</Button>
+		<Button variant="primary" icon={Plus} onclick={openNewUser} data-testid="admin-new-user">New user…</Button>
+	{:else}
+		<CtxItem label="User">
+			<Select label="Filter by user" value={activityUser} options={userOptions} onchange={(v) => (activityUser = v)} />
+		</CtxItem>
+		<CtxItem label="Action">
+			<TextField
+				label="Filter by action"
+				placeholder="Filter by action…"
+				value={activityFilter}
+				oninput={(v) => (activityFilter = v)}
+				onkeydown={(e) => e.key === 'Enter' && applyActivityFilter()}
+				data-testid="admin-activity-filter"
+			/>
+		</CtxItem>
+		<Button icon={Filter} onclick={applyActivityFilter}>Filter</Button>
+		{#if activityTotal !== null}<span class="ctx-count">{activityTotal} entries</span>{/if}
+		<span class="ctx-spacer"></span>
+		<Button icon={RefreshCw} onclick={applyActivityFilter}>Refresh</Button>
 	{/if}
+{/snippet}
 
-	<!-- ── Activity tab ─────────────────────────────────────────── -->
-	{#if activeTab === 'activity'}
-		<div class="section">
-			<div class="section-toolbar">
-				<input
-					class="filter-input font-ui"
-					type="text"
-					placeholder="Filter by action…"
-					bind:value={activityFilter}
-					onkeydown={(e) => e.key === 'Enter' && loadActivity(1)}
-				/>
-				<button class="btn-primary font-ui" onclick={() => loadActivity(1)}>Filter</button>
-				<button class="btn-icon" onclick={() => loadActivity(1)} title="Refresh">
-					<RefreshCw size={14} />
-				</button>
-				{#if activity}
-					<span class="section-count font-mono">{activity.total} entries</span>
-				{/if}
+<Workspace id="admin">
+	<div class="doc-tabs" role="tablist" aria-label="Administration">
+		<button
+			id="admin-tab-users"
+			role="tab"
+			class="doc-tab"
+			aria-selected={activeTab === 'users'}
+			aria-controls="admin-panel"
+			tabindex={activeTab === 'users' ? 0 : -1}
+			onclick={() => (activeTab = 'users')}
+			onkeydown={tabKey}
+		><Users size={12} aria-hidden="true" />Users</button>
+		<button
+			id="admin-tab-activity"
+			role="tab"
+			class="doc-tab"
+			aria-selected={activeTab === 'activity'}
+			aria-controls="admin-panel"
+			tabindex={activeTab === 'activity' ? 0 : -1}
+			onclick={() => (activeTab = 'activity')}
+			onkeydown={tabKey}
+		><Activity size={12} aria-hidden="true" />Activity</button>
+	</div>
+	<div class="tab-body" id="admin-panel" role="tabpanel" aria-labelledby="admin-tab-{activeTab}">
+		{#if activeTab === 'users'}
+			<WorkspaceDock id="admin" sides={['inspector']}>
+				<DockColumn id="centre" fill label="Users">
+					<Panel id="users" title="Users" meta="{users.length} accounts" data-testid="admin-users">
+						<PanelState
+							state={usersError ? 'error' : usersLoading && users.length === 0 ? 'loading' : 'ready'}
+							error={usersError}
+							onretry={loadUsers}
+						>
+							<VirtualTable
+								id="admin.users"
+								label="Users"
+								columns={userColumns}
+								source={userSource}
+								selection={userSelection}
+								onselect={(_s, active) => {
+									selectedId = users[active]?.id ?? null;
+									showNewUser = false;
+								}}
+								data-testid="admin-users-table"
+							/>
+						</PanelState>
+					</Panel>
+					<!-- ═══ SLOT: the "AI assistant" admin section (desktop/ai-assistant branch,
+					     AdminAISection.svelte, kb control "admin.ai") mounts here as a Panel
+					     under Users. Nothing is rendered until that branch merges. ═══ -->
+					<div class="slot" data-slot="admin-ai" data-cq-control="admin.ai" hidden></div>
+				</DockColumn>
+				<DockColumn id="inspector" size={300} min={260} max={420} collapsible label="Inspector">
+					<Panel id="inspector" title={showNewUser ? 'New user' : 'Inspector'} meta={selected && !showNewUser ? selected.username : undefined} data-testid="admin-inspector">
+						<div class="inspector">
+							{#if showNewUser}
+								<form class="new-user" onsubmit={createUser}>
+									{#if newUserError}<p class="form-error" role="alert">{newUserError}</p>{/if}
+									<KeyValue>
+										<KVRow key="Username"><input id="nu-username" class="field" type="text" bind:value={newUsername} required autocomplete="off" /></KVRow>
+										<KVRow key="Email"><input id="nu-email" class="field" type="email" bind:value={newEmail} required autocomplete="off" /></KVRow>
+										<KVRow key="Password"><input id="nu-pass" class="field" type="password" bind:value={newPassword} required minlength="6" autocomplete="new-password" /></KVRow>
+										<KVRow key="Role">
+											<Select id="nu-role" label="Role" value={newRole} options={roleOptions} onchange={(v) => (newRole = v as 'user' | 'admin')} />
+										</KVRow>
+									</KeyValue>
+									<div class="actions">
+										<Button type="button" variant="ghost" onclick={() => (showNewUser = false)}>Cancel</Button>
+										<Button type="submit" variant="primary" disabled={newUserSaving}>{newUserSaving ? 'Creating…' : 'Create user'}</Button>
+									</div>
+								</form>
+							{:else if selected}
+								<KeyValue>
+									<KVRow key="Username" mono>{selected.username}</KVRow>
+									<KVRow key="Email">{selected.email}</KVRow>
+									<KVRow key="Role">
+										<Select label="Role of {selected.username}" value={selected.role} options={roleOptions} onchange={(v) => setRole(selected, v)} />
+									</KVRow>
+									<KVRow key="Active">
+										<Switch label={selected.is_active ? 'Active' : 'Inactive'} checked={selected.is_active} onchange={() => toggleActive(selected)} />
+									</KVRow>
+									<KVRow key="Created" mono>{fmtDate(selected.created_at)}</KVRow>
+									<KVRow key="Last login" mono>{fmtDate(selected.last_login)}</KVRow>
+								</KeyValue>
+								<div class="actions">
+									<Button
+										variant="danger"
+										icon={Trash2}
+										onclick={() => removeUser(selected)}
+										disabled={selected.username === $authUser?.username}
+										title={selected.username === $authUser?.username ? 'You cannot delete your own account' : undefined}
+										data-testid="admin-delete-user"
+									>Delete user…</Button>
+								</div>
+							{:else}
+								<p class="hint">Select a user to change their role or status, or add a new user.</p>
+								<div class="actions start"><Button icon={Plus} onclick={openNewUser}>New user…</Button></div>
+							{/if}
+						</div>
+					</Panel>
+				</DockColumn>
+			</WorkspaceDock>
+		{:else}
+			<div class="activity">
+				<Panel id="activity" title="Activity" meta={activityTotal !== null ? `${activityTotal} entries` : undefined} data-testid="admin-activity">
+					{#key activitySource}
+						<VirtualTable id="admin.activity" label="Activity" columns={activityColumns} source={activitySource} data-testid="admin-activity-table">
+							{#snippet empty()}<p class="hint">No activity matches this filter.</p>{/snippet}
+						</VirtualTable>
+					{/key}
+				</Panel>
 			</div>
+		{/if}
+	</div>
+</Workspace>
 
-			{#if activityLoading}
-				<div class="loading-msg font-ui">Loading…</div>
-			{:else if activity}
-				<div class="table-wrap">
-					<table class="data-table">
-						<thead>
-							<tr>
-								<th class="font-ui">Time</th>
-								<th class="font-ui">User</th>
-								<th class="font-ui">Action</th>
-								<th class="font-ui">Resource</th>
-								<th class="font-ui">Detail</th>
-								<th class="font-ui">IP</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each activity.data as row}
-								<tr>
-									<td class="font-mono cell-date">{fmtDate(row.timestamp)}</td>
-									<td class="font-mono cell-username">{row.username}</td>
-									<td>
-										<span class="action-chip font-mono">{row.action}</span>
-									</td>
-									<td class="font-mono cell-resource">{row.resource}</td>
-									<td class="font-ui cell-detail">{fmtDetail(row.detail_json)}</td>
-									<td class="font-mono cell-ip">{row.ip_address || '—'}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-
-				<!-- Pagination -->
-				{#if activity.total > activity.per_page}
-					<div class="pagination">
-						<button
-							class="btn-ghost font-ui"
-							disabled={activityPage <= 1}
-							onclick={() => loadActivity(activityPage - 1)}
-						>
-							← Prev
-						</button>
-						<span class="page-info font-mono">
-							Page {activityPage} / {Math.ceil(activity.total / activity.per_page)}
-						</span>
-						<button
-							class="btn-ghost font-ui"
-							disabled={activityPage >= Math.ceil(activity.total / activity.per_page)}
-							onclick={() => loadActivity(activityPage + 1)}
-						>
-							Next →
-						</button>
-					</div>
-				{/if}
-			{/if}
-		</div>
-	{/if}
-</div>
+<ConfirmDialog
+	open={pendingDelete !== null}
+	title="Delete user?"
+	message={pendingDelete ? `Delete user "${pendingDelete.username}"? This cannot be undone.` : ''}
+	actions={[
+		{ label: 'Cancel', variant: 'secondary', onclick: () => (pendingDelete = null) },
+		{ label: 'Delete user', variant: 'primary', onclick: confirmDelete }
+	]}
+/>
 
 <style>
-	.admin-page {
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-		max-width: 1200px;
+	.ctx-count {
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		flex: none;
 	}
-
-	.page-header {
+	.ctx-spacer {
+		flex: 1;
+	}
+	.doc-tabs {
 		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: var(--cq-h-doc);
+		padding: 0 4px;
+		background: var(--cq-p0);
+		border-bottom: 1px solid var(--cq-gutter);
+		flex: none;
+	}
+	.doc-tab {
+		display: inline-flex;
 		align-items: center;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 12px;
+		gap: 5px;
+		height: 24px;
+		padding: 0 12px;
+		border: 0;
+		border-radius: var(--cq-r-md) var(--cq-r-md) 0 0;
+		background: var(--cq-p1);
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-base);
+		cursor: default;
+		user-select: none;
 	}
-
-	.page-title {
-		font-size: 22px;
-		font-weight: 700;
-		color: var(--accent);
-		margin: 0;
-	}
-
-	:global(.dark) .page-title {
-		font-weight: 400;
-		font-size: 18px;
-	}
-
-	.tab-bar {
-		display: flex;
-		gap: 4px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 3px;
-	}
-
-	.tab-btn {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		background: none;
-		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		cursor: pointer;
-		font-size: 13px;
+	.doc-tab[aria-selected='true'] {
+		background: var(--cq-bg);
+		color: var(--cq-ink);
 		font-weight: 500;
-		padding: 7px 14px;
-		transition: all var(--transition-fast);
 	}
-
-	.tab-btn.active {
-		background: var(--bg-elevated);
-		color: var(--accent);
-		box-shadow: var(--shadow-dropdown);
+	.doc-tab:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
 	}
-
-	.section {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-card);
-		overflow: hidden;
-	}
-
-	:global(.dark) .section {
-		box-shadow: none;
-	}
-
-	.section-toolbar {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 14px 16px;
-		border-bottom: 1px solid var(--border);
-		flex-wrap: wrap;
-	}
-
-	.section-count {
-		font-size: 12px;
-		color: var(--text-muted);
-		margin-left: auto;
-	}
-
-	.btn-primary {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		background: var(--accent);
-		border: none;
-		border-radius: var(--radius-sm);
-		color: #fff;
-		cursor: pointer;
-		font-size: 12px;
-		font-weight: 600;
-		padding: 7px 14px;
-		transition: background var(--transition-fast);
-	}
-
-	.btn-primary:hover:not(:disabled) {
-		background: var(--accent-hover);
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.55;
-		cursor: not-allowed;
-	}
-
-	.btn-ghost {
-		background: none;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		cursor: pointer;
-		font-size: 12px;
-		padding: 7px 14px;
-		transition: all var(--transition-fast);
-	}
-
-	.btn-ghost:hover:not(:disabled) {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.btn-ghost:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	.btn-icon {
-		background: none;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 7px;
-		transition: all var(--transition-fast);
-	}
-
-	.btn-icon:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	/* New user form */
-	.new-user-form {
-		padding: 16px;
-		background: var(--bg-sunken);
-		border-bottom: 1px solid var(--border);
+	.tab-body {
+		flex: 1;
+		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
 	}
-
-	.form-title {
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0;
-	}
-
-	.form-error {
-		background: var(--error-soft);
-		border: 1px solid var(--error);
-		border-radius: var(--radius-sm);
-		color: var(--error);
-		font-size: 12px;
-		padding: 8px 12px;
-	}
-
-	.form-row {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-		gap: 12px;
-	}
-
-	.form-actions {
+	.activity {
+		flex: 1;
+		min-height: 0;
 		display: flex;
-		gap: 8px;
+		flex-direction: column;
+		background: var(--cq-gutter);
 	}
-
+	.inspector {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
 	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.field-label {
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-
-	.field-input {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 13px;
-		outline: none;
-		padding: 8px 10px;
-		transition: border-color var(--transition-fast);
-	}
-
-	.field-input:focus {
-		border-color: var(--accent);
-	}
-
-	/* Table */
-	.table-wrap {
-		overflow-x: auto;
-	}
-
-	.data-table {
-		border-collapse: collapse;
 		width: 100%;
-		font-size: 13px;
+		height: var(--cq-h-control);
+		padding: 0 7px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p0);
+		color: var(--cq-ink);
+		font-size: var(--cq-fs-base);
+		color-scheme: dark;
 	}
-
-	.data-table th {
-		background: var(--bg-sunken);
-		border-bottom: 2px solid var(--border);
-		color: var(--text-muted);
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.05em;
-		padding: 10px 14px;
-		text-align: left;
-		text-transform: uppercase;
-		white-space: nowrap;
+	.field:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: 1px;
 	}
-
-	.data-table td {
-		border-bottom: 1px solid var(--border);
-		color: var(--text);
-		padding: 10px 14px;
-		vertical-align: middle;
-	}
-
-	.data-table tr:last-child td {
-		border-bottom: none;
-	}
-
-	.data-table tr:hover td {
-		background: var(--bg-hover);
-	}
-
-	.data-table tr.inactive td {
-		opacity: 0.5;
-	}
-
-	/* Cells */
-	.cell-username { font-size: 12px; font-weight: 500; }
-	.cell-email { font-size: 12px; color: var(--text-muted); }
-	.cell-date { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
-	.cell-resource { font-size: 11px; color: var(--text-muted); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.cell-detail { font-size: 11px; color: var(--text-muted); max-width: 240px; }
-	.cell-ip { font-size: 11px; color: var(--text-faint); }
-	.cell-actions { display: flex; gap: 4px; align-items: center; }
-
-	/* Badges */
-	.badge {
-		background: var(--bg-sunken);
-		border-radius: var(--radius-pill);
-		color: var(--text-muted);
-		display: inline-block;
-		font-size: 10px;
-		font-weight: 600;
-		letter-spacing: 0.06em;
-		padding: 2px 8px;
-		text-transform: uppercase;
-	}
-
-	.badge-admin {
-		background: var(--accent-soft);
-		color: var(--accent);
-	}
-
-	.badge-active {
-		background: var(--success-soft);
-		color: var(--success);
-	}
-
-	.badge-inactive {
-		background: var(--error-soft);
-		color: var(--error);
-	}
-
-	.action-chip {
-		background: var(--bg-sunken);
-		border-radius: var(--radius-sm);
-		font-size: 11px;
-		padding: 2px 7px;
-		color: var(--text);
-	}
-
-	/* Action buttons */
-	.action-btn {
-		background: none;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		cursor: pointer;
+	.actions {
 		display: flex;
-		align-items: center;
-		padding: 5px;
-		transition: all var(--transition-fast);
+		justify-content: flex-end;
+		gap: var(--cq-s3);
+		padding: var(--cq-s4) 8px;
 	}
-
-	.action-btn:hover {
-		border-color: var(--accent);
-		color: var(--accent);
+	.actions.start {
+		justify-content: flex-start;
 	}
-
-	.action-btn.action-danger:hover {
-		border-color: var(--error);
-		color: var(--error);
+	.hint {
+		margin: 0;
+		padding: var(--cq-s5) 8px;
+		color: var(--cq-faint-aa);
 	}
-
-	/* Filter */
-	.filter-input {
-		background: var(--bg-sunken);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 13px;
-		outline: none;
-		padding: 7px 10px;
-		transition: border-color var(--transition-fast);
-		width: 200px;
+	.form-error {
+		margin: var(--cq-s4) 8px 0;
+		color: var(--cq-bad);
 	}
-
-	.filter-input:focus {
-		border-color: var(--accent);
-	}
-
-	/* Pagination */
-	.pagination {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		justify-content: center;
-		padding: 14px 16px;
-		border-top: 1px solid var(--border);
-	}
-
-	.page-info {
-		font-size: 11px;
-		color: var(--text-muted);
-	}
-
-	/* Misc */
-	.loading-msg, .error-msg {
-		font-size: 13px;
-		color: var(--text-muted);
-		padding: 24px 16px;
-		text-align: center;
-	}
-
-	.error-msg {
-		color: var(--error);
+	.slot[hidden] {
+		display: none;
 	}
 </style>
