@@ -250,6 +250,44 @@ def test_an_import_never_holds_every_decoded_roi(tmp_path):
     assert current < 16 << 20, f"{current >> 20} MB retained"
 
 
+def test_a_zip_bomb_is_read_only_until_it_shows_itself(tmp_path):
+    """The final review's probe, scaled: a few hundred kB of zip that would expand
+    to 1 GB. Reading stops once 64 MB have come out at over 100x the compressed
+    bytes, and the rest is reported, not read."""
+    n = (16 << 20) // 4 - 64
+    zp = tmp_path / "bomb RoiSet.zip"
+    entry = _big_polygon_entry(n)
+    with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(64):                     # 64 x 16 MB = 1 GB expanded
+            zf.writestr(f"big {i}.roi", entry)
+    assert zp.stat().st_size < 2_500_000
+    skipped: list[str] = []
+    t0 = time.perf_counter()
+    rois = load_roiset(zp, skipped)
+    elapsed = time.perf_counter() - t0
+    # Five entries (80 MB) are read before the ratio is checked against 64 MB.
+    stop = [s for s in skipped if "ROIs not read: the file expands" in s]
+    assert stop == ["59 ROIs not read: the file expands to more than 100 times its size "
+                    "in the zip (a damaged or hostile file)"], skipped
+    assert len(rois) + len(skipped) - 1 == 5
+    assert elapsed < 20, elapsed
+
+
+def test_an_ordinary_roiset_is_never_taken_for_a_zip_bomb(tmp_path):
+    """CellQuant's own RoiSet of many cells deflates a few times, never 100x."""
+    m = np.zeros((600, 600), np.uint16)
+    k = 0
+    for y in range(0, 600, 12):
+        for x in range(0, 600, 12):
+            k += 1
+            m[y + 1:y + 10, x + 1:x + 10 - (k % 4)] = k
+    _, zp, _ = write_own_roiset(tmp_path, m)
+    skipped: list[str] = []
+    rois = load_roiset(zp, skipped)
+    assert skipped == []
+    assert len(rois) == k
+
+
 # ── (b) a sidecar that cannot be read never blocks RoiSet writes ──────────
 
 

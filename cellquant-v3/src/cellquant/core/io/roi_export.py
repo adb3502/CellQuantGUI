@@ -320,6 +320,10 @@ _CURVE_STEPS = 8
 MAX_ROI_BYTES = 16 << 20            # one .roi (4 M integer or 1.3 M sub-pixel vertices)
 MAX_ZIP_ENTRIES = 500_000           # entries in a RoiSet.zip
 MAX_ZIP_TOTAL_BYTES = 1 << 30       # .roi bytes read from one zip, in total
+# A zip whose entries expand far beyond their compressed size (a zip bomb) is
+# read only until this much has come out of it: real RoiSets deflate 2-10x.
+MAX_ZIP_EXPANSION_BYTES = 64 << 20  # expanded bytes read before the ratio is checked
+MAX_ZIP_EXPANSION_RATIO = 100       # expanded / compressed, over the entries read so far
 MAX_PATH_SEGMENTS = 4_000_000       # segments in one composite path
 
 
@@ -701,6 +705,7 @@ def iter_roiset(
             if len(infos) > MAX_ZIP_ENTRIES:
                 raise ValueError(f"{path.name} holds too many entries")
             total = 0
+            packed = 0
             for k, info in enumerate(infos):
                 if info.is_dir() or not info.filename.lower().endswith('.roi'):
                     continue
@@ -709,6 +714,13 @@ def iter_roiset(
                     if skipped is not None:
                         skipped.append(f"{entry}: larger than {MAX_ROI_BYTES >> 20} MB")
                     continue
+                if total > MAX_ZIP_EXPANSION_BYTES and total > MAX_ZIP_EXPANSION_RATIO * max(1, packed):
+                    if skipped is not None:
+                        rest = sum(1 for i in infos[k:] if i.filename.lower().endswith('.roi'))
+                        skipped.append(f"{rest} ROIs not read: the file expands to more than "
+                                       f"{MAX_ZIP_EXPANSION_RATIO} times its size in the zip "
+                                       f"(a damaged or hostile file)")
+                    break
                 if total + info.file_size > MAX_ZIP_TOTAL_BYTES:
                     if skipped is not None:
                         rest = sum(1 for i in infos[k:] if i.filename.lower().endswith('.roi'))
@@ -726,6 +738,7 @@ def iter_roiset(
                         skipped.append(f"{entry}: damaged in the zip ({type(exc).__name__}: {exc})")
                     continue
                 total += len(data)
+                packed += info.compress_size
                 if len(data) != info.file_size:
                     if skipped is not None:
                         skipped.append(f"{entry}: its size in the zip is wrong")
