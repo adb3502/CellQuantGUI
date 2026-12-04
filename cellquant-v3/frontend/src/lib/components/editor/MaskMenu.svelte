@@ -10,6 +10,7 @@
 	 */
 	import { SlidersHorizontal } from 'lucide-svelte';
 	import { editor } from '$lib/editor/state';
+	import { isKey } from '$lib/editor/keys';
 	import {
 		buildMenuOp,
 		LARGE_IMAGE_PIXELS,
@@ -44,7 +45,7 @@
 	}
 
 	function onKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && open) {
+		if (open && isKey(e, 'close-menu')) {
 			e.preventDefault();
 			e.stopPropagation(); // not "clear the selection"
 			close(true);

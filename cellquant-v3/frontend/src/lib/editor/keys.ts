@@ -51,6 +51,7 @@ export type EditorAction =
 	| 'leave-cell-stepping'
 	| 'next-kind'
 	| 'prev-kind'
+	| 'close-menu'
 	| `toggle-channel-${number}`;
 
 /** Moving between cells, images and conditions: the editor page runs these, not the canvas. */
@@ -89,14 +90,15 @@ export interface KeyBinding {
 	/**
 	 * Only in this mode (the caller says which: `actionFor`'s `ctx.mode`):
 	 * - `cell-stepping`: focus on the image, after Tab with a cell selected; Esc ends it;
-	 * - `cell-list`: focus in the cell list (a listbox: Tab leaves it as usual).
+	 * - `cell-list`: focus in the cell list (a listbox: Tab leaves it as usual);
+	 * - `menu`: focus in an open Mask or ImageJ menu (the menu reads its keys with {@link isKey}).
 	 * Rows without a mode match in every mode.
 	 */
 	mode?: KeyMode;
 	label: string;
 }
 
-export type KeyMode = 'cell-stepping' | 'cell-list';
+export type KeyMode = 'cell-stepping' | 'cell-list' | 'menu';
 
 /** Pointer gestures and modifiers, for the shortcut sheet beside {@link KEYMAP}. */
 export const POINTER_NOTES: readonly { gesture: string; label: string }[] = [
@@ -114,6 +116,7 @@ const channelKeys: KeyBinding[] = Array.from({ length: 9 }, (_, i) => ({
 
 export const KEYMAP: readonly KeyBinding[] = [
 	{ keys: 'Enter', action: 'close-shape', when: 'shape', byTool: true, label: 'Draw: close the cell being drawn' },
+	{ keys: 'Esc', action: 'close-menu', mode: 'menu', label: 'Mask or ImageJ menu: close it (focus goes back to its button)' },
 	{ keys: 'Esc', action: 'cancel-shape', when: 'shape', byTool: true, label: 'Draw or split: cancel the shape in progress' },
 	{ keys: 'Space', action: 'pan-hold', label: 'Hold and drag to pan' },
 	{ keys: 'F', action: 'fit', label: 'Fit the image to the window' },

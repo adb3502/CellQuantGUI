@@ -100,15 +100,17 @@ impl EditorHost {
     /// ids). `Add`: the imported ids are offset by the mask's largest id and
     /// written over existing pixels (the later one wins).
     ///
-    /// Refused like every edit for a view-only, preview or tracked store, and
-    /// while another operation runs on the image; the store is saved first
-    /// (a store in conflict refuses), the engine combines the file with the
+    /// Refused by the edit gate ([`EditorHost::edit_gate`], before the path
+    /// is looked at) like every edit: a tracked, view-only or preview store,
+    /// another operation or import running on the image, a save conflict
+    /// waiting for the person; the store is saved first (a conflict found by
+    /// that save refuses too), the engine combines the file with the
     /// committed mask (or, when the image has no mask file yet, an empty one
     /// of the image's size), and the staged result goes through
     /// [`check_staged`] and [`ops::apply_staged`] exactly as a menu
     /// operation's does.
     pub fn import_rois(&self, handle: u32, path: &str, mode: ImportMode) -> Result<EditResult, EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle, Gate::Edit)?;
         let src = PathBuf::from(path);
         let ext_ok = src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("roi") || e.eq_ignore_ascii_case("zip"));
         if !src.is_absolute() || !ext_ok {
@@ -245,11 +247,15 @@ impl EditorHost {
     /// `Fiji <image> <RoiSet.zip>` detached. For a time-lapse the image is
     /// the time-lapse file, never the projection.
     ///
-    /// The program is never named by the caller. Refused for a store that may
-    /// not be edited (it has no RoiSet path); `NotFound` when no Fiji is kept
-    /// or found; `Invalid` when the kept program may not be started.
+    /// The program is never named by the caller. Refused by the edit gate
+    /// ([`EditorHost::edit_gate`], before Fiji is looked for or asked about):
+    /// a store that may not be edited (it has no RoiSet path), a Mask-menu
+    /// operation or ROI import running on the image (the RoiSet would miss
+    /// its result), a save conflict waiting for the person (the RoiSet would
+    /// be written from a mask that is not what they see); `NotFound` when no
+    /// Fiji is kept or found; `Invalid` when the kept program may not be started.
     pub fn open_in_fiji(&self, handle: u32) -> Result<(), EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle, Gate::Edit)?;
         let prepared = &store.prepared;
         let roiset = prepared
             .roiset_path

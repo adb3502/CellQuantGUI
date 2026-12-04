@@ -510,7 +510,8 @@
 	 */
 	export function importRois(path: string, mode: 'replace' | 'add') {
 		if (!info || handle === null) return;
-		if (refuseViewOnly(true) || refuseWhileOperating(true)) return;
+		// The edit gate, in Rust's order: view-only, an operation running, a save conflict.
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 		const h = handle;
 		editor.update((s) => ({ ...s, opRunning: 'import' }));
 		const run = () => importRoisCall(h, path, mode).then((r) => ({ r }));
@@ -519,10 +520,14 @@
 		});
 	}
 
-	/** Save, then write this image's RoiSet whatever its size (Write RoiSet). */
+	/**
+	 * Save, then write this image's RoiSet whatever its size (Write RoiSet).
+	 * Through the edit gate: not while an operation runs (the RoiSet would miss
+	 * its result) or a save conflict waits (it would not be the mask on screen).
+	 */
 	export async function writeRoisetNow(): Promise<void> {
 		if (!info || handle === null || !openKey) return;
-		if (refuseViewOnly(true)) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 		const ref = JSON.parse(openKey) as ImageRef;
 		try {
 			await save(handle);
@@ -538,7 +543,8 @@
 	/** Open this image with its RoiSet in Fiji (the program the desktop app keeps). Rejects as an EditorError. */
 	export function openInFiji(): Promise<void> {
 		if (!info || handle === null) return Promise.reject(toEditorError({ kind: 'NotFound', message: 'No image is open' }));
-		if (refuseViewOnly(true)) return Promise.resolve();
+		// Rust refuses in the same order (EditorHost::open_in_fiji goes through the edit gate).
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
 		return openInFijiCall(handle);
 	}
 

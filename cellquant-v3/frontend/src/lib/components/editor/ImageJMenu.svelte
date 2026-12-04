@@ -10,6 +10,7 @@
 	 */
 	import { Microscope } from 'lucide-svelte';
 	import { editor } from '$lib/editor/state';
+	import { isKey } from '$lib/editor/keys';
 	import { chooseFiji, fijiStatus, type FijiStatus } from '$lib/editor/core';
 	import { forgetLegacyFijiPath, pickRoiFile, ROI_FILTERS, roisetStatus } from '$lib/editor/imagej';
 	import { toEditorError } from '$lib/editor/protocol';
@@ -147,7 +148,7 @@
 	}
 
 	function onKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && open) {
+		if (open && isKey(e, 'close-menu')) {
 			e.preventDefault();
 			e.stopPropagation(); // not "clear the selection"
 			close(true);

@@ -130,6 +130,10 @@ impl EngineApi for Engine {
     fn commit(&self, req: &CommitRequest) -> Result<Committed, EditorError> {
         self.commits.fetch_add(1, Ordering::SeqCst);
         let tmp = self.mask.with_file_name(&req.tmp_name);
+        // As the real engine: a mask replaced outside the editor is a conflict.
+        if !req.force && fingerprint_of(&self.mask).unwrap() != req.base_fingerprint {
+            return Err(EditorError::Conflict("The mask was changed outside the editor since it was opened".into()));
+        }
         std::fs::rename(&tmp, &self.mask).unwrap();
         Ok(Committed { fingerprint: fingerprint_of(&self.mask).unwrap().unwrap(), n_cells: 0, saved_at: "2026-12-02T10:00:00+00:00".into() })
     }
@@ -826,4 +830,70 @@ fn open_in_fiji_refuses_a_preview_of_an_editable_mask_first() {
 fn fiji_names_are_checked() {
     assert!(fiji::is_fiji_name("fiji-windows-x64.exe") && fiji::is_fiji_name("ImageJ-win64.exe"));
     assert!(!fiji::is_fiji_name("cmd.exe"));
+}
+
+// ── the one edit gate (integration of Task 12 with the editor fixes) ──
+
+/// While an import runs on the image (it holds the image's operation flag),
+/// the edit gate refuses everything else that changes the mask or writes its
+/// RoiSet: an edit, an undo, a second import and Open in Fiji (which would
+/// write the RoiSet from the mask without the import). Nothing is launched.
+#[test]
+fn while_an_import_runs_edits_a_second_import_and_open_in_fiji_are_refused() {
+    use cellquant_desktop_lib::editor::OP_RUNNING;
+    let f = fixture(true);
+    let exe = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
+    f.choose(&exe);
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![2] }).unwrap();
+    let (host, handle, roi) = (f.host.clone(), f.handle, f.roi_file.to_str().unwrap().to_string());
+    let seen: Arc<Mutex<Vec<(&'static str, Result<(), EditorError>)>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    let rois = imported();
+    f.on_import(move |e, req| {
+        let mut r = record.lock().unwrap();
+        r.push(("fiji", host.open_in_fiji(handle)));
+        r.push(("edit", host.edit(handle, &EditOp::Delete { ids: vec![1] }).map(drop)));
+        r.push(("undo", host.undo(handle).map(drop)));
+        r.push(("import", host.import_rois(handle, &roi, ImportMode::Add).map(drop)));
+        drop(r);
+        e.combine(req, &rois, 2)
+    });
+    let result = f.import(ImportMode::Add).unwrap();
+    assert!(result.meta.edit_id > 0, "the import itself applied");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    for (what, r) in seen.iter() {
+        assert!(matches!(r, Err(EditorError::Invalid(m)) if m == OP_RUNNING), "{what}: {r:?}");
+    }
+    assert!(f.launches().is_empty(), "Fiji was not started");
+    assert!(f.engine.roisets.lock().unwrap().is_empty(), "no RoiSet was written");
+    assert_eq!(f.engine.imports.lock().unwrap().len(), 1, "the second import never reached the engine");
+    assert_eq!(f.labels().at(15, 15), 1, "the refused delete changed nothing");
+    // Undo takes back the import, then the delete made before it.
+    f.host.undo(f.handle).unwrap();
+    assert_eq!(f.labels().at(15, 15), 1);
+    assert_eq!(f.labels().at(310, 110), 0);
+}
+
+/// A save conflict waiting for the person: Open in Fiji is refused with the
+/// gate's reason before Fiji is looked for (no dialog, no RoiSet, no launch),
+/// and an import is refused without the engine being asked.
+#[test]
+fn a_store_in_conflict_refuses_open_in_fiji_and_import() {
+    use cellquant_desktop_lib::editor::IN_CONFLICT;
+    let f = fixture(true);
+    let exe = f.fake_fiji("Fiji.app", "fiji-windows-x64.exe");
+    f.choose(&exe);
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![2] }).unwrap();
+    // The mask file is replaced outside the editor: the next save is a conflict.
+    write_mask(&f.engine.mask, &Labels::new().rect((100, 100, 140, 140), 7));
+    assert!(f.host.save(f.handle).is_err(), "the save finds the conflict");
+    let err = f.host.open_in_fiji(f.handle).unwrap_err();
+    assert!(matches!(&err, EditorError::ViewOnly(m) if m == IN_CONFLICT), "{err:?}");
+    assert_eq!(f.questions(), vec![CHOOSE_TITLE.to_string()], "Fiji was not asked about again");
+    assert!(f.engine.roisets.lock().unwrap().is_empty());
+    assert!(f.launches().is_empty());
+    f.engine_imports(imported());
+    assert!(matches!(f.import(ImportMode::Add), Err(EditorError::ViewOnly(m)) if m == IN_CONFLICT));
+    assert!(f.engine.imports.lock().unwrap().is_empty(), "the engine was not asked");
 }

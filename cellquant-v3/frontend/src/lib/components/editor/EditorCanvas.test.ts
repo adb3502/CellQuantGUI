@@ -17,6 +17,8 @@ const core = vi.hoisted(() => ({
 	undo: vi.fn(),
 	redo: vi.fn(),
 	runOp: vi.fn(),
+	importRois: vi.fn(),
+	openInFiji: vi.fn(),
 	endStroke: vi.fn(),
 	save: vi.fn(),
 	onSaveEvent: vi.fn(async () => () => {})
@@ -404,6 +406,42 @@ describe('EditorCanvas', () => {
 		expect(said).toEqual(['The mask was changed outside the editor: choose Keep my edits or Discard before editing it further']);
 		saveStates.set(new Map());
 		editor.update((s) => ({ ...s, tool: 'select' }));
+		unmount(app);
+	});
+
+	it('ImageJ actions go through the edit gate: in a save conflict or while an operation runs, no import, RoiSet or Fiji', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(25));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const api = app as unknown as {
+			importRois: (p: string, m: 'replace' | 'add') => void;
+			writeRoisetNow: () => Promise<void>;
+			openInFiji: () => Promise<void>;
+		};
+		saveStates.set(new Map([[25, { handle: 25, state: 'conflict', message: 'changed', saved_at: null }]]));
+		api.importRois('C:\from fiji\RoiSet.zip', 'add');
+		await api.writeRoisetNow();
+		await api.openInFiji();
+		await settle();
+		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.save).not.toHaveBeenCalled();
+		expect(core.openInFiji).not.toHaveBeenCalled();
+		expect(get(toasts).map((t) => t.message)).toEqual([
+			'The mask was changed outside the editor: choose Keep my edits or Discard before editing it further'
+		]);
+		saveStates.set(new Map());
+		toasts.set([]);
+		editor.update((s) => ({ ...s, opRunning: 'dilate' }));
+		api.importRois('C:\from fiji\RoiSet.zip', 'add');
+		await api.writeRoisetNow();
+		await api.openInFiji();
+		await settle();
+		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.save).not.toHaveBeenCalled();
+		expect(core.openInFiji).not.toHaveBeenCalled();
+		expect(get(toasts).map((t) => t.message)).toContain('A mask operation is still running on this image');
+		editor.update((s) => ({ ...s, opRunning: null }));
 		unmount(app);
 	});
 
