@@ -181,19 +181,21 @@
 				showarrow: false,
 				font: { size: 11, color: theme.textMuted },
 			},
-			{
-				xref: 'x',
-				yref: 'y',
-				axref: 'x',
-				ayref: 'y',
-				x: groups[0].xPos,
-				y,
-				ax: groups[1].xPos,
-				ay: y,
-				showarrow: false,
-				line: { color: theme.textMuted, width: 1 },
-			},
 		];
+	}
+
+	/** The line joining the two compared groups under the KW label. A layout shape, not an annotation:
+	 *  an annotation with no text and no arrow gets Plotly's placeholder text ("new text"). */
+	function buildDistributionBracket(groups: DistributionGroup[]) {
+		if (groups.length !== 2) return [];
+		const theme = getChartTheme();
+		const maxY = Math.max(...groups.flatMap((g) => g.values));
+		const y = maxY * 1.08 || 1;
+		return [{
+			type: 'line', xref: 'x', yref: 'y',
+			x0: groups[0].xPos, x1: groups[1].xPos, y0: y, y1: y,
+			line: { color: theme.textMuted, width: 1 },
+		}];
 	}
 
 	function buildDistributionTraces(groups: DistributionGroup[], chartType: ChartType, yLabel: string) {
@@ -349,6 +351,7 @@
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
 			annotations: buildDistributionAnnotations(groups, yLabel),
+			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
 			violingap: 0.35,
 			violingroupgap: 0.15,
 			boxgap: 0.3,
@@ -572,6 +575,7 @@
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
 			annotations: buildDistributionAnnotations(groups, yLabel),
+			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
 			violingap: 0.35, violingroupgap: 0.15,
 			boxgap: 0.3, boxgroupgap: 0.15,
 		}, distType === 'histogram' ? INTERACTIVE_CONFIG : CLEAN_CONFIG);

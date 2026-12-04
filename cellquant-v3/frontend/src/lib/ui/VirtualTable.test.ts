@@ -85,6 +85,18 @@ describe('VirtualTable window', () => {
 		expect(rows[10].textContent).toContain('75001'); // CellID of row 75 000
 	});
 
+	it('a mouse click focuses the grid without the keyboard ring; a key brings it back', () => {
+		const t = table();
+		t.grid.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		t.bodyRows()[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		flushSync();
+		expect(document.activeElement).toBe(t.grid);
+		expect(t.grid.classList.contains('pointer-focus')).toBe(true);
+		key(t.grid, 'ArrowDown');
+		flushSync();
+		expect(t.grid.classList.contains('pointer-focus')).toBe(false);
+	});
+
 	it('rows are positioned by spacer padding, never transform', () => {
 		const t = table();
 		t.scrollTo(1_575_000);

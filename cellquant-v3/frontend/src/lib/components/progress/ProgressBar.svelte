@@ -58,12 +58,33 @@
 	.progress-wrapper {
 		width: 100%;
 	}
-
 	.progress-msg {
 		display: flex;
 		justify-content: space-between;
-		font-size: 12px;
-		color: var(--text-muted);
-		margin-bottom: 6px;
+		gap: var(--cq-s4);
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-muted);
+		margin-bottom: var(--cq-s3);
+	}
+	.progress-msg .font-mono {
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-ink);
+	}
+	.progress-track {
+		height: 4px;
+		background: var(--cq-p3);
+		border-radius: 2px;
+		overflow: hidden;
+	}
+	.progress-fill {
+		height: 100%;
+		background: var(--cq-accent);
+		border-radius: 2px;
+		transition: width var(--cq-dur-slow) ease;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.progress-fill { transition: none; }
 	}
 </style>

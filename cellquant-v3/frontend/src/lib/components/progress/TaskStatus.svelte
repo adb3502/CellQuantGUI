@@ -77,49 +77,70 @@
 </div>
 
 <style>
+	/* Studio Panels: a flat inset row group on the panel surface, no card chrome. */
 	.task-status {
-		padding: 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+		padding: var(--cq-s4);
+		background: var(--cq-p0);
+		border: 1px solid var(--cq-line-2);
+		border-radius: var(--cq-r-md);
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-ink);
 	}
-
 	.status-header {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		margin-bottom: 8px;
+		gap: var(--cq-s4);
+		min-height: var(--cq-h-kv);
+		margin-bottom: var(--cq-s2);
 	}
-
 	.task-id {
-		font-size: 11px;
-		color: var(--text-faint);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-faint-aa);
 	}
-
 	.elapsed {
-		font-size: 11px;
-		color: var(--text-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-muted);
 		margin-left: auto;
 	}
-
+	.badge {
+		display: inline-flex;
+		align-items: center;
+		height: 16px;
+		padding: 0 var(--cq-s3);
+		border-radius: var(--cq-r-xs);
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-xs);
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.badge-accent { background: var(--cq-accent-soft); color: var(--cq-accent); }
+	.badge-warning { background: var(--cq-warn-soft); color: var(--cq-warn); }
+	.badge-success { background: rgba(107, 212, 154, 0.14); color: var(--cq-ok); }
+	.badge-error { background: var(--cq-bad-soft); color: var(--cq-bad); }
 	.result-summary {
 		display: flex;
-		gap: 16px;
-		font-size: 13px;
-		color: var(--text);
-		margin-top: 8px;
+		gap: var(--cq-s7);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-muted);
+		margin-top: var(--cq-s3);
 	}
-
 	.result-item strong {
-		color: var(--accent);
+		font-family: var(--cq-font-mono);
+		font-weight: 600;
+		color: var(--cq-ink);
 	}
-
 	.error-msg {
-		font-size: 11px;
-		color: var(--error);
-		margin-top: 8px;
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-bad);
+		margin-top: var(--cq-s4);
 		white-space: pre-wrap;
 		max-height: 120px;
 		overflow-y: auto;
+		user-select: text;
 	}
 </style>
