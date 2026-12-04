@@ -211,3 +211,14 @@ def test_mito_and_region_markers_share_one_nuclei_pass(dataset, fake_cellpose):
     np.testing.assert_allclose(df["Green_CTCF"][corrected],
                                np.maximum(0, df["Green_Cyto_CTCF"][corrected]), rtol=1e-12)
     assert (df["has_nucleus"] == df["mito_corrected"]).all()
+
+
+def test_region_columns_get_no_outlier_flags_of_their_own(dataset, fake_cellpose):
+    """Outlier flagging is unchanged: per condition, on each marker's whole-cell CTCF only."""
+    conditions, out = dataset
+    plain = syn.run_quant(conditions, out, _request())
+    df = syn.run_quant(conditions, out, _request(nuclear_quant_markers=["Red"], cyto_quant_markers=["Red"]))
+    flags = sorted(c for c in df.columns if c.startswith("is_outlier_"))
+    assert flags == sorted(c for c in plain.columns if c.startswith("is_outlier_"))
+    for c in flags:
+        assert (df[c].to_numpy() == plain[c].to_numpy()).all(), c
