@@ -493,6 +493,15 @@
 		margin: var(--cq-s4) 8px 0;
 		color: var(--cq-bad);
 	}
+	/* The panel header already says "AI assistant": keep the section's heading for screen readers only. */
+	.slot :global(#ai-admin-title) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
 	.slot {
 		display: flex;
 		flex-direction: column;

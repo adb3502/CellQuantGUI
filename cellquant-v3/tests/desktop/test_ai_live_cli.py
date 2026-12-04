@@ -11,13 +11,14 @@ and every folder in a temp dir, creates the admin, opens a SYNTHETIC experiment 
 made-up names, in a path with a space), accepts the notice, and asks the assistant through the panel:
 
   a. an explanation (grounded: the real default, no invented parameter, only the formatter's elements);
-  b. where a control is (a navigation card that, applied, opens the right screen);
-  c. a set-up (a channel-role card with exact from -> to values; applying it reports that the page did not
-     open its controls, since pages do not register controls yet);
+  b. where a control is (a navigation card: "Take me there" opens the right screen and focuses the control);
+  c. a set-up on Setup (a channel-role card with exact from -> to values; Apply changes the channel table);
+  g. a settings change on Segment (a settings card; Apply changes the Flow field through the page);
   d. Stop mid-reply (the turn ends as cancelled);
   e. the usage line moves and every turn has an `ai_request` activity row with no message text;
   f. with image previews turned off by the administrator, a preview is refused as designed.
 
+Every answer is checked for table and heading markup (the panel cannot show them).
 While turns run it samples the command lines of the app's claude.exe processes: no prompt text may appear
 in argv. At the end it checks the engine log and the webview console for errors and for prompt text.
 """
@@ -177,13 +178,17 @@ def live(tmp_path_factory):
             os.environ.pop(var, None)
 
 
+def _go(page, route: str) -> None:
+    """Open a workspace through its tab (secondary ones may be folded into More, so fall back to a link)."""
+    page.eval("(() => { let a = document.querySelector('a[href=\"/%s\"]'); if (!a) { a = document.createElement('a');"
+              " a.href = '/%s'; document.body.append(a); } a.click(); })()" % (route, route))
+    page.wait_for(f"location.pathname === '/{route}'", f"the {route} workspace", timeout=20)
+
+
 def _admin_settings(page, budget: int | None = None, previews: bool | None = None) -> None:
-    """Change the AI settings through Administration -> AI assistant, as an administrator would."""
-    page.wait_for("!!document.querySelector('a[href=\"/admin\"]')", "the admin link")
-    page.eval("document.querySelector('a[href=\"/admin\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.includes('AI assistant'))", "admin tabs")
-    page.click_text("button", "AI assistant")
-    page.wait_for("!!document.querySelector('.ai-admin input[type=number]')", "the AI settings form")
+    """Change the AI settings in the Admin workspace's AI assistant panel, as an administrator would."""
+    _go(page, "admin")
+    page.wait_for("!!document.querySelector('[data-slot=\"admin-ai\"] .ai-admin input[type=number]')", "the AI settings form")
     if budget is not None:
         page.fill(".ai-admin input[type=number]", str(budget))
     if previews is not None:
@@ -194,18 +199,39 @@ def _admin_settings(page, budget: int | None = None, previews: bool | None = Non
 
 
 def _open_panel(page) -> None:
-    if not page.eval("!!document.querySelector('#ai-drawer')"):
+    if not page.eval("!!document.querySelector('[data-testid=assistant-slot]')"):
         page.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'A', ctrlKey: true, shiftKey: true}))")
-    page.wait_for("!!document.querySelector('#ai-drawer')", "the assistant drawer")
-    page.wait_for("!!document.querySelector('#ai-drawer textarea') || [...document.querySelectorAll('#ai-drawer button')]"
+    page.wait_for("!!document.querySelector('[data-testid=assistant-slot]')", "the assistant drawer")
+    page.wait_for("!!document.querySelector('[data-testid=assistant-slot] textarea') || [...document.querySelectorAll('[data-testid=assistant-slot] button')]"
                   ".some(b => b.innerText.trim() === 'Continue')", "the panel ready or the notice")
-    if page.eval("[...document.querySelectorAll('#ai-drawer button')].some(b => b.innerText.trim() === 'Continue')"):
-        page.click_text("#ai-drawer button", "Continue")
-        page.wait_for("!!document.querySelector('#ai-drawer textarea')", "the input after accepting the notice")
+    if page.eval("[...document.querySelectorAll('[data-testid=assistant-slot] button')].some(b => b.innerText.trim() === 'Continue')"):
+        page.click_text("[data-testid=assistant-slot] button", "Continue")
+        page.wait_for("!!document.querySelector('[data-testid=assistant-slot] textarea')", "the input after accepting the notice")
 
 
 def _usage(page) -> str:
-    return page.eval("document.querySelector('#ai-drawer .usage')?.innerText || ''")
+    return page.eval("document.querySelector('[data-testid=assistant-slot] .usage')?.innerText || ''")
+
+
+TABLE_LINE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+HEADING_LINE = re.compile(r"^\s*#{1,6}\s", re.MULTILINE)
+
+
+def _no_table_or_heading(reply: dict) -> None:
+    """The panel cannot show tables or headings; the prompt rules them out (verified live here)."""
+    assert not TABLE_LINE.search(reply["text"]), reply["text"]
+    assert not HEADING_LINE.search(reply["text"]), reply["text"]
+    assert set(reply["tags"]) <= FORMATTER_TAGS, reply["tags"]
+
+
+def _apply_last_card(page, kind_js: str) -> str:
+    """Press the primary button of the newest card matching `kind_js` (a predicate on the article) and
+    return its outcome line once it is no longer 'Checking'."""
+    page.eval("[...document.querySelectorAll('[data-testid=assistant-slot] article.proposal')].filter(%s)"
+              ".pop().querySelector('button.primary').click()" % kind_js)
+    return page.wait_for("(() => { const a = [...document.querySelectorAll('[data-testid=assistant-slot] article.proposal')]"
+                         ".filter(%s).pop(); const t = a.querySelector('.status').innerText.trim();"
+                         " return t && !t.startsWith('Checking') ? t : ''; })()" % kind_js, "the card's outcome", timeout=30)
 
 
 def _ask(page, message: str, stop_after_s: float | None = None, timeout: float = 420) -> dict:
@@ -213,21 +239,21 @@ def _ask(page, message: str, stop_after_s: float | None = None, timeout: float =
     assert len(TURNS) < MAX_TURNS, "turn budget for this smoke exhausted"
     TURNS.append(message)
     _open_panel(page)
-    before = page.eval("document.querySelectorAll('#ai-drawer .msg.assistant').length")
-    page.eval("(() => { const t = document.querySelector('#ai-drawer textarea');"
+    before = page.eval("document.querySelectorAll('[data-testid=assistant-slot] .msg.assistant').length")
+    page.eval("(() => { const t = document.querySelector('[data-testid=assistant-slot] textarea');"
               " Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, %s);"
               " t.dispatchEvent(new Event('input', {bubbles: true})); })()" % json.dumps(message))
-    page.click_text("#ai-drawer button", "Send")
-    page.wait_for(f"document.querySelectorAll('#ai-drawer .msg.assistant').length > {before}", "the turn to start")
+    page.click_text("[data-testid=assistant-slot] button", "Send")
+    page.wait_for(f"document.querySelectorAll('[data-testid=assistant-slot] .msg.assistant').length > {before}", "the turn to start")
     if stop_after_s is not None:
-        page.wait_for("[...document.querySelectorAll('#ai-drawer button')].some(b => b.innerText.trim() === 'Stop')",
+        page.wait_for("[...document.querySelectorAll('[data-testid=assistant-slot] button')].some(b => b.innerText.trim() === 'Stop')",
                       "the Stop button")
         time.sleep(stop_after_s)
-        page.click_text("#ai-drawer button", "Stop")
-    page.wait_for("[...document.querySelectorAll('#ai-drawer button')].some(b => b.innerText.trim() === 'Send')",
+        page.click_text("[data-testid=assistant-slot] button", "Stop")
+    page.wait_for("[...document.querySelectorAll('[data-testid=assistant-slot] button')].some(b => b.innerText.trim() === 'Send')",
                   "the turn to end", timeout=timeout)
     return page.eval("""(() => {
-        const ms = document.querySelectorAll('#ai-drawer .msg.assistant');
+        const ms = document.querySelectorAll('[data-testid=assistant-slot] .msg.assistant');
         const m = ms[ms.length - 1];
         return {
             text: m.querySelector('.safe-text')?.innerText || '',
@@ -269,7 +295,7 @@ def test_a_explanation_is_grounded(live):
     from cellquant.ai.evals.graders import CaseRun, no_unknown_params
 
     assert no_unknown_params({"expect": {"no_unknown_params": True}}, CaseRun(answer=reply["text"])).passed
-    assert set(reply["tags"]) <= FORMATTER_TAGS, reply["tags"]
+    _no_table_or_heading(reply)
     assert watch.lines, "no claude.exe of this app was seen while the turn ran"
     for line in watch.lines:
         assert "flow threshold do" not in line.lower()
@@ -282,26 +308,71 @@ def test_b_navigation_card_opens_the_screen(live):
     REPORT["b"] = reply
     cards = [c for c in reply["cards"] if "Take me there" in c["buttons"]]
     assert cards, reply
-    page.eval("[...document.querySelectorAll('#ai-drawer article.proposal')].pop()"
+    _no_table_or_heading(reply)
+    page.eval("[...document.querySelectorAll('[data-testid=assistant-slot] article.proposal')].pop()"
               ".querySelector('button.primary').click()")
     page.wait_for("location.pathname === '/quantification'", "the quantification screen", timeout=20)
+    # "Take me there" lands on the control: focused (or its anchor highlighted) on that screen.
+    landed = page.wait_for("(() => { const a = document.activeElement?.closest?.('[data-cq-control]');"
+                           " const h = document.querySelector('.cq-ai-highlight');"
+                           " const id = a?.dataset.cqControl || h?.closest('[data-cq-control]')?.dataset.cqControl || h?.dataset?.cqControl;"
+                           " return id === 'quantification.background_method' ? id : ''; })()", "the control focused", timeout=10)
+    REPORT["b_landed"] = landed
 
 
-def test_c_setup_card_with_exact_values(live):
+def test_c_setup_card_applies_to_the_channel_table(live):
     app, _ = live
     page = app.page
+    _go(page, "experiment")
+    page.wait_for("!!document.querySelector('[data-cq-control=\"experiment.channel.role\"] select')", "the channel table")
+    before = page.eval("[...document.querySelectorAll('[data-cq-control=\"experiment.channel.role\"] select')].map(s => s.value)")
     reply = _ask(page, "Please suggest how to set up the channels of this experiment.")
     REPORT["c"] = reply
+    _no_table_or_heading(reply)
     cards = [c for c in reply["cards"] if c["roles"]]
     assert cards, reply
     assert re.search(r"(DAPI|GFP)", cards[0]["text"]) and "→" in cards[0]["text"]
-    page.eval("[...document.querySelectorAll('#ai-drawer article.proposal')].filter(a => a.querySelector('table.roles'))"
-              ".pop().querySelector('button.primary').click()")
-    msg = page.wait_for("(() => { const t = [...document.querySelectorAll('#ai-drawer article.proposal')]"
-                        ".filter(a => a.querySelector('table.roles')).pop().querySelector('.status').innerText.trim();"
-                        " return t && !t.startsWith('Checking') ? t : ''; })()", "the card's outcome", timeout=30)
+    msg = _apply_last_card(page, "a => a.querySelector('table.roles')")
     REPORT["c_apply"] = msg
-    assert "did not open its controls" in msg, msg
+    assert msg.startswith("Done"), msg
+    # The table now holds what the card proposed: each row's role "from → to" read off the card,
+    # compared with that channel's Role select (found by its label "Role of channel <suffix>").
+    check = page.eval("""(() => {
+        const card = [...document.querySelectorAll('[data-testid=assistant-slot] article.proposal')]
+            .filter(a => a.querySelector('table.roles')).pop();
+        const ROLE = {'Nuclear': 'nuclear', 'Whole cell': 'whole_cell', 'Marker': 'marker'};
+        return [...card.querySelectorAll('table.roles tbody tr')].map(tr => {
+            const td = tr.querySelectorAll('td');
+            const suffix = td[0].innerText.trim();
+            const to = td[1].innerText.split('→')[1].trim();
+            const sel = document.querySelector(`select[aria-label="Role of channel ${suffix}"]`);
+            return {suffix, proposed: to === 'empty' ? null : (ROLE[to] ?? to), table: sel ? sel.value : null};
+        });
+    })()""")
+    REPORT["c_roles"] = {"before": before, "rows": check}
+    assert check and all(r["proposed"] in (None, r["table"]) for r in check), check
+    assert any(r["table"] == "nuclear" for r in check), check
+
+
+def test_g_settings_card_applies_on_segment(live):
+    app, _ = live
+    page = app.page
+    _go(page, "segmentation")
+    field = "document.querySelector('[data-cq-control=\"segmentation.flow_threshold\"] input')"
+    page.wait_for(f"!!{field}", "the Flow field")
+    before = page.eval(f"{field}.value")
+    reply = _ask(page, "On the Segmentation screen, please change the flow threshold to 0.6. "
+                       "Make it a suggestion I can apply.")
+    REPORT["g"] = reply
+    _no_table_or_heading(reply)
+    cards = [c for c in reply["cards"] if "Apply" in c["buttons"] and "0.6" in c["text"]]
+    assert cards, reply
+    msg = _apply_last_card(page, "a => !a.querySelector('table.roles') && a.innerText.includes('0.6')")
+    REPORT["g_apply"] = msg
+    assert msg.startswith("Done"), msg
+    after = page.eval(f"{field}.value")
+    REPORT["g_flow"] = {"before": before, "after": after}
+    assert float(after) == 0.6, (before, after)
 
 
 def test_d_stop_mid_reply(live):
@@ -342,11 +413,11 @@ def test_e_usage_and_activity_rows(live):
 def test_f_previews_off_is_refused(live):
     app, root = live
     page = app.page
-    page.eval("document.getElementById('ai-drawer') && window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     _admin_settings(page, previews=False)
     reply = _ask(page, "Look at a preview of image set s1 in condition alpha (DAPI channel) and tell me whether "
                        "the cells look round.")
     REPORT["f"] = reply
+    _no_table_or_heading(reply)
     rows = [r for r in _activity(root) if r["action"] == "ai_request"]
     assert "image_previews" not in rows[-1]["detail"]["data_categories"]
     assert re.search(r"preview|image", reply["text"] + reply["error"], re.IGNORECASE)
