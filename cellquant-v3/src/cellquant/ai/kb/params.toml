@@ -27,12 +27,12 @@ label = "Model"
 screen = "segmentation"
 control = "segmentation.model_type"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei", "tissuenet_cp3"]
-plain = "Which Cellpose model finds the cells. Cellpose-SAM is the default and handles most cell types, stains and brightfield images. It is the only model built into the version of Cellpose that CellQuant uses."
-when_to_change = "Keep Cellpose-SAM for almost all work."
+choices = ["cpsam"]
+plain = "Which Cellpose model finds the cells. Cellpose-SAM handles most cell types, stains and brightfield images. It is the only model built into the version of Cellpose that CellQuant uses, so the list offers Cellpose-SAM and the lab's own fine-tuned models."
+when_to_change = "Keep Cellpose-SAM, or pick a model your lab fine-tuned on its own corrected masks."
 raise = ""
 lower = ""
-pitfalls = "Choosing Cyto3, Cyto2, Nuclei or TissueNet does not change the model unless that model's file has been installed separately: Cellpose then falls back to Cellpose-SAM and notes this in the log."
+pitfalls = "Older model names (Cyto3, Cyto2, Nuclei, TissueNet) are no longer offered. A setting saved with one of them still runs Cellpose-SAM, and the screen shows it as, for example, Cellpose-SAM (was: Cyto3). The run record names the model that really ran on each image."
 
 ["segmentation.diameter"]
 label = "Diameter (px)"
@@ -184,12 +184,12 @@ label = "Model (this condition)"
 screen = "segmentation"
 control = "segmentation.override.model_type"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei"]
+choices = ["cpsam"]
 plain = "A Cellpose model used for one condition only. Global means the main Model setting applies."
 when_to_change = "Rarely needed: Cellpose-SAM is the only model built in."
 raise = ""
 lower = ""
-pitfalls = "Choosing Cyto3, Cyto2 or Nuclei falls back to Cellpose-SAM unless that model's file has been installed."
+pitfalls = "A fine-tuned model can be used for one condition only when it is also the main Model. An older model name saved here (Cyto3, Cyto2, Nuclei) runs Cellpose-SAM and is shown as Cellpose-SAM (was: ...)."
 
 ["segmentation.override.pre_smooth_sigma"]
 label = "Pre-blur σ (this condition)"
@@ -900,12 +900,12 @@ label = "Base Model"
 screen = "training"
 control = "training.base_model"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei"]
-plain = "The Cellpose model that training starts from. Your corrected masks teach it your cells."
-when_to_change = "Keep Cellpose-SAM."
+choices = ["cpsam"]
+plain = "The Cellpose model that training starts from. Your corrected masks teach it your cells. Cellpose-SAM is the only base offered."
+when_to_change = "No change is possible in this version."
 raise = ""
 lower = ""
-pitfalls = "Cyto3, Cyto2 and Nuclei fall back to Cellpose-SAM unless their model files have been installed."
+pitfalls = ""
 
 ["training.model_name"]
 label = "Model Name"

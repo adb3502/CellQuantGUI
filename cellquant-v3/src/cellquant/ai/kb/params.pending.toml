@@ -1,0 +1,49 @@
+# PENDING knowledge-base entries: NOT loaded by load_kb(), ignored by the drift tests.
+#
+# These describe controls that do not exist on this branch yet. They come from
+# docs/superpowers/specs/2026-12-04-analysis-measurements-design.md (background
+# scope, nuclear and cytoplasmic measurements). When that work merges:
+#
+#   * quantification.background_scope appears in the request schema, so
+#     scripts/make_ai_kb.py generates it and tests/ai/test_kb.py
+#     test_pending_entries_are_not_live_yet fails: move the entry below into
+#     params.toml (and fill in control = "<the registered control id>").
+#   * the engine starts reading the Nuc/Cyto columns, so the KNOWN_SHORTCOMINGS
+#     checks for experiment.channel.isNuclearQuant / isCytoQuant fail: replace
+#     those entries in params.toml with the ones below (drop no_effect).
+#
+# Then delete this file and run scripts/make_ai_kb.py.
+
+["quantification.background_scope"]
+label = "Background away from"
+screen = "quantification"
+control = ""
+unit = ""
+choices = ["all_objects", "kept_cells"]
+plain = "Which pixels may count as background. All objects keeps every segmented object out of the background, including cells removed by the quality filters or for touching the edge. Kept cells is the rule of earlier versions: a removed cell counted as background for its neighbours, which raised their background and lowered their CTCF. The run buttons always use All objects; the run record says which rule each run used."
+when_to_change = "Keep All objects. Kept cells exists only to reproduce numbers from runs made before this change."
+raise = ""
+lower = ""
+pitfalls = "Do not compare CTCF values measured under the two rules. A manual background value or a negative-control image is not affected by this setting."
+
+["experiment.channel.isNuclearQuant"]
+label = "Nuc"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "Measures this marker inside the nucleus of each cell as well as over the whole cell: the nuclear area, the background-corrected nuclear CTCF and the mean nuclear intensity. With Cyto also ticked, the results add the ratio of nuclear to cytoplasmic mean. Nuclei come from the edited nuclear mask of an image if there is one, otherwise from the automatic nuclei pass on the Nuclear channel."
+when_to_change = "Tick it for a marker whose nuclear signal matters, for example a transcription factor that moves into the nucleus."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role; without one the column is disabled. A cell with no nucleus found gets empty nuclear values and has_nucleus set to false, never zeros. Values are not clamped at zero, so a negative value means the background is higher than the signal there."
+
+["experiment.channel.isCytoQuant"]
+label = "Cyto"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "Measures this marker in the cytoplasm of each cell, the whole cell minus its nucleus: the cytoplasm area, the background-corrected cytoplasmic CTCF and the mean cytoplasmic intensity. With Nuc also ticked, the results add the ratio of nuclear to cytoplasmic mean."
+when_to_change = "Tick it for a marker whose cytoplasmic signal matters on its own, apart from the nucleus."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role; without one the column is disabled. A cell whose nucleus fills it has no cytoplasm, so its cytoplasmic values are empty. Both columns are off by default; values saved by older versions were reset to off once."

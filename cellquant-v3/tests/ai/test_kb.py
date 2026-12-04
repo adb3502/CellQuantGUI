@@ -418,7 +418,51 @@ KNOWN_SHORTCOMINGS = {
     "segmentation.model_type": (
         "pitfall: the bundled Cellpose has only Cellpose-SAM built in",
         lambda: _cellpose_models() in (None, ["cpsam"])),
+    "segmentation.override.model_type": (
+        "pitfall: older model names load Cellpose-SAM and are shown as 'Cellpose-SAM (was: ...)'",
+        lambda: "Cellpose-SAM (was: " in (FRONTEND / "routes" / "segmentation" / "models.ts").read_text(
+            encoding="utf-8")
+        and 'f"Cellpose-SAM (was: {label(model_type)})"' in _py_text("core", "segmentation")),
 }
+
+
+def _offered_models() -> dict[str, list[str]]:
+    """The base model values each screen offers, read from the frontend source."""
+    seg = (FRONTEND / "routes" / "segmentation" / "models.ts").read_text(encoding="utf-8")
+    base = re.search(r"const options: ModelOption\[\] = \[(.*?)\];", seg, re.S)
+    assert base, "segmentation/models.ts: the base model list moved; update this test"
+    names = {"CELLPOSE_SAM": "cpsam"}
+    seg_values = [names.get(v, v.strip("'\"")) for v in re.findall(r"value: ([\w'\"]+)", base.group(1))]
+    training = (FRONTEND / "routes" / "training" / "+page.svelte").read_text(encoding="utf-8")
+    tr = re.search(r"const baseModels = \[(.*?)\];", training, re.S)
+    assert tr, "training/+page.svelte: the base model list moved; update this test"
+    return {"segmentation.model_type": seg_values, "segmentation.override.model_type": seg_values,
+            "training.base_model": re.findall(r"value: '([^']+)'", tr.group(1))}
+
+
+def test_pending_entries_are_not_live_yet():
+    """``params.pending.toml`` holds entries for controls that are not on this branch yet
+    (background scope, real Nuc/Cyto measurements). It is never loaded. When the code
+    they describe arrives, this fails: move them into params.toml, as the file says."""
+    pending = tomllib.loads((KB_DIR / "params.pending.toml").read_text(encoding="utf-8"))
+    live = {p["id"] for p in generated()}
+    keys = {"label", "screen", "control", "unit", "plain", "when_to_change", "raise", "lower", "pitfalls"}
+    for pid, note in pending.items():
+        assert keys <= set(note), pid
+        if pid.startswith("experiment.channel."):
+            assert pid in KNOWN_SHORTCOMINGS and KNOWN_SHORTCOMINGS[pid][1](), (
+                f"{pid}: the engine now reads this column; replace its params.toml entry with the pending one")
+        else:
+            assert pid not in live, f"{pid} is in the code now: move its pending entry into params.toml"
+
+
+def test_model_choices_are_the_models_the_screens_offer():
+    """The assistant may propose only a model the screen lists (review I-AI2): the old
+    Cyto3/Cyto2/Nuclei/TissueNet names load Cellpose-SAM and are no longer offered.
+    (A lab's fine-tuned models are listed at run time and are not proposable.)"""
+    kb = load_kb()
+    for pid, offered in _offered_models().items():
+        assert list(kb.params[pid].choices) == offered, (pid, kb.params[pid].choices, offered)
 
 
 def test_known_shortcomings_still_hold():
