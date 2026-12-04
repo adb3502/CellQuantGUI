@@ -447,16 +447,26 @@ async def configure_preprocessing(session_id: str, req: PreprocessingRequest):
     session = get_session(session_id)
     warnings = []
 
-    if req.dark_frame_paths:
+    def image_files(paths, what):
+        """The calibration loaders read image files; a folder is refused by name."""
+        resolved = [_resolve_container_path(p) for p in paths]
+        folders = [raw for raw, p in zip(paths, resolved) if p is not None and p.is_dir()]
+        for raw in folders:
+            warnings.append(f"{what}: '{raw}' is a folder. Choose the {what.lower()} image file itself (TIFF).")
+        return None if folders else resolved
+
+    dark_files = image_files(req.dark_frame_paths, "Dark frame") if req.dark_frame_paths else None
+    if dark_files:
         try:
-            dark = load_dark_frames([_resolve_container_path(p) for p in req.dark_frame_paths])
+            dark = load_dark_frames(dark_files)
             session.dark_master = dark
         except Exception as e:
             warnings.append(f"Dark frame loading failed: {e}")
 
-    if req.flat_field_paths:
+    flat_files = image_files(req.flat_field_paths, "Flat field") if req.flat_field_paths else None
+    if flat_files:
         try:
-            flat = load_flat_field([_resolve_container_path(p) for p in req.flat_field_paths])
+            flat = load_flat_field(flat_files)
             session.flat_norm = flat
         except Exception as e:
             warnings.append(f"Flat field loading failed: {e}")

@@ -169,12 +169,12 @@ def add_jc1_ratio_column(
 
     if n_removed > 0:
         print(
-            f"  JC-1: removed {n_removed} cells with zero/negative CTCF or "
+            f"[CellQuant] JC-1: removed {n_removed} cells with zero/negative CTCF or "
             f"area < {config.min_area}px (mandatory for ratio calculation)"
         )
 
     if len(filtered_df) == 0:
-        print("  JC-1: Warning — no valid cells remain after filtering")
+        print("[CellQuant] JC-1: Warning — no valid cells remain after filtering")
         filtered_df["JC1_Ratio"] = pd.Series(dtype=np.float64)
         filtered_df["jc1_valid"] = pd.Series(dtype=bool)
         return filtered_df

@@ -259,6 +259,49 @@ def tiny_project_read_only(engine_client, tiny_files, holder):
     yield engine_client, sid, out
 
 
+def stub_labels(shape=SHAPE) -> np.ndarray:
+    """What ``stub_cellpose`` segments: two rectangles, unlike ``make_mask``
+    (at 200x300: rows 20:50 x cols 200:230, and rows 120:160 x cols 30:70)."""
+    h, w = shape
+    m = np.zeros(shape, np.int32)
+    m[h // 10:h // 4, 2 * w // 3:23 * w // 30] = 1
+    m[3 * h // 5:4 * h // 5, w // 10:7 * w // 30] = 2
+    return m
+
+
+@pytest.fixture
+def stub_cellpose(monkeypatch):
+    """``CellposeEngine`` replaced by a CPU stub returning ``stub_labels()``
+    for any input. ``stub.calls`` lists ``(model_type, input array)`` of
+    every ``segment_single``, ``stub.engines`` the constructor's ``model_type`` and
+    ``custom_model_path`` of every engine; ``stub.on_call(n)``, when set, runs before the
+    n-th call (0-based) returns."""
+    import types
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    stub = types.SimpleNamespace(calls=[], engines=[], labels=stub_labels, on_call=None)
+
+    class StubEngine:
+        def __init__(self, model_type="cpsam", use_gpu=True, batch_size=4, custom_model_path=None):
+            self.model_type = model_type
+            stub.engines.append({"model_type": model_type, "custom_model_path": custom_model_path})
+
+        def segment_single(self, image, *args, **kwargs):
+            img = np.asarray(image)
+            stub.calls.append((self.model_type, img))
+            if stub.on_call is not None:
+                stub.on_call(len(stub.calls) - 1)
+            m = stub_labels(img.shape[-2:])
+            return types.SimpleNamespace(masks=m, n_cells=int(m.max()))
+
+        def clear_gpu_memory(self):
+            pass
+
+    monkeypatch.setattr(ce, "CellposeEngine", StubEngine)
+    return stub
+
+
 @pytest.fixture
 def holder():
     """Start another process holding a project's output folder: ``holder(out, "alice")``.

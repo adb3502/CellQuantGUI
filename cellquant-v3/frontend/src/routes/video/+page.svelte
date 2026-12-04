@@ -19,6 +19,7 @@
 	import GpuWait from '$lib/components/progress/GpuWait.svelte';
 	import { isWaitingForGpu } from '$lib/stage';
 	import { videoTaskId, videoMode, videoSummary, frameIntervalS, doseTable, videoFocus } from '$lib/stores/video';
+	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
 
 	// ── Parameters ─────────────────────────────────────────────
 	let projection = $state<'max' | 'percentile' | 'std' | 'mean'>('max');
@@ -650,6 +651,8 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="page-video">
+	<!-- ROIs edited since the traces were computed: one button recomputes just those videos. -->
+	<StaleBanner kind="video" sessionId={$sessionId} onupdated={() => { runStamp = String(Date.now()); loadSummary(); }} />
 	{#if $conditions.length === 0}
 		<section class="panel">
 			<h2 class="section-header">Video Analytics</h2>

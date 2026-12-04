@@ -171,6 +171,8 @@ class TaskQueue:
         self._background: Dict[str, int] = {}
         self._background_cancel: Dict[str, threading.Event] = {}
         self._in_flight_guard = lock or threading.RLock()
+        # A task cancelled while it worked stays "cancelled" when it returns.
+        self._status_lock = threading.Lock()
         # Called with a session id once all its work has finished.
         self.on_session_idle: Optional[Callable[[str], None]] = None
         # Whether a session still accepts new tasks (the SessionManager's).
@@ -280,8 +282,10 @@ class TaskQueue:
             try:
                 result = self._run_on_gpu(task, run) if gpu else run()
                 task.result = result
-                task.progress = 100.0
-                task.status = "complete"
+                with self._status_lock:
+                    if task.status != "cancelled":
+                        task.progress = 100.0
+                        task.status = "complete"
             except gpu_lock.GpuWaitCancelled:
                 task.stage = ""
                 task.message = "Cancelled while waiting for the GPU"
@@ -358,10 +362,12 @@ class TaskQueue:
         that is already working stops when its own loop next checks.
         """
         task = self._tasks.get(task_id)
-        if task and task.status in ("pending", "running"):
-            task.status = "cancelled"
-            task.completed_at = time.time()
-            return True
+        with self._status_lock:
+            if task and task.status in ("pending", "running"):
+                if task.status == "pending":
+                    task.completed_at = time.time()  # a running one settles when its work returns
+                task.status = "cancelled"
+                return True
         return False
 
     def update_progress(self, task: TaskInfo, **kwargs):

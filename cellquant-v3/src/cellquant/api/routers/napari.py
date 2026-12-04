@@ -53,8 +53,11 @@ async def launch_napari(req: NapariLaunchRequest):
         raise HTTPException(404, "No masks to edit. Run segmentation first.")
 
     def on_close(edited_masks):
+        # A hand edit: under the editor's commit lock, in one step, marked edited and stale.
+        from cellquant.auth.current import get_current_login
+        from cellquant.editor import mask_writer
+        mask_writer.write_hand_edit(session, req.condition, req.base_name, edited_masks, get_current_login())
         session.masks.setdefault(req.condition, {})[req.base_name] = edited_masks
-        np.save(session.get_mask_path(req.condition, req.base_name), edited_masks)
 
     from cellquant.core.napari_bridge import NapariEditorThread
 

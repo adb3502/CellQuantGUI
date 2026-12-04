@@ -11,7 +11,7 @@ import { projectAccess, setProjectAccess } from '$stores/experiment';
 import { toasts } from '$stores/toast';
 import {
 	apiErrorMessage, ApiError, cancelTask, closeExperiment, getMe, importDb, login,
-	registerUser, scanExperiment, setOutputPath
+	registerUser, scanExperiment, setOutputPath, runSegmentation, EditedMasksError
 } from './client';
 
 const engineAt = (port: number, token = 'abc'): EngineInfo => ({
@@ -181,6 +181,21 @@ describe('read-only and busy projects', () => {
 		expect(err.status).toBe(409);
 		expect(err.message).toBe(detail);
 		expect(apiErrorMessage(err)).toBe(detail);
+	});
+
+	it('a segmentation refused over hand-edited masks rejects as ApiError(409) with the count, no notice', async () => {
+		const edited = [{ condition: 'c1', base_name: 'A1' }];
+		fetchMock.mockResolvedValueOnce(json(409, { detail: 'edited_masks', edited_count: 1, edited }));
+		const err = await runSegmentation('s1', { model_type: 'cpsam' } as never).catch((e) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).toBeInstanceOf(EditedMasksError);
+		expect(err.status).toBe(409);
+		expect(err.edited_count).toBe(1);
+		expect(err.edited).toEqual(edited);
+		expect(get(toasts)).toEqual([]);
+		fetchMock.mockResolvedValueOnce(json(200, { task_id: 't1' }));
+		await expect(runSegmentation('s1', { model_type: 'cpsam', edited: 'skip' } as never)).resolves.toEqual({ task_id: 't1' });
+		expect(JSON.parse(fetchMock.mock.calls[1][1].body).edited).toBe('skip');
 	});
 
 	it('shows the refusal once as a notice', async () => {

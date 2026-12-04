@@ -27,7 +27,11 @@ class QCFilterConfig:
     remove_border_objects: bool = True
     min_area: Optional[int] = None
     max_area: Optional[int] = None
-    area_iqr_factor: float = 1.5  # Only used when min/max area explicitly enabled
+    # Area filter by Tukey fences: a cell is removed when its area is outside
+    # [Q1 - k*IQR, Q3 + k*IQR] of the areas of the cells in the same image
+    # that passed every other filter (border, fixed area, shape); k = this
+    # factor. None = off. Needs at least 4 such cells, else skipped.
+    area_iqr_factor: Optional[float] = None
     min_solidity: Optional[float] = None
     max_eccentricity: Optional[float] = None
     min_circularity: Optional[float] = None
@@ -169,7 +173,7 @@ def apply_qc_filters(
         rejection_counts["border"] = int(border_mask.sum())
         keep &= ~border_mask
 
-    # ── Area (only applied when explicitly set) ─────────────────
+    # ── Area: fixed limits (each only when set) ───────────────────
     if config.min_area is not None:
         too_small = morphology.areas < config.min_area
     else:
@@ -180,8 +184,6 @@ def apply_qc_filters(
     else:
         too_large = np.zeros(n, dtype=bool)
 
-    rejection_counts["area_small"] = int(too_small.sum())
-    rejection_counts["area_large"] = int(too_large.sum())
     keep &= ~too_small & ~too_large
 
     # ── Solidity ──────────────────────────────────────────────────
@@ -207,6 +209,25 @@ def apply_qc_filters(
         high_ar = morphology.aspect_ratios > config.max_aspect_ratio
         rejection_counts["aspect_ratio"] = int(high_ar.sum())
         keep &= ~high_ar
+
+    # ── Area: IQR fences, last ────────────────────────────────────
+    # Computed on the cells every other filter kept (as the archived app
+    # did), so edge-cut and misshapen objects do not set the limits; only
+    # those cells can be removed by the fences. Needs at least 4 of them.
+    if config.area_iqr_factor is not None:
+        n_left = int(keep.sum())
+        if n_left >= 4:
+            low_fence, high_fence = auto_area_thresholds(morphology.areas[keep], config.area_iqr_factor)
+            fence_small = keep & (morphology.areas < low_fence)
+            fence_large = keep & (morphology.areas > high_fence)
+            too_small = too_small | fence_small
+            too_large = too_large | fence_large
+            keep &= ~fence_small & ~fence_large
+        else:
+            rejection_counts["area_iqr_skipped_cells"] = n_left
+
+    rejection_counts["area_small"] = int(too_small.sum())
+    rejection_counts["area_large"] = int(too_large.sum())
 
     # ── Build filtered mask ───────────────────────────────────────
     rejected_labels = set(morphology.labels[~keep].tolist())

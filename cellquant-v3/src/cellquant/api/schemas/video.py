@@ -32,6 +32,12 @@ class VideoRunResponse(BaseModel):
     task_id: str
 
 
+class VideoUpdateRequest(BaseModel):
+    """Recompute the traces of videos whose ROIs were edited, from the saved ROIs."""
+
+    session_id: str
+
+
 class ParsedDoseOut(BaseModel):
     source: str
     parsed: bool

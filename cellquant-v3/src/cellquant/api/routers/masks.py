@@ -376,8 +376,8 @@ async def undo_edit(session_id: str, condition: str, base_name: str):
     if previous is None:
         raise HTTPException(400, "Nothing to undo")
 
+    _write_hand_edit(session, condition, base_name, previous)
     session.masks[condition][base_name] = previous
-    np.save(session.get_mask_path(condition, base_name), previous)
     _invalidate_mask_tiles(session, condition, base_name)
     _invalidate_render_cache(session, condition, base_name)
 
@@ -435,10 +435,26 @@ def _save_masks(session, condition: str, base_name: str, new_masks,
     if old_masks is not None:
         session.edit_history.push(condition, base_name, operation, old_masks)
 
+    _write_hand_edit(session, condition, base_name, new_masks)
     session.masks[condition][base_name] = new_masks
-    np.save(session.get_mask_path(condition, base_name), new_masks)
     _invalidate_mask_tiles(session, condition, base_name)
     _invalidate_render_cache(session, condition, base_name)
+
+
+def _write_hand_edit(session, condition: str, base_name: str, masks) -> None:
+    """Write the mask under the editor's commit lock, in one step, marked
+    edited and stale like an editor save (``editor.mask_writer``). An open
+    editor on this mask then sees that it changed. 503 when the mark cannot
+    be written (the mask is then untouched)."""
+    from cellquant.auth.current import get_current_login
+    from cellquant.editor import mask_writer
+
+    try:
+        mask_writer.write_hand_edit(session, condition, base_name, masks, get_current_login())
+    except PermissionError:
+        raise HTTPException(503, "The mask file is in use by another program, so the edit was not saved.")
+    except Exception as exc:  # noqa: BLE001 - e.g. the editor state cannot be written
+        raise HTTPException(503, f"The edit was not saved: {exc}")
 
 
 def _invalidate_mask_tiles(session, condition: str, base_name: str):

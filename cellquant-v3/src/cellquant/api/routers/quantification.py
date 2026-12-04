@@ -13,6 +13,7 @@ from cellquant.api.schemas.quantification import (
     ResultsPageResponse,
     SummaryStatsResponse,
     QCSummaryResponse,
+    UpdateRequest,
 )
 from cellquant.tasks.worker import run_quantification_task
 
@@ -31,7 +32,8 @@ async def start_quantification(req: QuantificationRequest):
         "marker_names": req.marker_names,
         "mitochondrial_markers": req.mitochondrial_markers,
         "qc_filters": req.qc_filters.model_dump(),
-        "jc1": req.jc1.model_dump() if req.jc1.enabled else None,
+        # 'enabled' only says whether to run it; JC1Config takes the settings.
+        "jc1": req.jc1.model_dump(exclude={"enabled"}) if req.jc1.enabled else None,
         "negative_control_path": req.negative_control_path,
         "manual_background_value": req.manual_background_value,
         "outlier_threshold": req.outlier_threshold,
@@ -49,6 +51,41 @@ async def start_quantification(req: QuantificationRequest):
         gpu=req.use_gpu and bool(req.mitochondrial_markers),
     )
 
+    return TaskResponse(task_id=task_id)
+
+
+STATE_UNREADABLE = ("CellQuant cannot tell which images were edited: the editor's state file "
+                    "cannot be read. Try again in a moment.")
+
+
+@router.post("/update", response_model=TaskResponse)
+async def update_quantification(req: UpdateRequest):
+    """Re-quantify only the images edited since the last quantification,
+    with that run's recorded settings (``editor.stale.update_mode``)."""
+    from cellquant.editor import stale as edit_stale
+    from cellquant.editor.state import StateUnreadable
+
+    session = get_session(req.session_id)
+    try:
+        stale = edit_stale.stale_ctcf(session)
+    except StateUnreadable:
+        raise HTTPException(503, STATE_UNREADABLE)
+    if not stale:
+        raise HTTPException(409, "Nothing to update")
+    mode, params = edit_stale.update_mode(session, "quantification")
+    if mode == "unavailable":
+        raise HTTPException(409, edit_stale.UNRECORDED)
+    only = [(s["condition"], s["base_name"]) for s in stale] if mode == "partial" else None
+    task_id = get_task_queue().submit(
+        session_id=req.session_id,
+        task_type="quantification",
+        fn=run_quantification_task,
+        queue=get_task_queue(),
+        session=session,
+        quant_params=params,
+        only=only,
+        gpu=bool(params.get("use_gpu", True)) and bool(params.get("mitochondrial_markers")),
+    )
     return TaskResponse(task_id=task_id)
 
 

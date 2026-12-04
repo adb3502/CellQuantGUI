@@ -4,12 +4,10 @@
 Each kind is its own file: its own fingerprint, journal path and
 ``state.json`` entry. A commit of one kind never touches another's file.
 
-SEAM (Task 10): ``stale_response`` below is a TEST DOUBLE for
-``GET /api/v1/editor/{session_id}/stale`` (Task 10's ``StaleResponse``:
-``ctcf: [{condition, base_name, kinds}]``, ``video: [{condition, base_name}]``).
-It reads the ``stale`` section of ``state.json`` that the commit writes
-(Task 5), which is what that endpoint reports. When Task 10 lands, replace
-its body with ``client.get(f"{API}/editor/{sid}/stale").json()``.
+``stale_response`` below calls Task 10's
+``GET /api/v1/editor/{session_id}/stale`` (``StaleResponse``:
+``ctcf: [{condition, base_name, kinds}]``, ``video: [{condition, base_name}]``),
+which reports the ``stale`` marks the commit writes (Task 5).
 """
 from pathlib import Path
 
@@ -44,19 +42,11 @@ def commit(client, sid, cond, base, kind, tmp, base_fingerprint):
     })
 
 
-def stale_response(session) -> dict:
-    """TEST DOUBLE (seam T10-STALE) for Task 10's ``GET /editor/{sid}/stale``."""
-    stale = load_state(session).stale
-    ctcf: dict[tuple[str, str], list[str]] = {}
-    for kind in ("cell", "nuclear"):  # CTCF is stale when a cell or nuclear mask is
-        for cond, bases in sorted(stale.get(kind, {}).items()):
-            for base in sorted(bases):
-                ctcf.setdefault((cond, base), []).append(kind)
-    return {
-        "ctcf": [{"condition": c, "base_name": b, "kinds": k} for (c, b), k in sorted(ctcf.items())],
-        "video": [{"condition": c, "base_name": b}
-                  for c, bases in sorted(stale.get("video", {}).items()) for b in sorted(bases)],
-    }
+def stale_response(client, session) -> dict:
+    """Task 10's ``GET /editor/{sid}/stale`` (seam T10-STALE, now the real endpoint)."""
+    r = client.get(f"{API}/editor/{session.id}/stale")
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 def edited(m: np.ndarray) -> np.ndarray:
@@ -77,11 +67,11 @@ def test_video_commit_updates_video_masks_and_marks_video_stale(tiny_video_proje
     saved = edited(np.load(mask))
     resp = commit(client, sid, "c1", "V1", "video", write_tmp(mask, saved), r["mask_fingerprint"])
     assert resp.status_code == 200, resp.text
-    assert np.array_equal(session.video_masks["c1"]["V1"], saved) and stale_response(session)["video"] == [
+    assert np.array_equal(session.video_masks["c1"]["V1"], saved) and stale_response(client, session)["video"] == [
         {"condition": "c1", "base_name": "V1"}]
     assert np.array_equal(np.load(mask), saved)
     # A video ROI edit is not a CTCF edit.
-    assert stale_response(session)["ctcf"] == []
+    assert stale_response(client, session)["ctcf"] == []
 
 
 def test_nuclear_commit_marks_ctcf_stale(tiny_project):
@@ -91,12 +81,12 @@ def test_nuclear_commit_marks_ctcf_stale(tiny_project):
     mask = Path(r["mask_path"])
     resp = commit(client, sid, "c1", "A1", "nuclear", write_tmp(mask, make_mask()), r["mask_fingerprint"])
     assert resp.status_code == 200, resp.text
-    assert stale_response(session)["ctcf"][0]["kinds"] == ["nuclear"]
+    assert stale_response(client, session)["ctcf"][0]["kinds"] == ["nuclear"]
     # Which nuclear masks a person edited is recorded (results can say so;
     # quantification uses the edited file for those images only, Task 10).
     state = load_state(session)
     assert set(state.edited["nuclear"]["c1"]) == {"A1"} and "cell" not in state.edited
-    assert stale_response(session)["video"] == []
+    assert stale_response(client, session)["video"] == []
 
 
 def test_tracked_prepare_is_view_only_from_cache(tiny_project_tracked):
