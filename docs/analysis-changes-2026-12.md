@@ -11,7 +11,12 @@ results table and the same masks, to the last digit, before and after these
 changes.
 
 **If you used the mitochondrial ("Mito") correction, your corrected numbers
-change** (section 6). The old correction took too much away.
+change** (section 6). The old correction took too much away. Its "MCF" column
+is now replaced by a mean over the cytoplasm only, `<marker>_MCF_Cyto`
+(section 10).
+
+**New:** a channel can now also be measured inside the nucleus only and in the
+cytoplasm only (section 11). This adds columns; it changes no existing number.
 
 The examples below come from a small artificial test image of ten cells, not
 from real data. They show what kind of change to expect and in which
@@ -140,6 +145,8 @@ the app always segments images one at a time.
 
 ## 4. "Nuc" and "Cyto" columns hidden in the channel table
 
+*(Superseded on 2026-12-04: the measurements now exist; see section 11.)*
+
 **Before.** The channel table on the Experiment page had two tick-box columns,
 "Nuc" (quantify the nuclear region) and "Cyto" (quantify the cytoplasm, that
 is the whole cell minus the nucleus). Nothing in the analysis ever read them:
@@ -217,8 +224,9 @@ correction. Two new columns show what happened to each cell:
 `<marker>_NuclearSignal` (how much was subtracted) and `mito_corrected` (yes or
 no). A cell with no nucleus found, an image where no nuclei were found, and an
 image whose nuclear channel is missing are marked "not corrected" and named in
-the run log; they are never silently left uncorrected. The "MCF" column still
-divides the corrected value by the whole cell's area (see "Needs a decision").
+the run log; they are never silently left uncorrected. The "MCF" of a
+corrected marker now divides by the cytoplasm area, in a new column
+(section 10).
 
 **Which past results are affected.** Every past run that used the correction:
 the corrected values were too low. Also runs started from the Quantification
@@ -335,6 +343,118 @@ are your own work, not the model's, and the app asks before replacing them.
 
 ---
 
+## 10. Mitochondrial markers: mean intensity over the cytoplasm (`MCF_Cyto`)
+
+**Before.** For a channel marked "Mito", the corrected CTCF is the signal in
+the cytoplasm only (section 6), but its "MCF" (mean corrected fluorescence)
+still divided that by the **whole cell's** area, nucleus included. So the
+"mean" was too low by the share of the cell the nucleus takes up, and cells or
+conditions with bigger nuclei looked dimmer than they are.
+
+**Now.** For a channel marked "Mito" the results table has, in place of
+`<marker>_MCF`:
+
+- `<marker>_CytoArea`: the cytoplasm area, cell area minus nucleus area
+  (pixels);
+- `<marker>_MCF_Cyto`: corrected CTCF divided by that cytoplasm area, the true
+  mean cytoplasmic intensity above background.
+
+`<marker>_MCF` is **no longer written for "Mito" channels** (it stays, as
+before, for every other channel). A cell that was not corrected (no nucleus
+found) or whose nucleus covers the whole cell has these two cells **empty**,
+never 0. The CTCF itself does not change in this step.
+
+**Example, checked by hand.** A cell of 400 pixels (20 × 20) on a background
+of 100; its nucleus 100 pixels (10 × 10) at 500; the rest of the cell, 300
+pixels, at 300. Corrected CTCF = 300 × (300 − 100) = 60,000.
+
+| | value |
+|---|---:|
+| old `MCF` = 60,000 / 400 | 150 |
+| new `MCF_Cyto` = 60,000 / 300 | 200 |
+
+On the test image (cell 1, green marked "Mito"; 197 pixels, nucleus 29):
+CTCF 31,903; old MCF 31,903 / 197 = 161.94; new `MCF_Cyto` 31,903 / 168 = 189.90.
+
+**Which past results are affected.** Every run with a channel marked "Mito"
+(its results table has a `<marker>_NuclearSignal` column; from December 2026
+`results/analysis_runs.json` lists `mitochondrial_markers`). Their MCF of that
+channel divided by the whole cell.
+
+**Re-run?** Only if you use the MCF of a "Mito" channel (you will be re-running
+those for section 6 anyway). **Do not compare** an old `<marker>_MCF` with a
+new `<marker>_MCF_Cyto`: they divide by different areas. A spreadsheet or
+script that reads `<marker>_MCF` for a "Mito" channel must switch to
+`<marker>_MCF_Cyto`.
+
+---
+
+## 11. Nucleus-only and cytoplasm-only measurements per channel
+
+**Before.** The "Nuc" and "Cyto" boxes measured nothing (section 4); every
+channel was measured over the whole cell only.
+
+**Now.** The channel table on the Experiment page has two columns again,
+**Nucleus** ("Measure this channel inside the nucleus") and **Cytoplasm**
+("Measure this channel in the cell outside the nucleus"). Both are **off for
+every channel** until you tick them; they apply to channels ticked "Quant".
+They need a nuclear channel (DAPI / Hoechst): without one they are greyed out
+and the table says why, and the engine refuses such a run with a plain message.
+
+The nuclei come from the same place as for the "Mito" correction: a nuclear
+mask you corrected in the editor for that image, otherwise the automatic
+nuclei pass on the nuclear channel (with the installed Cellpose this is
+Cellpose-SAM; the run record names the model actually used). The whole-cell
+columns do not change. New columns, for a marker with background b:
+
+| column | meaning | written when |
+|---|---|---|
+| `<marker>_Nuc_Area` | nucleus area inside the cell (pixels) | Nucleus or Cytoplasm ticked |
+| `<marker>_Nuc_CTCF` | nuclear signal − nucleus area × b | Nucleus |
+| `<marker>_Nuc_Mean` | Nuc_CTCF / nucleus area | Nucleus |
+| `<marker>_Cyto_Area` | cell area − nucleus area | Cytoplasm |
+| `<marker>_Cyto_CTCF` | cytoplasm signal − cytoplasm area × b | Cytoplasm |
+| `<marker>_Cyto_Mean` | Cyto_CTCF / cytoplasm area | Cytoplasm |
+| `<marker>_NucCyto_Ratio` | Nuc_Mean / Cyto_Mean | both |
+| `has_nucleus` | a nucleus was found in this cell | any |
+
+Rules worth knowing:
+
+- These values are **not cut off at zero**. A negative value means that part
+  of the cell is at or below background; cutting it to zero would push means
+  up. (The whole-cell CTCF keeps its old rule.)
+- A cell **without a nucleus** keeps its row, is tagged `has_nucleus = No`
+  (shown as a flag in the Results table), and has all these values **empty**,
+  never 0. A cell whose nucleus covers it entirely has empty cytoplasm values.
+  The ratio is empty when the cytoplasm mean is not above zero.
+- Two nuclei in one cell are added together; a nucleus lying across two cells
+  gives each cell the part inside it; nuclear pixels outside every cell are
+  ignored.
+- With "Mito" on the same channel, `Cyto_CTCF` equals the corrected CTCF
+  before it is cut off at zero.
+- Outlier flags are still computed on each marker's whole-cell CTCF only.
+- Editing a nuclear mask in the editor marks that image's results out of date;
+  "Update" recomputes it with the edited mask.
+
+**Example, checked by hand** (same cell as in section 10, background 100,
+both boxes ticked): Nuc_CTCF = 100 × (500 − 100) = 40,000, Nuc_Mean 400;
+Cyto_CTCF = 300 × (300 − 100) = 60,000, Cyto_Mean 200; ratio 2.0.
+On the test image (cell 1, red, background 106 by the Voronoi method, nucleus
+29 of 197 pixels): Nuc_CTCF 32,184 (mean 1,109.79), Cyto_CTCF 186,482 (mean
+1,110.01), ratio 0.9998 — the red signal is flat across that cell, as drawn.
+
+**Saved channel settings.** Earlier versions saved "Nuc" ticked on the
+nuclear stain and "Cyto" on brightfield **by default**. Those were never your
+choice, so they are switched off once when the settings are read; the saved
+file then records that this was done, and your later choices are kept.
+
+**Which past results are affected.** None: this is new. If you ticked "Nuc" or
+"Cyto" before, your tables hold whole-cell values (section 4).
+`results/analysis_runs.json` lists `nuclear_quant_markers` and
+`cyto_quant_markers` per run, and `nuclei_source` per image.
+
+---
+
 ## The run record (new)
 
 Each output folder now gains **one new file**, `results/analysis_runs.json`.
@@ -352,6 +472,10 @@ overwritten:
   how many cells were segmented, how many passed QC and how many are in the
   results table. An image whose cells were all removed by QC is listed with
   0 measured, so it can be told apart from an image that was never quantified.
+- from 2026-12-04 also: `measurement_rules` (which version of the measurement
+  rules made the numbers), `nuclear_quant_markers` and `cyto_quant_markers`
+  (section 11), and per image `nuclei_source` (`edited_mask`, `automatic` with
+  the model actually used, or `none`).
 
 It is a plain text file; any text editor can open it.
 
@@ -365,13 +489,11 @@ It is a plain text file; any text editor can open it.
   segmented objects, and only reporting the kept cells, would make filters
   stop changing the other cells' values. It would change everyone's numbers
   slightly, including default runs, so it needs its own announced change.
-- **What should "MCF" divide by for mitochondria-corrected cells?** Today it is
-  the whole cell's area, while the corrected CTCF is cytoplasm only.
-  Options: keep whole-cell area (current, comparable with uncorrected cells);
-  or use the cytoplasm area (cell minus nucleus), which gives the true mean
-  cytoplasmic intensity.
-- **"Nuc" / "Cyto" region measurements** (section 4): build them, or drop the
-  saved settings.
+  *Decided 2026-12-04: yes; not in this version yet. It will be announced in
+  its own section with a before/after comparison.*
+- *Decided 2026-12-04:* MCF of mitochondria-corrected cells divides by the
+  cytoplasm area (section 10); nucleus / cytoplasm measurements are built
+  (section 11).
 
 "Start Fresh" overwriting masks corrected in the editor is being fixed
 separately.
