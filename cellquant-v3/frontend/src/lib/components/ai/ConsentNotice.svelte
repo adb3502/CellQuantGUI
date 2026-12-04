@@ -7,6 +7,7 @@
          onaccepted, ondeclined.
 -->
 <script lang="ts">
+	import './ai.css';
 	import { postConsent } from '$lib/ai/client';
 	import type { AiNotice } from '$lib/ai/types';
 
@@ -41,7 +42,7 @@
 	}
 </script>
 
-<section class="consent" aria-labelledby="ai-consent-title">
+<section class="consent cq-ai" aria-labelledby="ai-consent-title">
 	<h3 id="ai-consent-title">{notice.title}</h3>
 	<p>{notice.body}</p>
 	{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -53,18 +54,20 @@
 
 <style>
 	.consent {
-		padding: 10px;
-		border: 1px solid var(--border, #ccc);
-		border-radius: 6px;
+		padding: var(--cq-s5);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-md);
+		background: var(--cq-p2);
 	}
 	.consent h3 {
-		margin: 0 0 6px;
+		margin-bottom: var(--cq-s3);
 	}
-	.problem {
-		color: var(--danger, #b00020);
+	.consent p {
+		color: var(--cq-muted);
+		white-space: pre-line;
 	}
 	.actions {
 		display: flex;
-		gap: 6px;
+		gap: var(--cq-s3);
 	}
 </style>

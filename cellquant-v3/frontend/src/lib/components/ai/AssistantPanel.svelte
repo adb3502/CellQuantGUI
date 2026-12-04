@@ -16,6 +16,7 @@
   notice), over budget, ready. Model text is rendered with SafeText only.
 -->
 <script lang="ts">
+	import './ai.css';
 	import { onMount } from 'svelte';
 	import { applyDeps, assistantChat, currentContext } from '$lib/ai/assistant';
 	import { fmtUnits, MSG_OFFLINE, type ChatStore, type SendContext } from '$lib/ai/chat';
@@ -126,13 +127,13 @@
 	}
 </script>
 
-<section class="assistant" aria-label="Assistant">
+<section class="ai-panel cq-ai" aria-label="Assistant">
 	<header class="bar">
 		<h2 class="name">Assistant</h2>
 		{#if status?.provider_label}
 			<span class="provider" class:test={isTestConnection}>{status.provider_label}</span>
 		{/if}
-		{#if onclose}<button type="button" class="close" onclick={() => onclose?.()} aria-label="Close assistant">×</button>{/if}
+		{#if onclose}<button type="button" class="close ghost" onclick={() => onclose?.()} aria-label="Close assistant" title="Close (Esc)">×</button>{/if}
 	</header>
 
 	{#if view === 'loading'}
@@ -201,7 +202,7 @@
 				{:else}
 					<button type="submit" class="primary" disabled={!draft.trim() || overBudget}>Send</button>
 				{/if}
-				<button type="button" onclick={() => chat.reset()} disabled={$chat.messages.length === 0}>New conversation</button>
+				<button type="button" class="ghost" onclick={() => chat.reset()} disabled={$chat.messages.length === 0}>New conversation</button>
 			</div>
 		</form>
 	{/if}
@@ -212,74 +213,115 @@
 </section>
 
 <style>
-	.assistant {
+	.ai-panel {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
 		height: 100%;
 		min-height: 0;
-		padding: 8px;
 		box-sizing: border-box;
 	}
 	.bar {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--cq-s4);
+		min-height: var(--cq-h-panel-head);
+		padding: 0 var(--cq-s2) 0 var(--cq-s5);
+		background: var(--cq-p2);
+		border-bottom: 1px solid var(--cq-line-2);
+		flex: none;
 	}
 	.name {
-		margin: 0;
-		font-size: 1em;
 		flex: 1;
+		font-size: var(--cq-fs-xs);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--cq-muted);
 	}
 	.provider {
-		font-size: 0.8em;
-		opacity: 0.8;
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-faint-aa);
 	}
 	.provider.test {
-		font-weight: 700;
-		opacity: 1;
-		color: var(--warning, #a15c00);
+		font-weight: 600;
+		color: var(--cq-warn);
+	}
+	.close {
+		width: 20px;
+		justify-content: center;
+		padding: 0;
+		font-size: 14px;
+	}
+	.state {
+		margin: var(--cq-s5);
+		color: var(--cq-muted);
+	}
+	.ai-panel > button,
+	.ai-panel > :global(.consent) {
+		margin: 0 var(--cq-s5) var(--cq-s5);
+	}
+	.ai-panel > button {
+		align-self: flex-start;
 	}
 	.messages {
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+		padding: var(--cq-s4) var(--cq-s5);
+		user-select: text;
+	}
+	.empty {
+		color: var(--cq-faint-aa);
+	}
+	.msg {
+		margin-bottom: var(--cq-s5);
 	}
 	.msg.user .you {
-		margin: 6px 0;
-		font-weight: 600;
+		margin: 0;
+		padding: var(--cq-s3) var(--cq-s4);
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p0);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
-	.error {
-		color: var(--danger, #b00020);
+	.msg.assistant {
+		overflow-wrap: anywhere;
 	}
 	.live {
-		min-height: 1.2em;
+		min-height: 1.4em;
 		margin: 0;
-		font-size: 0.85em;
-		opacity: 0.8;
+		padding: 0 var(--cq-s5);
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-muted);
+		flex: none;
 	}
 	.ask {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: var(--cq-s3);
+		padding: var(--cq-s4) var(--cq-s5);
+		border-top: 1px solid var(--cq-line-2);
+		flex: none;
 	}
 	.ask label {
-		font-size: 0.85em;
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-faint-aa);
 	}
 	.ask textarea {
 		width: 100%;
 		box-sizing: border-box;
 		resize: vertical;
+		min-height: 48px;
 	}
 	.actions {
 		display: flex;
-		gap: 6px;
+		gap: var(--cq-s3);
 	}
 	.usage {
 		margin: 0;
-		font-size: 0.8em;
-		opacity: 0.75;
+		padding: 0 var(--cq-s5) var(--cq-s3);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-faint-aa);
+		flex: none;
 	}
 </style>

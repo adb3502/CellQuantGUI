@@ -5,15 +5,23 @@
  * per page load; a failed fetch is retried on the next call.
  */
 
+import { writable, type Readable } from 'svelte/store';
 import { getKbParameters, getKbScreens } from './client';
 import type { KbControl, KbParam, KbScreen } from './types';
+
+const loaded = writable<KbParam[] | null>(null);
+/** The parameter notes once fetched (null before): what Explain buttons read synchronously. */
+export const kbParamsLoaded: Readable<KbParam[] | null> = { subscribe: loaded.subscribe };
 
 let params: Promise<KbParam[]> | null = null;
 let screens: Promise<{ screens: KbScreen[]; controls: KbControl[] }> | null = null;
 
 export function kbParams(): Promise<KbParam[]> {
 	params ??= getKbParameters().then(
-		(r) => r.params,
+		(r) => {
+			loaded.set(r.params);
+			return r.params;
+		},
 		(e) => {
 			params = null;
 			throw e;
@@ -37,6 +45,13 @@ export function kbScreens(): Promise<{ screens: KbScreen[]; controls: KbControl[
 export function resetKbCacheForTest(): void {
 	params = null;
 	screens = null;
+	loaded.set(null);
+}
+
+/** Tests only: as if the parameter notes had been fetched. */
+export function setKbParamsForTest(all: KbParam[]): void {
+	params = Promise.resolve(all);
+	loaded.set(all);
 }
 
 /** The parameter a control shows, if any. */

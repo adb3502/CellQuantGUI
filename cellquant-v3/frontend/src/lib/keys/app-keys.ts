@@ -16,7 +16,8 @@ export type AppAction =
 	| 'run.main'
 	| 'file.export-csv'
 	| 'region.next'
-	| 'region.prev';
+	| 'region.prev'
+	| 'window.assistant';
 
 export type AppGroup = 'Workspaces' | 'General' | 'Navigation';
 
@@ -39,5 +40,6 @@ export const APP_BINDINGS: readonly AppBinding[] = [
 	{ keys: 'Ctrl+R', action: 'run.main', label: "Run the workspace's main job", group: 'General' },
 	{ keys: 'Ctrl+Shift+E', action: 'file.export-csv', label: 'Export results as CSV…', group: 'General' },
 	{ keys: 'F6', action: 'region.next', label: 'Next region', group: 'Navigation' },
-	{ keys: 'Shift+F6', action: 'region.prev', label: 'Previous region', group: 'Navigation' }
+	{ keys: 'Shift+F6', action: 'region.prev', label: 'Previous region', group: 'Navigation' },
+	{ keys: 'Ctrl+Shift+A', action: 'window.assistant', label: 'Show or hide the assistant', group: 'General' }
 ];

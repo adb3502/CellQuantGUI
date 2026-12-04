@@ -9,6 +9,7 @@
   outcome. Props: api (default: the real client) for tests.
 -->
 <script lang="ts">
+	import './ai.css';
 	import { onMount } from 'svelte';
 	import * as client from '$lib/ai/client';
 	import { fmtUnits } from '$lib/ai/chat';
@@ -100,7 +101,7 @@
 	}
 </script>
 
-<section class="ai-admin" aria-labelledby="ai-admin-title">
+<section class="ai-admin cq-ai" aria-labelledby="ai-admin-title">
 	<h3 id="ai-admin-title">AI assistant</h3>
 	{#if admin}
 		<p class="provider">
@@ -183,34 +184,54 @@
 	.ai-admin {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: var(--cq-s5);
+		padding: var(--cq-s5) var(--cq-s6);
+		overflow: auto;
+		min-height: 0;
 	}
 	.ai-admin h3 {
 		margin: 0;
+	}
+	.provider {
+		color: var(--cq-muted);
 	}
 	.settings,
 	.key {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
-		max-width: 420px;
+		gap: var(--cq-s3);
+		max-width: 460px;
 	}
-	.problem,
-	.reason {
-		color: var(--danger, #b00020);
+	.settings label,
+	.key label {
+		display: flex;
+		align-items: center;
+		gap: var(--cq-s4);
+		color: var(--cq-muted);
+	}
+	.settings label > select,
+	.settings label > input[type='number'],
+	.key label > input {
+		margin-left: auto;
+		width: 220px;
+	}
+	.settings > button,
+	.actions {
+		align-self: flex-start;
 	}
 	.actions {
 		display: flex;
-		gap: 6px;
+		gap: var(--cq-s3);
 	}
 	.usage {
-		border-collapse: collapse;
-		max-width: 420px;
+		max-width: 460px;
 	}
-	.usage th,
-	.usage td {
-		border-bottom: 1px solid var(--border, #ccc);
-		padding: 2px 6px;
+	.usage caption {
 		text-align: left;
+		padding-bottom: var(--cq-s2);
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-xs);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
 	}
 </style>

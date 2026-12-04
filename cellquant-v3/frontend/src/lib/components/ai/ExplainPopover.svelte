@@ -9,6 +9,7 @@
     onask        (message, feature) => void (default: open the panel and send it)
 -->
 <script lang="ts">
+	import './ai.css';
 	import { askAssistant } from '$lib/ai/assistant';
 	import { fmtValue } from '$lib/ai/apply';
 	import { kbParams } from '$lib/ai/kb';
@@ -40,7 +41,7 @@
 	});
 </script>
 
-<div class="explain" role="note" aria-label="About this setting">
+<div class="explain cq-ai" role="note" aria-label="About this setting">
 	{#if failed}
 		<p>The notes for this setting could not be loaded.</p>
 	{:else if param === undefined}
@@ -70,19 +71,17 @@
 <style>
 	.explain {
 		max-width: 340px;
-		padding: 8px 10px;
-		border: 1px solid var(--border, #ccc);
-		border-radius: 6px;
-		background: var(--bg-card, #fff);
-		font-size: 0.9em;
+		padding: var(--cq-s4) var(--cq-s5);
 	}
 	.explain h4 {
-		margin: 0 0 4px;
+		margin-bottom: var(--cq-s2);
 	}
 	.explain p {
-		margin: 0 0 6px;
+		margin-bottom: var(--cq-s3);
 	}
 	.meta {
-		opacity: 0.8;
+		color: var(--cq-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 	}
 </style>

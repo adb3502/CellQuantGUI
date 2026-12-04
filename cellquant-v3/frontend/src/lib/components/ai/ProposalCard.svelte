@@ -8,6 +8,7 @@
   Nothing changes until Apply, and then only after /apply agreed (lib/ai/apply.ts).
 -->
 <script lang="ts">
+	import './ai.css';
 	import { applyDeps } from '$lib/ai/assistant';
 	import { applyProposalFlow, dismissProposal, fmtValue, type ApplyDeps, type ApplyResult } from '$lib/ai/apply';
 	import type { Proposal } from '$lib/ai/types';
@@ -63,7 +64,7 @@
 	const role = (r: string | null) => (r ? (ROLE[r] ?? r) : 'empty');
 </script>
 
-<article class="proposal" aria-label="Suggestion: {proposal.title}">
+<article class="proposal cq-ai" aria-label="Suggestion: {proposal.title}">
 	<h4 class="title">{proposal.title}</h4>
 	{#if proposal.reason}<p class="reason">{proposal.reason}</p>{/if}
 
@@ -121,43 +122,52 @@
 
 <style>
 	.proposal {
-		border: 1px solid var(--border, #ccc);
-		border-radius: 6px;
-		padding: 8px 10px;
-		margin: 6px 0;
-		background: var(--bg-card, transparent);
+		margin: var(--cq-s3) 0;
+		padding: var(--cq-s4) var(--cq-s5);
+		border: 1px solid var(--cq-line);
+		border-left: 2px solid var(--cq-accent);
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p2);
 	}
 	.title {
-		margin: 0 0 4px;
-		font-size: 0.95em;
+		margin-bottom: var(--cq-s2);
 		overflow-wrap: anywhere;
 	}
 	.reason,
 	.detail,
 	.note {
-		margin: 0 0 4px;
+		margin-bottom: var(--cq-s2);
+		color: var(--cq-muted);
 		overflow-wrap: anywhere;
 	}
 	.changes {
-		margin: 0 0 6px 1em;
-		padding: 0;
+		margin: 0 0 var(--cq-s3);
+		padding-left: 14px;
+	}
+	.changes .from {
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-muted);
+	}
+	.changes .to {
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-ink);
+		font-weight: 600;
 	}
 	.roles {
-		border-collapse: collapse;
-		font-size: 0.85em;
-		margin-bottom: 6px;
+		margin-bottom: var(--cq-s3);
+		font-size: var(--cq-fs-xs);
 	}
-	.roles th,
-	.roles td {
-		border: 1px solid var(--border, #ccc);
-		padding: 2px 4px;
-		text-align: left;
+	.status:empty {
+		display: none;
 	}
-	.problem {
-		color: var(--danger, #b00020);
+	.status {
+		margin-bottom: var(--cq-s3);
+		color: var(--cq-muted);
 	}
 	.actions {
 		display: flex;
-		gap: 6px;
+		gap: var(--cq-s3);
 	}
 </style>

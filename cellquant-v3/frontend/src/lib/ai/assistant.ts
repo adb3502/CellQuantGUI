@@ -6,6 +6,7 @@
 
 import { get, writable } from 'svelte/store';
 import { goto } from '$app/navigation';
+import { persisted } from '$lib/shell/persist';
 import { sessionId } from '$stores/session';
 import { applyProposal, cancelChat, deleteChat, reportOutcome, streamChat } from './client';
 import { createChatStore, type SendContext } from './chat';
@@ -24,8 +25,17 @@ export const applyDeps: ApplyDeps = {
 	reportOutcome
 };
 
-/** Whether the assistant panel is open. */
-export const assistantOpen = writable(false);
+/** Whether the assistant panel is open (remembered per login). */
+export const assistantOpen = persisted<boolean>('assistant.open', false, {
+	scope: 'login',
+	validate: (v): v is boolean => typeof v === 'boolean'
+});
+
+/**
+ * The last `data-cq-control` the person focused outside the assistant (the shell keeps it
+ * current): the focused control of a chat turn typed in the panel, and of "Explain this control".
+ */
+export const lastControl = writable<string | null>(null);
 
 /** A question another part of the app asks the panel to send (Explain, Setup helper). */
 export const pendingAsk = writable<{ message: string; feature: Feature } | null>(null);
@@ -52,7 +62,7 @@ export async function currentContext(): Promise<SendContext> {
 			: null;
 	return {
 		sessionId: get(sessionId),
-		appState: { route, screen, focused_control: anchor?.dataset.cqControl ?? null },
+		appState: { route, screen, focused_control: anchor?.dataset.cqControl ?? get(lastControl) },
 		ui
 	};
 }

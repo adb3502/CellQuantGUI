@@ -9,6 +9,7 @@
     deps         ApplyDeps for the cards
 -->
 <script lang="ts">
+	import './ai.css';
 	import { applyDeps, askAssistant, assistantChat, SETUP_MESSAGE } from '$lib/ai/assistant';
 	import type { ApplyDeps } from '$lib/ai/apply';
 	import type { ChatStore } from '$lib/ai/chat';
@@ -34,20 +35,20 @@
 </script>
 
 {#if aiAvailable}
-	<section class="setup-helper" aria-label="Set-up helper">
+	<section class="setup-helper cq-ai" aria-label="Set-up helper">
 		<p>The assistant can suggest which channel is which and starting settings, from your file names and images.</p>
-		<button type="button" disabled={busy} onclick={() => onask(SETUP_MESSAGE, 'setup')}>Suggest set-up</button>
+		<button type="button" class="primary" disabled={busy} onclick={() => onask(SETUP_MESSAGE, 'setup')}>Suggest set-up</button>
 		{#each roles as p (p.id)}<ProposalCard proposal={p} {deps} />{/each}
 	</section>
 {/if}
 
 <style>
 	.setup-helper {
-		border: 1px dashed var(--border, #ccc);
-		border-radius: 6px;
-		padding: 8px 10px;
+		padding: var(--cq-s4) var(--cq-s5);
+		border-bottom: 1px solid var(--cq-line-2);
+		background: color-mix(in srgb, var(--cq-accent) 5%, var(--cq-p1));
 	}
 	.setup-helper p {
-		margin: 0 0 6px;
+		color: var(--cq-muted);
 	}
 </style>
