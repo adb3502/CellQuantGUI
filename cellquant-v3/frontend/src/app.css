@@ -41,10 +41,10 @@
   --shadow-dropdown: var(--cq-e1);
   --shadow-modal: var(--cq-e2);
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-pill: 9999px;
+  --radius-sm: var(--cq-r);
+  --radius-md: var(--cq-r);
+  --radius-lg: var(--cq-r);
+  --radius-pill: var(--cq-r);
 
   --transition-theme: background 0.3s ease, color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
   --transition-fast: 0.15s ease;
@@ -141,7 +141,7 @@ body {
   width: 3px;
   height: 14px;
   background: var(--accent);
-  border-radius: 2px;
+  border-radius: var(--cq-r);
 }
 
 /* Stat cards */
@@ -178,8 +178,6 @@ body {
   font-family: var(--font-ui);
   font-size: 10px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .badge-success {
@@ -206,14 +204,14 @@ body {
 .progress-track {
   height: 6px;
   background: var(--border);
-  border-radius: 3px;
+  border-radius: var(--cq-r);
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), var(--success));
-  border-radius: 3px;
+  border-radius: var(--cq-r);
   transition: width 0.4s ease;
 }
 

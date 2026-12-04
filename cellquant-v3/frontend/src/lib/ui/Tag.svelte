@@ -13,38 +13,32 @@
 	}: { tone: TagTone; children: Snippet; class?: string; 'data-testid'?: string } = $props();
 </script>
 
-<!-- A flag is never colour alone: the tag always carries its word (spec §13). -->
+<!--
+	A flag is never colour alone: the tag always carries its word (spec §13).
+	Plain text, like a value in a printed table: no pill. Colour only on the
+	exception (bad, warn); routine words (ok, muted, accent) are ink or muted text.
+-->
 <span class="cq-tag {tone} {klass}" data-testid={testid}>{@render children()}</span>
 
 <style>
 	.cq-tag {
-		display: inline-flex;
-		align-items: center;
-		height: 15px;
-		padding: 0 5px;
-		border-radius: var(--cq-r-xs);
-		font-size: var(--cq-fs-xs);
-		font-weight: 600;
+		display: inline;
+		font-size: inherit;
 		white-space: nowrap;
 	}
 	.bad {
-		background: var(--cq-bad-soft);
 		color: var(--cq-bad);
+		font-weight: 600;
 	}
 	.warn {
-		background: var(--cq-warn-soft);
 		color: var(--cq-warn);
+		font-weight: 600;
 	}
-	.ok {
-		background: var(--cq-p3);
-		color: var(--cq-ok);
+	.ok,
+	.accent {
+		color: var(--cq-ink);
 	}
 	.muted {
-		background: var(--cq-p3);
 		color: var(--cq-muted);
-	}
-	.accent {
-		background: var(--cq-accent-soft);
-		color: var(--cq-accent);
 	}
 </style>

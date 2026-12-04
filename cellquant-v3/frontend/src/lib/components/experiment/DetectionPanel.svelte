@@ -49,7 +49,7 @@
 				if (n > 0) sets++;
 			}
 			const total = c.n_image_sets * channels.length;
-			return { name: c.name, sets, n: c.n_image_sets, tiffs, total, status: out ? 'Excluded' : tiffs < total ? 'Partial' : 'Active' };
+			return { name: c.name, sets, n: c.n_image_sets, tiffs, total, status: out ? 'Excluded' : tiffs < total ? 'Partial' : '' }; // the rule (all present) says nothing
 		})
 	);
 </script>
@@ -75,7 +75,7 @@
 						<td>{r.name}</td>
 						<td class="n">{r.sets}/{r.n}</td>
 						<td class="n">{r.tiffs}/{r.total}</td>
-						<td>{r.status}</td>
+						<td class:warn={r.status === 'Partial'}>{r.status}</td>
 					</tr>
 				{/each}
 			</tbody>
@@ -89,6 +89,9 @@
 	}
 	.bad {
 		color: var(--cq-bad);
+	}
+	.warn {
+		color: var(--cq-warn);
 	}
 	.per-condition {
 		margin-top: var(--cq-s4);

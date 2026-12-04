@@ -62,7 +62,7 @@
 		color-scheme: dark;
 	}
 	.cq-text::placeholder {
-		color: var(--cq-faint);
+		color: var(--cq-faint-aa);
 	}
 	.cq-text:focus-visible {
 		outline: 2px solid var(--cq-sel);

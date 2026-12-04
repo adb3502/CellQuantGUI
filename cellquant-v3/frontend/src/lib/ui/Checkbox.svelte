@@ -44,6 +44,10 @@
 		color-scheme: dark;
 		cursor: default;
 	}
+	.cq-check:not(.disabled):hover input {
+		outline: 1px solid var(--cq-palette-line);
+		outline-offset: 1px;
+	}
 	.disabled {
 		color: var(--cq-faint);
 	}

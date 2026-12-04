@@ -50,3 +50,8 @@ export function formatNumber(v: number | null, decimals: number | undefined): st
 	if (v === null || !Number.isFinite(v)) return '';
 	return decimals === undefined ? String(v) : v.toFixed(decimals);
 }
+
+/** "1 cell", "2 cells", "1,204 cells": a count with its noun, never "1 cells". */
+export function countOf(n: number, singular: string, plural = `${singular}s`): string {
+	return `${n.toLocaleString()} ${n === 1 ? singular : plural}`;
+}

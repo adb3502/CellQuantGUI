@@ -5,11 +5,12 @@
 
 <Panel id="about" title="About" fill collapsible data-testid="quantify-about">
 	<div class="cq-scroll body">
-		<h3>Enhanced CTCF pipeline</h3>
+		<h3>How a cell is measured</h3>
 		<p class="formula cq-mono">CTCF = IntDen − (Area × BG)</p>
 		<p>
-			Full pipeline: preprocessing, 7 background methods with auto-detection, morphological QC filtering, error
-			propagation, and MAD outlier detection.
+			IntDen is the summed intensity inside the cell, Area its size in pixels and BG the background per pixel.
+			Background comes from one of 7 methods (Auto picks one per image). Cells more than the outlier MAD from
+			their condition's median are flagged, not removed.
 		</p>
 		<h3>Order of the filters</h3>
 		<p>

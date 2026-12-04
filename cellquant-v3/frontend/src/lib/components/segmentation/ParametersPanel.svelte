@@ -213,7 +213,7 @@
 	.tags {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px;
+		gap: var(--cq-s4);
 		margin-left: 30px;
 	}
 	.stack {

@@ -118,7 +118,7 @@
 	}
 	.keys {
 		font: 500 var(--cq-fs-xs) / 15px var(--cq-font-mono);
-		color: var(--cq-faint);
+		color: var(--cq-faint-aa);
 	}
 	.gap {
 		width: var(--cq-s5);

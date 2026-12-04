@@ -30,7 +30,7 @@ textarea {
 }
 ::-webkit-scrollbar-thumb {
 	background: var(--cq-p3);
-	border-radius: 4px;
+	border-radius: var(--cq-r);
 }
 ::-webkit-scrollbar-corner {
 	background: var(--cq-p0);

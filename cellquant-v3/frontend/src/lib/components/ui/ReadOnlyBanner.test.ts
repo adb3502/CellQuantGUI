@@ -40,7 +40,7 @@ describe('ReadOnlyBanner', () => {
 		setProjectAccess({ read_only: true, locked_by: 'alice' });
 		render();
 		expect(target.textContent).toContain(
-			'Read-only — this project is open in another CellQuant window (alice). You can look, but changes are disabled.'
+			'Read-only: this project is open in another CellQuant window (alice). You can look, but changes are disabled.'
 		);
 		expect(target.querySelector('strong')?.textContent).toBe('alice');
 	});
@@ -49,7 +49,7 @@ describe('ReadOnlyBanner', () => {
 		setProjectAccess({ read_only: true, locked_by: null });
 		render();
 		expect(target.textContent).toContain(
-			'Read-only — this folder cannot be written by this Windows account. You can look, but changes are disabled.'
+			'Read-only: this folder cannot be written by this Windows account. You can look, but changes are disabled.'
 		);
 		expect(target.textContent).not.toContain('another CellQuant window');
 	});

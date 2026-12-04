@@ -78,7 +78,7 @@
 	}
 	input[type='range']::-webkit-slider-runnable-track {
 		height: 3px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: linear-gradient(to right, var(--cq-accent) var(--fill), var(--cq-p3) var(--fill));
 	}
 	input[type='range']::-webkit-slider-thumb {
@@ -91,7 +91,7 @@
 	}
 	input[type='range']::-moz-range-track {
 		height: 3px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 	}
 	input[type='range']::-moz-range-progress {

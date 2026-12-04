@@ -55,7 +55,7 @@
 		height: 14px;
 		padding: 0;
 		border: 0;
-		border-radius: 7px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 		cursor: default;
 		flex: none;
@@ -67,7 +67,7 @@
 		left: 2px;
 		width: 10px;
 		height: 10px;
-		border-radius: 50%;
+		border-radius: 2px; /* inside the 3px track */
 		background: var(--cq-muted);
 		transition: transform var(--cq-dur-fast) var(--cq-ease), background-color var(--cq-dur-fast) var(--cq-ease);
 	}

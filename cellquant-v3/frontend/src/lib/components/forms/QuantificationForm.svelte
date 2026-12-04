@@ -10,9 +10,9 @@
 
 <div class="quant-form">
 	<div class="form-field">
-		<label class="font-ui">Background Method</label>
+		<label class="font-ui">Background method</label>
 		<select class="font-ui" bind:value={bgMethod}>
-			<option value="rolling_ball">Rolling Ball</option>
+			<option value="rolling_ball">Rolling ball</option>
 			<option value="percentile">Percentile</option>
 			<option value="manual">Manual</option>
 		</select>
@@ -20,7 +20,7 @@
 
 	{#if bgMethod === 'manual'}
 		<div class="form-field">
-			<label class="font-ui">Background Value</label>
+			<label class="font-ui">Background value</label>
 			<input type="number" class="font-mono" bind:value={bgValue} min="0" />
 		</div>
 	{/if}

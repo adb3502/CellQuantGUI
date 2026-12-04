@@ -207,7 +207,8 @@
 		</form>
 	{/if}
 
-	{#if status && budget > 0}
+	<!-- Usage only where the assistant can be used: no "0 of 300k" beside an unavailable assistant. -->
+	{#if status?.available && budget > 0}
 		<p class="usage">Today: {fmtUnits(used)} of {fmtUnits(budget)}</p>
 	{/if}
 </section>
@@ -232,10 +233,10 @@
 	}
 	.name {
 		flex: 1;
-		font-size: var(--cq-fs-xs);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: var(--cq-muted);
+		margin: 0;
+		font-size: var(--cq-fs-base);
+		font-weight: 600;
+		color: var(--cq-ink);
 	}
 	.provider {
 		font-size: var(--cq-fs-xs);

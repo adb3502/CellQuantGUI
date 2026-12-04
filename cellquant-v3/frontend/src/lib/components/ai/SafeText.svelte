@@ -38,7 +38,7 @@
 		font-family: var(--font-mono, monospace);
 		font-size: 0.92em;
 		padding: 0 3px;
-		border-radius: 3px;
+		border-radius: var(--cq-r);
 		background: var(--bg-hover, rgba(127, 127, 127, 0.15));
 	}
 </style>

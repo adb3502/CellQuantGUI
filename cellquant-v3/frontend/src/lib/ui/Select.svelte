@@ -60,8 +60,12 @@
 		background-size: 4px 4px;
 		background-repeat: no-repeat;
 	}
+	.cq-select:hover:not(:disabled) {
+		border-color: var(--cq-palette-line);
+	}
 	.cq-select:disabled {
 		color: var(--cq-faint);
+		background-color: transparent;
 	}
 	option {
 		background: var(--cq-p1);

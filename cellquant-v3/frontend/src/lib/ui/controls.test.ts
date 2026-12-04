@@ -128,13 +128,13 @@ describe('NumberField', () => {
 describe('Button and Kbd', () => {
 	it('Button primary renders its keys as Kbd parts', () => {
 		const onclick = vi.fn();
-		const { target } = render(Button, { variant: 'primary', keys: 'Ctrl+R', onclick, children: text('Run Analysis'), 'data-testid': 'run' });
+		const { target } = render(Button, { variant: 'primary', keys: 'Ctrl+R', onclick, children: text('Run analysis'), 'data-testid': 'run' });
 		const b = target.querySelector('button')!;
 		expect(b.type).toBe('button');
 		expect(b.classList.contains('primary')).toBe(true);
 		expect(b.dataset.testid).toBe('run');
 		expect([...b.querySelectorAll('kbd')].map((k) => k.textContent)).toEqual(['Ctrl', 'R']);
-		expect(b.innerText ?? b.textContent).toContain('Run Analysis');
+		expect(b.innerText ?? b.textContent).toContain('Run analysis');
 		click(b);
 		expect(onclick).toHaveBeenCalledTimes(1);
 	});

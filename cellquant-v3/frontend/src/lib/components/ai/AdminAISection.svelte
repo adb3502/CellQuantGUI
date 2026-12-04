@@ -106,7 +106,10 @@
 	{#if admin}
 		<p class="provider">
 			{#if admin.provider_label}Provider: {admin.provider_label}.{/if}
-			{#if admin.reason}<span class="reason">{admin.reason}</span>{:else}Ready.{/if}
+			{#if admin.reason}<!-- Red only when something is wrong: no key yet, or switched off, is routine. --><span
+					class="reason"
+					class:routine={!admin.key_configured || !admin.settings.enabled}>{admin.reason}</span
+				>{:else}Ready.{/if}
 		</p>
 	{/if}
 
@@ -169,10 +172,10 @@
 
 	<table class="usage">
 		<caption>Today's usage per login</caption>
-		<thead><tr><th scope="col">Login</th><th scope="col">Units</th><th scope="col">Requests</th></tr></thead>
+		<thead><tr><th scope="col">Login</th><th scope="col" class="num">Units</th><th scope="col" class="num">Requests</th></tr></thead>
 		<tbody>
 			{#each usage as u (u.username)}
-				<tr><td>{u.username}</td><td>{fmtUnits(u.units)}</td><td>{u.requests}</td></tr>
+				<tr><td>{u.username}</td><td class="num">{fmtUnits(u.units)}</td><td class="num">{u.requests}</td></tr>
 			{:else}
 				<tr><td colspan="3">No use today.</td></tr>
 			{/each}
@@ -226,12 +229,17 @@
 	.usage {
 		max-width: 460px;
 	}
+	.reason.routine {
+		color: var(--cq-ink);
+	}
+	.usage .num {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
 	.usage caption {
 		text-align: left;
 		padding-bottom: var(--cq-s2);
-		color: var(--cq-faint-aa);
-		font-size: var(--cq-fs-xs);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
+		color: var(--cq-muted);
+		font-weight: 600;
 	}
 </style>

@@ -75,13 +75,13 @@
 	.progress-track {
 		height: 4px;
 		background: var(--cq-p3);
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		overflow: hidden;
 	}
 	.progress-fill {
 		height: 100%;
 		background: var(--cq-accent);
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		transition: width var(--cq-dur-slow) ease;
 	}
 	@media (prefers-reduced-motion: reduce) {
