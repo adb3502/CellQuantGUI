@@ -755,6 +755,8 @@ NO_SESSION_ROUTES = {
     ("PUT", "/api/v1/ai/admin/key"), ("DELETE", "/api/v1/ai/admin/key"),
     ("POST", "/api/v1/ai/chat/{conversation_id}/cancel"), ("DELETE", "/api/v1/ai/chat/{conversation_id}"),
     ("POST", "/api/v1/ai/proposals/{proposal_id}/outcome"),
+    # Copies the bundled sample into a folder the person chose; no project is open yet.
+    ("POST", "/api/v1/samples/copy"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {
