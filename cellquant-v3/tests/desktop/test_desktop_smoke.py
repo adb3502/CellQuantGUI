@@ -24,10 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.desktop.harness import (  # noqa: F401 (the names the tests below and test_smoke_cleanup use)
-    ADMIN, BUILD, CHANNEL_SUFFIX, DRIVER_MISSING, EXE, MODELS, PROJECT, SAVE_STATE, App, Page, Project, _capture,
-    _click_image, _create_admin, _drag_image, _key, _press, _rust_pick, _screen_point, _sign_in, _stale,
-    _window_titles, copy_subset, mem_stats, psutil, sign_in_or_set_up,
+from tests.desktop.harness import (
+    ADMIN, BUILD, CHANNEL_SUFFIX, DRIVER_MISSING, EXE, PROJECT, SAVE_STATE, App, _capture, _click_image, _create_admin,
+    _drag_image, _key, _press, _rust_pick, _screen_point, _sign_in, _window_titles, copy_subset, psutil,
 )
 
 pytestmark = [
@@ -1135,6 +1134,249 @@ def test_editor_recovers_unsaved_edits_after_the_app_is_killed(app, project):
     while not np.array_equal(np.load(mask_file), before) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert np.array_equal(np.load(mask_file), before), "the file is as before the kill"
+    assert page.console_errors() == []
+
+
+# ── Task 15: end-to-end round trips, view-only, crash recovery, software rendering ───────────────────────
+
+HOLDER_CHILD = Path(__file__).with_name("project_holder_child.py")
+ROUND_TRIP: dict = {}  # what test_delete_cell_round_trips_to_disk did, for the tests after it
+
+
+def _engine_has_route(router: str, suffix: str) -> bool:
+    """The engine on this branch serves a route ending `suffix` (features merged from other branches)."""
+    module = importlib.import_module(f"cellquant.api.routers.{router}")
+    return any(getattr(r, "path", "").endswith(suffix) for r in module.router.routes)
+
+
+def _feature_skip(router: str, suffix: str, task: str, branch: str):
+    if not _engine_has_route(router, suffix):
+        pytest.skip(f"needs {task} (the engine's {router} route .../{suffix.lstrip('/')}; branch {branch}), not merged here")
+
+
+def _largest_cell(labels) -> tuple[int, int, int]:
+    """The largest cell's id and an image point (x, y) inside it: its centroid when that lies in the cell
+    (the brief's click point), else its innermost pixel."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    cell = int(ids[counts.argmax()])
+    cy, cx = (int(round(v)) for v in ndi.center_of_mass(labels == cell))
+    if labels[cy, cx] != cell:
+        cy, cx = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(labels == cell).argmax(), labels.shape))
+    return cell, cx, cy
+
+
+def _delete_and_save(page, mask_file: Path) -> tuple:
+    """Centre the largest cell (__cqEditor.setViewport), click it, Delete, Ctrl+S, and wait for the file to
+    hold exactly that and the indicator to say Saved. Returns (cell, labels before)."""
+    import numpy as np
+
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    cell, x, y = _largest_cell(before)
+    page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+    page.wait_for("(() => { const v = window.__cqEditor.viewport(); return Math.abs(v.cx - %f) < 1 && Math.abs(v.cy - %f) < 1; })()"
+                  % (x + 0.5, y + 0.5), "the cell centred")
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+    assert _rust_pick(page, x, y) == cell
+    _key(page, "Delete", "Delete")
+    _key(page, "s", "KeyS", ctrl=True)
+    after = _wait_for_mask(page, mask_file, np.where(before == cell, 0, before), "the delete, saved", timeout=60)
+    assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
+    assert after.dtype == before.dtype and cell not in np.unique(after)
+    return cell, before
+
+
+def test_delete_cell_round_trips_to_disk(app, project):
+    """The largest cell deleted and saved: the mask file lacks exactly that id, every other pixel as it was."""
+    page = app.page
+    _open_experiment(page, project.folder)  # the app was relaunched by the test before
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    ROUND_TRIP.update(condition=condition, base=base, cell=cell, before=before, mask_file=mask_file)
+    assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
+    assert page.console_errors() == []
+
+
+def test_undo_round_trips_to_disk(app, project):
+    """Ctrl+Z after the saved delete, saved again: the file equals the original."""
+    import numpy as np
+
+    if not ROUND_TRIP:
+        pytest.skip("needs test_delete_cell_round_trips_to_disk first")
+    page = app.page
+    _key(page, "z", "KeyZ", ctrl=True)
+    _key(page, "s", "KeyS", ctrl=True)
+    after = _wait_for_mask(page, ROUND_TRIP["mask_file"], ROUND_TRIP["before"], "the undo, saved", timeout=60)
+    assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
+    assert after.dtype == ROUND_TRIP["before"].dtype and np.array_equal(after, ROUND_TRIP["before"])
+    assert page.console_errors() == []
+
+
+def test_leaving_the_image_writes_its_roiset(app, project):
+    """Delete and save, then leave the image (Ctrl+]: each condition of the copy has one image, so `]` has
+    nowhere to go): `<base>_RoiSet.zip` beside the mask has one entry per cell left, none for the deleted id."""
+    import zipfile
+
+    import numpy as np
+
+    _feature_skip("editor", "/roiset", "Task 12 (RoiSet.zip beside the mask)", "origin/desktop/imagej")
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    n_cells = len(np.unique(before[before > 0]))
+    roiset = mask_file.with_name(f"{base}_RoiSet.zip")
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
+    _key(page, "]", "BracketRight", ctrl=True)
+    end = time.monotonic() + 120
+    while time.monotonic() < end and not (roiset.is_file() and zipfile.is_zipfile(roiset)
+                                          and len(zipfile.ZipFile(roiset).namelist()) == n_cells - 1):
+        time.sleep(0.5)
+    assert roiset.is_file(), f"no {roiset.name} after leaving the image"
+    names = zipfile.ZipFile(roiset).namelist()
+    assert len(names) == n_cells - 1, (len(names), n_cells)
+    assert not [n for n in names if Path(n).stem == f"Cell_{cell}"], f"Cell_{cell} is still in the RoiSet"
+    # Back to the first condition, and the delete undone (and saved) for the tests after this one.
+    _key(page, "[", "BracketLeft", ctrl=True)
+    page.wait_for(f"document.querySelector('select.sidebar-select').value === {json.dumps(condition)}", "back")
+    page.wait_for("window.__cqEditor && window.__cqEditor.info()", "the image again", timeout=60)
+    _key(page, "z", "KeyZ", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
+
+
+def test_quantification_reads_the_edited_mask(app, project):
+    """A cell deleted in the quantified copy: the Results page says it is out of date; Update recomputes
+    that image from the edited file (the deleted CellID is gone for that ImageSet, and the manifest holds
+    the saved mask's size and mtime_ns)."""
+    import pandas as pd
+
+    _feature_skip("editor", "/stale", "Task 10 (stale banner and partial update)", "origin/desktop/resegment-guard")
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, _ = _delete_and_save(page, mask_file)
+    page.eval("document.querySelector('a[href=\"/results\"]').click()")
+    banner = "document.querySelector('[data-testid=\"stale-banner\"]')"
+    page.wait_for(f"!!{banner} && /edited since/.test({banner}.innerText)", "the out-of-date banner", timeout=60)
+    page.eval(f"{banner}.querySelector('button.stale-update').click()")
+    page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=600)
+    results = pd.read_parquet(project.output / "results" / "ctcf_results.parquet")
+    rows = results[(results["Condition"] == condition) & (results["ImageSet"] == base)]
+    assert len(rows) > 0 and cell not in set(rows["CellID"].astype(int)), f"CellID {cell} is still in {condition}/{base}"
+    manifest = json.loads((project.output / "results" / "per_image" / "manifest.json").read_text(encoding="utf-8"))
+    fp, st = manifest[condition][base]["mask_fp"], os.stat(mask_file)
+    assert (fp["size"], fp["mtime_ns"]) == (st.st_size, st.st_mtime_ns), "the rows were computed from the edited file"
+    assert page.console_errors() == []
+
+
+def test_view_only_project_refuses_edits(app, project, dataset):
+    """A second copy, locked by another engine (a holder child): opened view-only, with the badge naming the
+    holder; Delete changes nothing, and nothing of the editor's appears in that output folder."""
+    import numpy as np
+
+    page = app.page
+    folder = app.root / "held data" / "test dataset"  # a copy, in a path with spaces
+    assert copy_subset(dataset, folder) == 2
+    output = folder.parent / f"{folder.name}_output"
+    shutil.copytree(project.output / "masks", output / "masks",
+                    ignore=shutil.ignore_patterns(".edits", ".*.tmp", "*_RoiSet.zip"))
+    mask_file = sorted(m for m in (output / "masks").glob("*/*_masks.npy")
+                       if not m.name.endswith(("_nuclear_masks.npy", "_video_masks.npy")))[0]
+    condition, base = mask_file.parent.name, mask_file.name[: -len("_masks.npy")]
+    before_files = {p.relative_to(output) for p in output.rglob("*")}
+    holder = subprocess.Popen([sys.executable, str(HOLDER_CHILD), str(output), "lab-colleague", "900"],
+                              stdout=subprocess.PIPE, text=True,
+                              env=dict(os.environ, PYTHONPATH=str(PROJECT / "src")))
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        assert page.open_project(folder) == 2
+        info = page.open_editor(condition, base)
+        assert info["editable"] is False
+        page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+        badge = page.wait_for("document.querySelector('.view-only')?.innerText", "the view-only badge")
+        assert badge == "View only — this project is open in another CellQuant window (lab-colleague)"
+        mtime = mask_file.stat().st_mtime_ns
+        labels = np.load(mask_file)
+        cell, x, y = _largest_cell(labels)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+        _click_image(page, x, y)
+        _key(page, "Delete", "Delete")
+        page.wait_for("document.body.innerText.includes('This mask is view-only')", "the refusal toast", timeout=10)
+        time.sleep(4)  # longer than the autosave's idle delay
+        assert mask_file.stat().st_mtime_ns == mtime
+        assert _rust_pick(page, x, y) == cell
+        new = {p.relative_to(output) for p in output.rglob("*")} - before_files
+        written = [p for p in new if p.suffix == ".tmp" or ".edits" in p.parts or p.name.endswith("_RoiSet.zip")
+                   or p.as_posix() == "editor/state.json"]
+        assert written == [], f"the view-only window wrote {written} (all new files: {sorted(map(str, new))})"
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    _open_experiment(page, project.folder)  # the analysed project again, for the tests after this one
+
+
+def test_unsaved_edit_survives_a_crash(app, project, fresh_app):
+    """Delete a cell and kill the app within 0.5 s (before the autosave): a fresh launch opening the same
+    image says it recovered the edit, and after Saved the id is gone on disk."""
+    import numpy as np
+
+    page = app.page
+    _open_experiment(page, project.folder)
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    cell, x, y = _largest_cell(before)
+    page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+    _key(page, "Delete", "Delete")
+    t = time.monotonic()
+    page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                  f" x: {x}, y: {y}}})) === 0)()", "the delete in Rust", timeout=5)
+    app.kill()
+    assert app.killed_at - t < 0.5, f"killed {app.killed_at - t:.2f} s after the delete"
+    assert np.array_equal(np.load(mask_file), before), "the kill came before any save"
+
+    fresh = fresh_app()
+    page = fresh.page
+    assert page.open_project(project.folder) == 2
+    page.open_editor(condition, base)
+    toast = f"Recovered 1 unsaved edit(s) on {condition}/{base}"
+    page.wait_for(f"document.body.innerText.includes({json.dumps(toast)})", "the recovery toast", timeout=60)
+    _wait_for_mask(page, mask_file, np.where(before == cell, 0, before), "the recovered edit, saved", timeout=60)
+    assert cell not in np.unique(np.load(mask_file))
+    # The recovered delete undone and saved, for the tests after this one.
+    _key(page, "z", "KeyZ", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
+
+
+def test_editor_works_with_software_rendering(app, project, fresh_app):
+    """Review Focus 5: WebView2 without the GPU (as over remote desktop) still draws upright, picks and
+    saves an edit."""
+    fresh = fresh_app(browser_args=["--disable-gpu"])
+    page = fresh.page
+    assert page.open_project(project.folder) == 2
+    page.eval("localStorage.setItem('cq.perf', '1')")
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    renderer = page.eval("window.__cqEditor.rendererName()")
+    assert re.search(r"SwiftShader|WARP|Basic Render", renderer), renderer
+    _check_upright(page, project, condition, base)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    _key(page, "z", "KeyZ", ctrl=True)
+    _key(page, "s", "KeyS", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
     assert page.console_errors() == []
 
 

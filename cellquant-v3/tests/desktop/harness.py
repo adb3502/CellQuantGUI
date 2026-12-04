@@ -324,10 +324,12 @@ class App:
                 proc.kill()
             except psutil.Error:
                 pass
+        self.killed_at = time.monotonic()  # every process is told to die; the wait below can take seconds
         psutil.wait_procs(victims, timeout=10)
 
     def kill(self):
-        """A hard kill of the whole tree (a crash, as far as the app can tell): no save, no cleanup."""
+        """A hard kill of the whole tree (a crash, as far as the app can tell): no save, no cleanup.
+        ``killed_at`` is the monotonic time the kills were sent, before waiting for the processes to go."""
         self.close()
 
     def relaunch(self, browser_args: list[str] | None = None):
