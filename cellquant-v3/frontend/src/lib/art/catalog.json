@@ -1,0 +1,172 @@
+[
+ {
+  "id": "osteosarcoma",
+  "title": "Osteosarcoma cells",
+  "author": "Howard Vindin",
+  "licence": "CC BY 4.0",
+  "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "source": "https://commons.wikimedia.org/wiki/File:Osteosarcoma_cells_stained_for_actin,_microtubules,_and_nuclei_(dark).png",
+  "notes": "",
+  "w": 640,
+  "h": 629,
+  "umPerPx": null,
+  "channels": [
+   {
+    "stain": "DAPI",
+    "structure": "Nuclei",
+    "colour": "#FF6B6B",
+    "layer": null
+   },
+   {
+    "stain": "Anti-tubulin",
+    "structure": "Microtubules",
+    "colour": "#7EE081",
+    "layer": null
+   },
+   {
+    "stain": "Phalloidin",
+    "structure": "F-actin",
+    "colour": "#6C8CFF",
+    "layer": null
+   }
+  ],
+  "cells": 40,
+  "nuclei": 40
+ },
+ {
+  "id": "bpae-rod-1",
+  "title": "Bovine pulmonary artery endothelial cells",
+  "author": "Erin Rod",
+  "licence": "CC BY 4.0",
+  "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "source": "https://commons.wikimedia.org/wiki/File:Bovine_Pulmonary_Artery_Endothelial_Cells_Fluorescent_Image.jpg",
+  "notes": "",
+  "w": 640,
+  "h": 484,
+  "umPerPx": null,
+  "channels": [
+   {
+    "stain": "Nuclear stain",
+    "structure": "Nuclei",
+    "colour": "#5A8CFF",
+    "layer": null
+   },
+   {
+    "stain": "Phalloidin",
+    "structure": "F-actin",
+    "colour": "#6FD46A",
+    "layer": null
+   },
+   {
+    "stain": "Mitochondrial stain",
+    "structure": "Mitochondria",
+    "colour": "#FF7A3D",
+    "layer": null
+   }
+  ],
+  "cells": 3,
+  "nuclei": 3
+ },
+ {
+  "id": "bpae-rod-2",
+  "title": "Bovine pulmonary artery endothelial cells",
+  "author": "Erin Rod",
+  "licence": "CC BY 4.0",
+  "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "source": "https://commons.wikimedia.org/wiki/File:Bovine_Pulmonary_Artery_Endothelial_Cells_Fluorescent_Image_2.jpg",
+  "notes": "",
+  "w": 640,
+  "h": 484,
+  "umPerPx": null,
+  "channels": [
+   {
+    "stain": "Nuclear stain",
+    "structure": "Nuclei",
+    "colour": "#5A8CFF",
+    "layer": "bpae-rod-2-nuclei.webp"
+   },
+   {
+    "stain": "Phalloidin",
+    "structure": "F-actin",
+    "colour": "#6FD46A",
+    "layer": "bpae-rod-2-f-actin.webp"
+   },
+   {
+    "stain": "Mitochondrial stain",
+    "structure": "Mitochondria",
+    "colour": "#FF7A3D",
+    "layer": "bpae-rod-2-mitochondria.webp"
+   }
+  ],
+  "cells": 4,
+  "nuclei": 4
+ },
+ {
+  "id": "bpae-rod-3",
+  "title": "Bovine pulmonary artery endothelial cells",
+  "author": "Erin Rod",
+  "licence": "CC BY 4.0",
+  "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "source": "https://commons.wikimedia.org/wiki/File:Bovine_Pulmonary_Artery_Endothelial_Cells_Fluorescent_Image_3.jpg",
+  "notes": "",
+  "w": 640,
+  "h": 484,
+  "umPerPx": null,
+  "channels": [
+   {
+    "stain": "Nuclear stain",
+    "structure": "Nuclei",
+    "colour": "#5A8CFF",
+    "layer": null
+   },
+   {
+    "stain": "Phalloidin",
+    "structure": "F-actin",
+    "colour": "#6FD46A",
+    "layer": null
+   },
+   {
+    "stain": "Mitochondrial stain",
+    "structure": "Mitochondria",
+    "colour": "#FF7A3D",
+    "layer": null
+   }
+  ],
+  "cells": 7,
+  "nuclei": 7
+ },
+ {
+  "id": "muntjac",
+  "title": "Indian muntjac fibroblasts",
+  "author": "ZEISS Microscopy (sample courtesy of Michael W. Davidson, Florida State University)",
+  "licence": "CC BY 2.0",
+  "licenceUrl": "https://creativecommons.org/licenses/by/2.0/",
+  "source": "https://commons.wikimedia.org/wiki/File:Indian_Muntjac_fibroblast_cells_(24271618921).jpg",
+  "notes": "Cropped to remove the burned-in scale bar.",
+  "w": 640,
+  "h": 369,
+  "umPerPx": 0.27951,
+  "channels": [
+   {
+    "stain": "DAPI",
+    "structure": "Nuclei",
+    "colour": "#5A8CFF",
+    "layer": null
+   },
+   {
+    "stain": "Alexa Fluor 488 phalloidin",
+    "structure": "F-actin",
+    "colour": "#6FD46A",
+    "layer": null
+   },
+   {
+    "stain": "MitoTracker Red CMXRos",
+    "structure": "Mitochondria",
+    "colour": "#FF5C5C",
+    "layer": null
+   }
+  ],
+  "cells": 4,
+  "nuclei": 3
+ }
+]
