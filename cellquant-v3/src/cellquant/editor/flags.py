@@ -15,6 +15,7 @@ re-segmentation outside the editor leaves no mark in ``state.json``.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -188,31 +189,64 @@ def mask_ids(path: Path) -> list[int]:
         if hit is not None and hit[:2] == (st.st_size, st.st_mtime_ns):
             _IDS_CACHE.move_to_end(key)
             return list(hit[2])
-    arr = np.load(path, mmap_mode="r")
-    try:
-        if arr.ndim != 2:
+    for _ in range(3):
+        found = _scan_ids(path)
+        try:
+            after = path.stat()
+        except OSError:
             return []
-        rows = max(1, _BAND_PIXELS // max(1, arr.shape[1]))
-        found: set[int] = set()
-        for y in range(0, arr.shape[0], rows):
-            found.update(int(v) for v in np.unique(np.asarray(arr[y:y + rows])))
-    finally:
-        # A live mmap blocks the editor's atomic replace of the mask on Windows.
-        mm = getattr(arr, "_mmap", None)
-        del arr
-        if mm is not None:
-            try:
-                mm.close()
-            except BufferError:  # a view still alive: refcounting closes it
-                pass
+        if (after.st_size, after.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+            break
+        st = after  # replaced while it was read: read the new file
+    if found is None:
+        return []
     found.discard(0)
     ids = sorted(found)
+    remember_ids(path, ids, st)
+    return list(ids)
+
+
+def remember_ids(path: Path, ids: list[int], st: os.stat_result | None = None) -> None:
+    """Record the ids of the mask file as it is now (a commit knows them already, so the flags asked for
+    right after a save do not read a 1 GB mask again)."""
+    try:
+        st = st or path.stat()
+    except OSError:
+        return
     with _IDS_LOCK:
-        _IDS_CACHE[key] = (st.st_size, st.st_mtime_ns, ids)
-        _IDS_CACHE.move_to_end(key)
+        _IDS_CACHE[str(path)] = (st.st_size, st.st_mtime_ns, sorted(int(i) for i in ids if int(i) != 0))
+        _IDS_CACHE.move_to_end(str(path))
         while len(_IDS_CACHE) > _IDS_CACHE_SIZE:
             _IDS_CACHE.popitem(last=False)
-    return list(ids)
+
+
+def _scan_ids(path: Path) -> set[int] | None:
+    """Every value of a 2-D C-order ``.npy`` (None for any other layout), read in row bands, each through
+    its own short-lived handle. Nothing is held between bands: the editor's commit replaces the mask
+    with ``os.replace``, which an open handle or a memory map blocks on Windows, and it retries for only
+    a second, while a scan of a 16384² mask takes seconds (a memory map held the file for all of it, and
+    every commit during a scan failed with 503)."""
+    with open(path, "rb") as f:
+        version = np.lib.format.read_magic(f)
+        read_header = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+        shape, fortran, dtype = read_header(f)
+        offset = f.tell()
+    if len(shape) != 2 or fortran or dtype.hasobject:
+        return None
+    height, width = shape
+    rows = max(1, _BAND_PIXELS // max(1, width))
+    found: set[int] = set()
+    for y in range(0, height, rows):
+        band = _read_band(path, offset + y * width * dtype.itemsize, dtype, min(rows, height - y) * width)
+        found.update(int(v) for v in np.unique(band))
+    return found
+
+
+def _read_band(path: Path, at: int, dtype: np.dtype, count: int) -> np.ndarray:
+    """`count` values from byte `at`; the file is closed again before this returns."""
+    with open(path, "rb") as f:
+        f.seek(at)
+        return np.fromfile(f, dtype=dtype, count=count)
 
 
 def _image_rows(results_df, condition: str, base_name: str) -> Optional["object"]:

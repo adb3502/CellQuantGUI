@@ -1,6 +1,7 @@
 """editor.flags and ``GET /editor/{sid}/flags``: outlier and qc_rejected flags
 for the editor's cell list."""
 import os
+import time
 
 import numpy as np
 import pandas as pd
@@ -259,8 +260,8 @@ def test_mask_ids_are_cached_by_fingerprint(tmp_path, monkeypatch):
     p = tmp_path / "m.npy"
     np.save(p, make_mask())
     loads = []
-    real_load = np.load
-    monkeypatch.setattr(flags_mod.np, "load", lambda *a, **k: loads.append(a[0]) or real_load(*a, **k))
+    real_scan = flags_mod._scan_ids
+    monkeypatch.setattr(flags_mod, "_scan_ids", lambda path: loads.append(path) or real_scan(path))
     assert flags_mod.mask_ids(p) == [1, 2, 3]
     assert flags_mod.mask_ids(p) == [1, 2, 3]
     assert len(loads) == 1, "the second read is a cache hit"
@@ -273,3 +274,39 @@ def test_mask_ids_are_cached_by_fingerprint(tmp_path, monkeypatch):
     assert flags_mod.mask_ids(p) == [1, 2, 3, 7]
     assert len(loads) == 2
     assert flags_mod.mask_ids(tmp_path / "missing.npy") == []
+
+
+def test_the_mask_can_be_replaced_while_its_ids_are_read(tmp_path, monkeypatch):
+    """The editor's commit replaces the mask with os.replace, retrying for a second; a scan of a 16k mask
+    takes seconds. Between bands the scan holds nothing open, so a replace then goes through (a memory
+    map held the file for the whole scan: every commit meanwhile was a 503). A file replaced mid-scan is
+    read again whole."""
+    p = tmp_path / "m.npy"
+    first, second = make_mask(), make_mask()
+    second[0:3, 0:3] = 9
+    np.save(p, first)
+    other = tmp_path / "other.npy"
+    np.save(other, second)
+    monkeypatch.setattr(flags_mod, "_BAND_PIXELS", first.shape[1])  # one row per band
+    real_band = flags_mod._read_band
+    replaced = []
+
+    def band(*a, **k):
+        out = real_band(*a, **k)
+        if not replaced:
+            time.sleep(0.02)  # a new mtime
+            os.replace(other, p)  # raises PermissionError on Windows while a handle or a map is held
+            replaced.append(True)
+        return out
+
+    monkeypatch.setattr(flags_mod, "_read_band", band)
+    assert flags_mod.mask_ids(p) == [1, 2, 3, 9]
+    assert replaced
+
+
+def test_a_commit_remembers_the_ids_so_flags_do_not_read_the_mask_again(tmp_path, monkeypatch):
+    p = tmp_path / "m.npy"
+    np.save(p, make_mask())
+    flags_mod.remember_ids(p, [0, 3, 1, 2])
+    monkeypatch.setattr(flags_mod, "_scan_ids", lambda path: pytest.fail("read the mask"))
+    assert flags_mod.mask_ids(p) == [1, 2, 3]
