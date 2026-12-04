@@ -66,6 +66,7 @@ pub const COMMANDS: &[&str] = &[
     "editor_run_op",
     "editor_close_session",
     "editor_undo_recovery",
+    "editor_preview_import",
     "editor_import_rois",
     "editor_open_in_fiji",
     "editor_choose_fiji",
@@ -681,6 +682,9 @@ struct HostInner {
     fiji: Mutex<fiji_trust::FijiEnv>,
     /// One choice of Fiji at a time (it may wait on the person in a dialog).
     fiji_choice: Mutex<()>,
+    /// Imports previewed and not yet applied, by store handle ([`fiji`]).
+    imports: Mutex<HashMap<u32, fiji::PendingImport>>,
+    next_import: AtomicU64,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -722,6 +726,8 @@ impl EditorHost {
             abandoned: Mutex::default(),
             fiji: Mutex::new(fiji_trust::FijiEnv::system()),
             fiji_choice: Mutex::default(),
+            imports: Mutex::default(),
+            next_import: AtomicU64::new(1),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -1592,22 +1598,29 @@ pub async fn editor_undo_recovery(host: State<'_, EditorHost>, handle: u32) -> R
     blocking(move || host.undo_recovery(handle)).await
 }
 
-/// Import an ImageJ `.roi` or RoiSet `.zip` as one undoable edit
-/// ([`EditorHost::import_rois`]); `mode` is `"replace"` or `"add"`.
+/// What importing an ImageJ `.roi` or RoiSet `.zip` as `mode` (`"replace"`
+/// or `"add"`) would do, before anything is applied
+/// ([`EditorHost::preview_import`]); the path is checked in Rust.
 #[tauri::command]
-pub async fn editor_import_rois(
+pub async fn editor_preview_import(
     host: State<'_, EditorHost>,
     handle: u32,
     path: String,
     mode: String,
-) -> Result<tauri::ipc::Response, EditorError> {
+) -> Result<fiji::ImportPreview, EditorError> {
     let host = host.inner().clone();
     blocking(move || {
         let mode = fiji::ImportMode::parse(&mode)?;
-        host.import_rois(handle, &path, mode).map(|r| r.encode())
+        host.preview_import(handle, &path, mode)
     })
     .await
-    .map(tauri::ipc::Response::new)
+}
+
+/// Apply the import previewed as `token` as one undoable edit ([`EditorHost::apply_import`]).
+#[tauri::command]
+pub async fn editor_import_rois(host: State<'_, EditorHost>, handle: u32, token: u64) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.apply_import(handle, token).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
 }
 
 /// Open the image with its RoiSet in Fiji ([`EditorHost::open_in_fiji`]).

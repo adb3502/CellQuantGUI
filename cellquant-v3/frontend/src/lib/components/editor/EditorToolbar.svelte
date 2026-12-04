@@ -24,6 +24,7 @@
 	import type { Tool } from '$lib/editor/tools';
 	import MaskMenu from './MaskMenu.svelte';
 	import ImageJMenu from './ImageJMenu.svelte';
+	import type { ImportPreview } from '$lib/editor/core';
 	import SaveIndicator from './SaveIndicator.svelte';
 	import ViewOnlyBadge from './ViewOnlyBadge.svelte';
 
@@ -31,6 +32,7 @@
 		onAction,
 		onMaskOp,
 		onDiscarded,
+		onPreviewImport,
 		onImportRois,
 		onWriteRoiset,
 		onOpenInFiji
@@ -38,7 +40,8 @@
 		onAction: (action: EditorAction) => void;
 		onMaskOp?: (req: MenuOp) => void;
 		onDiscarded?: () => void;
-		onImportRois?: (path: string, mode: 'replace' | 'add') => void;
+		onPreviewImport?: (path: string, mode: 'replace' | 'add') => Promise<ImportPreview | null>;
+		onImportRois?: (token: number) => void;
 		onWriteRoiset?: () => Promise<void> | void;
 		onOpenInFiji?: () => Promise<void>;
 	} = $props();
@@ -167,7 +170,8 @@
 	<MaskMenu disabled={!open || $editor.viewOnly !== null || blocked !== null} onRun={(req) => onMaskOp?.(req)} />
 	<ImageJMenu
 		disabled={!open || $editor.viewOnly !== null || blocked !== null}
-		onImport={(path, mode) => onImportRois?.(path, mode)}
+		onPreview={(path, mode) => onPreviewImport?.(path, mode) ?? Promise.resolve(null)}
+		onImport={(token) => onImportRois?.(token)}
 		onWriteRoiset={() => onWriteRoiset?.()}
 		onOpenInFiji={() => onOpenInFiji?.() ?? Promise.resolve()}
 	/>

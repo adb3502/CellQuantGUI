@@ -67,20 +67,51 @@ pub struct ImportRequest {
     pub fingerprint: Option<Fingerprint>,
     pub width: u32,
     pub height: u32,
+    /// A preview: the engine plans the import and answers its summary; nothing is staged.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// The ROI file's SHA-256 from the preview the person confirmed (the engine
+    /// refuses a file that changed since).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_sha256: Option<String>,
 }
 
-/// The engine's answer to an ROI import.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The engine's answer to an ROI import (or its preview): what it does to the
+/// mask. Counts are exact; the lists hold their first entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct StagedImport {
-    /// The whole mask after the import, a `<uuid>.npy` in the staged folder.
-    pub staged_path: PathBuf,
+    /// The whole mask after the import, a `<uuid>.npy` in the staged folder;
+    /// `None` for a preview.
+    #[serde(skip_serializing)]
+    pub staged_path: Option<PathBuf>,
+    /// SHA-256 of the ROI file the plan was made from.
+    pub source_sha256: String,
+    /// ROIs that will be in the mask.
     pub n_rois: u32,
+    /// `Cell_<id>` ROIs exactly as CellQuant wrote them: those cells stay as they are.
+    pub n_unchanged: u32,
+    pub unchanged: Vec<String>,
+    /// `Cell_<id>` ROIs of cells in the mask drawn differently: redrawn under their id.
+    pub n_changed: u32,
+    pub changed: Vec<String>,
+    /// Every other ROI: a new cell.
+    pub n_new: u32,
+    pub new: Vec<String>,
+    /// Cells of the mask with no ROI in the file (Replace): taken out.
+    pub n_removed: u32,
+    pub removed: Vec<u64>,
+    /// Cells of the mask that give up pixels (removed ones included).
+    pub n_losing: u32,
+    pub losing: Vec<u64>,
     /// `"<ROI name>: <why it was left out>"`.
+    pub n_skipped: u32,
     pub skipped: Vec<String>,
+    /// ROIs left out because they belong to another slice, channel or frame of a stack.
+    pub off_plane: u32,
     /// ROIs cut at the image's edge.
-    #[serde(default)]
     pub clipped: Vec<String>,
-    /// Imported ROIs that cover pixels of existing cells.
+    /// New ROIs that cover pixels of existing cells.
     pub overlapped: u32,
 }
 
@@ -466,6 +497,7 @@ mod tests {
     #[test]
     fn import_rois_and_roiset_post_their_bodies_and_parse_the_answers() {
         let (base, server) = serve_once(200, r#"{"staged_path":"C:\\s\\0123456789abcdef0123456789abcdef.npy","n_rois":3,
+            "source_sha256":"ab","n_new":3,"new":["a","b","c"],"n_skipped":1,
             "skipped":["l: a straight line, not an area"],"clipped":[],"overlapped":1}"#);
         let staged = engine_at(base)
             .import_rois(&ImportRequest {
@@ -478,6 +510,8 @@ mod tests {
                 fingerprint: Some(Fingerprint { size: 10, mtime_ns: -5 }),
                 width: 300,
                 height: 200,
+                dry_run: false,
+                expect_sha256: Some("ab".into()),
             })
             .unwrap();
         let request = server.join().unwrap();
@@ -487,9 +521,10 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
             serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "cell",
                 "path": "C:\\Saini Lab\\RoiSet.zip", "mode": "add", "fingerprint": {"size": 10, "mtime_ns": -5},
-                "width": 300, "height": 200})
+                "width": 300, "height": 200, "dry_run": false, "expect_sha256": "ab"})
         );
-        assert_eq!((staged.n_rois, staged.overlapped, staged.skipped.len()), (3, 1, 1));
+        assert_eq!((staged.n_rois, staged.overlapped, staged.skipped.len(), staged.n_new), (3, 1, 1, 3));
+        assert!(staged.staged_path.is_some());
 
         let (base, server) = serve_once(200, r#"{"n_cells":4,"lossy_ids":[2],"reused":3,"written":true,"roiset_path":"C:\\o\\A1_RoiSet.zip"}"#);
         let report = engine_at(base)

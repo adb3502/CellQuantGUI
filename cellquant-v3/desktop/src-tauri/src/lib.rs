@@ -235,6 +235,7 @@ pub fn run() {
             editor::editor_run_op,
             editor::editor_close_session,
             editor::editor_undo_recovery,
+            editor::editor_preview_import,
             editor::editor_import_rois,
             editor::editor_open_in_fiji,
             editor::editor_choose_fiji,

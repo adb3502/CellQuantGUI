@@ -1002,9 +1002,15 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
     try:
         _imagej_menu(page, "Import ROIs…")
         _imagej_menu(page, "Add to the cells")
-        message = "Imported 1 ROIs; 0 overlapped existing cells"
-        page.wait_for(f"document.body.innerText.includes({json.dumps(message)})", "the import summary", timeout=120)
-        assert "a line: a straight line, not an area" in page.text()
+        # First what it would do, before anything is applied.
+        page.wait_for("document.querySelector('#imagej-menu-panel .summary')", "the import's summary", timeout=120)
+        summary = page.eval("document.querySelector('#imagej-menu-panel .summary').innerText")
+        assert "1 ROIs become new cells (square from fiji)" in summary, summary
+        assert "a line: a straight line, not an area" in summary, summary
+        assert _rust_pick(page, x0 + 10, y0 + 10) == 0, "nothing applied before Import"
+        _imagej_menu(page, "Import")
+        message = "Imported. 1 ROIs become new cells (square from fiji)"
+        page.wait_for(f"document.body.innerText.includes({json.dumps(message)})", "the import's message", timeout=120)
         assert _rust_pick(page, x0 + 10, y0 + 10) == new_id
         page.wait_for(f"{SAVE_STATE} === 'saved'", "the autosave", timeout=60)
         expected = mask.copy()

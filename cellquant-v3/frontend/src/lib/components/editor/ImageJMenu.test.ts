@@ -49,11 +49,12 @@ describe('ImageJMenu', () => {
 	let target: HTMLElement;
 	let component: Record<string, unknown> | null = null;
 	const onImport = vi.fn();
+	const onPreview = vi.fn();
 	const onWriteRoiset = vi.fn();
 	const onOpenInFiji = vi.fn();
 
 	const mountMenu = (disabled = false) => {
-		component = mount(ImageJMenu, { target, props: { onImport, onWriteRoiset, onOpenInFiji, disabled } });
+		component = mount(ImageJMenu, { target, props: { onPreview, onImport, onWriteRoiset, onOpenInFiji, disabled } });
 		flushSync();
 	};
 	const trigger = () => target.querySelector<HTMLButtonElement>('button[aria-haspopup]')!;
@@ -67,7 +68,7 @@ describe('ImageJMenu', () => {
 	beforeEach(() => {
 		target = document.createElement('div');
 		document.body.append(target);
-		for (const f of [pickFile, showToast, onImport, onWriteRoiset, onOpenInFiji, chooseFiji, fijiStatus]) f.mockReset();
+		for (const f of [pickFile, showToast, onPreview, onImport, onWriteRoiset, onOpenInFiji, chooseFiji, fijiStatus]) f.mockReset();
 		fijiStatus.mockResolvedValue({ path: null, how: null });
 		localStorage.removeItem(LEGACY_FIJI_PATH_KEY);
 		roisetStatus.set(null);
@@ -80,7 +81,16 @@ describe('ImageJMenu', () => {
 		closeEditor();
 	});
 
-	it('imports a chosen ROI file as Replace or Add', async () => {
+	const preview = (over: Record<string, unknown> = {}) => ({
+		token: 7,
+		mode: 'add',
+		file: 'RoiSet.zip',
+		lines: ['3 cells come back exactly as CellQuant wrote them and stay as they are', '1 ROIs become new cells (x)'],
+		summary: { n_rois: 4, n_unchanged: 3, n_changed: 0, n_new: 1, n_removed: 0, n_losing: 0, n_skipped: 0, off_plane: 0, overlapped: 0 },
+		...over
+	});
+
+	it('shows what a chosen import would do and applies it only when confirmed', async () => {
 		mountMenu();
 		openMenu();
 		expect(trigger().getAttribute('aria-expanded')).toBe('true');
@@ -89,17 +99,45 @@ describe('ImageJMenu', () => {
 		await settle();
 		expect(pickFile).toHaveBeenCalledWith({ title: 'Import ImageJ ROIs', filters: [{ name: 'ImageJ ROIs (.roi, RoiSet .zip)', extensions: ['roi', 'zip'] }] });
 		expect(target.textContent).toContain('RoiSet.zip');
+		onPreview.mockResolvedValueOnce(preview());
 		button('Add to the cells')!.click();
+		await settle();
+		expect(onPreview).toHaveBeenCalledWith('C:\\Saini Lab\\fiji out\\RoiSet.zip', 'add');
+		expect(onImport).not.toHaveBeenCalled();
+		const summary = target.querySelector('.summary')!.textContent!;
+		expect(summary).toContain('3 cells come back exactly as CellQuant wrote them');
+		expect(summary).toContain('1 ROIs become new cells');
+		button('Import')!.click();
 		flushSync();
-		expect(onImport).toHaveBeenCalledWith('C:\\Saini Lab\\fiji out\\RoiSet.zip', 'add');
+		expect(onImport).toHaveBeenCalledWith(7);
 		expect(target.querySelector('#imagej-menu-panel')).toBeNull();
+	});
 
+	it('Replace says how many existing cells lose pixels before it is confirmed; Cancel applies nothing', async () => {
+		mountMenu();
 		openMenu();
 		pickFile.mockResolvedValueOnce('C:\\x\\one.roi');
 		button('Import ROIs…')!.click();
 		await settle();
+		onPreview.mockResolvedValueOnce(preview({ mode: 'replace', lines: ['2 cells have no ROI in the file and are removed (cells 4, 5)'],
+			summary: { ...preview().summary, n_removed: 2, n_losing: 3 } }));
 		button('Replace the cells')!.click();
-		expect(onImport).toHaveBeenLastCalledWith('C:\\x\\one.roi', 'replace');
+		await settle();
+		expect(onPreview).toHaveBeenLastCalledWith('C:\\x\\one.roi', 'replace');
+		expect(target.querySelector('[role=alert]')?.textContent).toContain('3 existing cells lose pixels');
+		button('Cancel')!.click();
+		flushSync();
+		expect(onImport).not.toHaveBeenCalled();
+		expect(button('Import ROIs…')).toBeDefined();
+		// A refused preview (said by the canvas) goes back to the menu.
+		pickFile.mockResolvedValueOnce('C:\\x\\one.roi');
+		button('Import ROIs…')!.click();
+		await settle();
+		onPreview.mockResolvedValueOnce(null);
+		button('Add to the cells')!.click();
+		await settle();
+		expect(button('Import ROIs…')).toBeDefined();
+		expect(onImport).not.toHaveBeenCalled();
 	});
 
 	it('does nothing when the file dialog is cancelled, and Cancel goes back', async () => {

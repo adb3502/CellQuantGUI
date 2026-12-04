@@ -461,6 +461,67 @@ pub fn validate_exe(exe: &Path, forbidden: &[PathBuf], probes: &dyn Probes) -> R
     Ok(Validated { path: real, stamp, _held: held })
 }
 
+/// Largest ROI file an import reads (the engine's own bound on what it reads from one).
+pub const MAX_ROI_FILE_BYTES: u64 = 1 << 30;
+
+/// An ROI file the person chose, checked and held open (shared for reading
+/// only: it cannot be changed, renamed or deleted until this is dropped).
+#[derive(Debug)]
+pub struct ValidatedFile {
+    /// Its real path (`C:\...`), the one the engine is given.
+    pub path: PathBuf,
+    _held: File,
+}
+
+/// `path` if an import may read it: a plain `X:\...` path (never a share,
+/// device or `\?\` path) of an `.roi` or `.zip` regular file, at most
+/// [`MAX_ROI_FILE_BYTES`], with no link, junction or other reparse point on
+/// its way and reached at its real location; on a fixed local drive, or
+/// inside one of `allowed` (the experiment's own folders, wherever they are).
+pub fn validate_roi_file(path: &Path, allowed: &[PathBuf], probes: &dyn Probes) -> Result<ValidatedFile, EditorError> {
+    let bad = |why: &str| EditorError::Invalid(format!("{} cannot be imported: {why}", path.display()));
+    let plain = plain_disk_path(path).map_err(|e| bad(&e))?;
+    let ext = plain.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if ext != "roi" && ext != "zip" {
+        return Err(bad("choose an ImageJ .roi file or a RoiSet .zip"));
+    }
+    let root = PathBuf::from(format!("{}\\", plain.components().next().unwrap().as_os_str().to_string_lossy()));
+    let names: Vec<_> = plain.components().skip(2).collect();
+    let mut walk = root.clone();
+    for (i, part) in names.iter().enumerate() {
+        walk.push(part.as_os_str());
+        let meta = std::fs::symlink_metadata(&walk).map_err(|_| EditorError::NotFound(format!("{} was not found", path.display())))?;
+        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+            return Err(bad("a link, junction or other reparse point is on its path; choose the file at its real location"));
+        }
+        if i + 1 == names.len() && !meta.is_file() {
+            return Err(bad("it is not a regular file"));
+        }
+    }
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&plain)
+        .map_err(|e| bad(&format!("it cannot be opened ({e})")))?;
+    let meta = held.metadata().map_err(|e| bad(&e.to_string()))?;
+    if !meta.is_file() {
+        return Err(bad("it is not a regular file"));
+    }
+    if meta.len() > MAX_ROI_FILE_BYTES {
+        return Err(bad(&format!("it is larger than {} MB", MAX_ROI_FILE_BYTES >> 20)));
+    }
+    let real = probes.final_path(&held, &plain).map_err(|e| bad(&format!("its real location cannot be read ({e})")))?;
+    let real = final_as_plain(&real).map_err(|e| bad(&e))?;
+    if lower(&real) != lower(&plain) {
+        return Err(bad("it is reached through a link, junction or substituted drive; choose the file at its real location"));
+    }
+    let inside_experiment = allowed.iter().any(|dir| is_within(&real, &real_dir(dir)));
+    if !inside_experiment && probes.drive_type(&root) != DRIVE_FIXED {
+        return Err(bad("it is not on a fixed local drive or in the experiment's folders (copy it there first)"));
+    }
+    Ok(ValidatedFile { path: real, _held: held })
+}
+
 /// The kept choice: the program and its [`Stamp`] when it was chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FijiChoice {

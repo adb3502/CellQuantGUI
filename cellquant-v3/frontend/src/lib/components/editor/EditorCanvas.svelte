@@ -57,7 +57,7 @@
 		tileCache
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
-	import { importRois as importRoisCall, openInFiji as openInFijiCall } from '$lib/editor/core';
+	import { importRois as importRoisCall, openInFiji as openInFijiCall, previewImport as previewImportCall, type ImportPreview } from '$lib/editor/core';
 	import { afterLeaving, describeRoiset, setCurrentImage, writeRoisetFor, type ImageRef } from '$lib/editor/imagej';
 	import { createToolController, resizeBrush, type Tool, type ToolController, type ToolPointer, type ToolPreview } from '$lib/editor/tools';
 	import {
@@ -503,18 +503,39 @@
 	}
 
 	/**
-	 * Import an ImageJ `.roi` or RoiSet `.zip` (`replace` or `add`) as one
-	 * undoable edit, through the engine like a Mask-menu operation: the image's
-	 * other edits are off meanwhile. The result's message (imported, overlapped,
-	 * skipped and why) is shown as a toast.
+	 * Step 1 of an ImageJ import: what importing `path` as `replace` or `add`
+	 * would do, for the person to confirm (nothing is applied). The image's
+	 * other edits are off while the engine reads the file. `null` when refused
+	 * (said in a toast).
 	 */
-	export function importRois(path: string, mode: 'replace' | 'add') {
-		if (!info || handle === null) return;
+	export async function previewImport(path: string, mode: 'replace' | 'add'): Promise<ImportPreview | null> {
+		if (!info || handle === null) return null;
 		// The edit gate, in Rust's order: view-only, an operation running, a save conflict.
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return null;
+		const h = handle;
+		editor.update((s) => ({ ...s, opRunning: 'import' }));
+		try {
+			return await previewImportCall(h, path, mode);
+		} catch (e) {
+			showToast(describe(toEditorError(e), 'Could not read the ROIs'), 'error');
+			return null;
+		} finally {
+			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
+		}
+	}
+
+	/**
+	 * Step 2: apply the previewed import `token` as one undoable edit, through
+	 * the engine like a Mask-menu operation: the image's other edits are off
+	 * meanwhile. The result's message (what stayed, changed, is new, was left
+	 * out) is shown as a toast.
+	 */
+	export function importRois(token: number) {
+		if (!info || handle === null) return;
 		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 		const h = handle;
 		editor.update((s) => ({ ...s, opRunning: 'import' }));
-		const run = () => importRoisCall(h, path, mode).then((r) => ({ r }));
+		const run = () => importRoisCall(h, token).then((r) => ({ r }));
 		void queueEdit(run, 'import-rois', performance.now(), false, 'Could not import the ROIs').finally(() => {
 			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
 		});

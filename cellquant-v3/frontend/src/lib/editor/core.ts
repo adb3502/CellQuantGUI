@@ -105,13 +105,44 @@ export function runOp(handle: number, req: MenuOp): Promise<EditResult> {
 	return editCall('editor_run_op', { handle, req });
 }
 
+/** What an ROI import would do, before anything is applied (`editor_preview_import`). */
+export interface ImportPreview {
+	/** Names this preview for {@link importRois}. */
+	token: number;
+	mode: 'replace' | 'add';
+	/** The ROI file's name. */
+	file: string;
+	/** The summary in plain sentences. */
+	lines: string[];
+	summary: {
+		n_rois: number;
+		n_unchanged: number;
+		n_changed: number;
+		n_new: number;
+		n_removed: number;
+		n_losing: number;
+		n_skipped: number;
+		off_plane: number;
+		overlapped: number;
+	};
+}
+
 /**
- * Import an ImageJ `.roi` or RoiSet `.zip` as one undoable edit: `replace`
- * makes the mask the ROIs, `add` adds them above the largest id (over
- * existing cells). The result's `message` says what was imported and skipped.
+ * Step 1 of an ImageJ import (`.roi` or RoiSet `.zip`): what importing it as
+ * `replace` or `add` would do (cells that stay as they are, are redrawn, new,
+ * removed or lose pixels; ROIs left out and why). Nothing is applied. The
+ * path is checked by the desktop app before the engine reads the file.
  */
-export function importRois(handle: number, path: string, mode: 'replace' | 'add'): Promise<EditResult> {
-	return editCall('editor_import_rois', { handle, path, mode });
+export function previewImport(handle: number, path: string, mode: 'replace' | 'add'): Promise<ImportPreview> {
+	return call('editor_preview_import', { handle, path, mode });
+}
+
+/**
+ * Step 2: apply the import previewed as `token`, as ONE undoable edit.
+ * Refused when the image or the file changed since the preview.
+ */
+export function importRois(handle: number, token: number): Promise<EditResult> {
+	return editCall('editor_import_rois', { handle, token });
 }
 
 /**

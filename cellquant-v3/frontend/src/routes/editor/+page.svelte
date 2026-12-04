@@ -561,7 +561,8 @@
 					onAction={(a) => canvasRef?.runAction(a)}
 					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
 					onDiscarded={() => canvasRef?.reloadLabels()}
-					onImportRois={(path, mode) => canvasRef?.importRois(path, mode)}
+					onPreviewImport={(path, mode) => canvasRef?.previewImport(path, mode) ?? Promise.resolve(null)}
+					onImportRois={(token) => canvasRef?.importRois(token)}
 					onWriteRoiset={() => canvasRef?.writeRoisetNow()}
 					onOpenInFiji={() => canvasRef?.openInFiji() ?? Promise.resolve()}
 				/>

@@ -18,6 +18,7 @@ const core = vi.hoisted(() => ({
 	redo: vi.fn(),
 	runOp: vi.fn(),
 	importRois: vi.fn(),
+	previewImport: vi.fn(),
 	openInFiji: vi.fn(),
 	endStroke: vi.fn(),
 	save: vi.fn(),
@@ -415,16 +416,19 @@ describe('EditorCanvas', () => {
 		const app = mount(EditorCanvas, { target, props });
 		await settle();
 		const api = app as unknown as {
-			importRois: (p: string, m: 'replace' | 'add') => void;
+			previewImport: (p: string, m: 'replace' | 'add') => Promise<unknown>;
+			importRois: (token: number) => void;
 			writeRoisetNow: () => Promise<void>;
 			openInFiji: () => Promise<void>;
 		};
 		saveStates.set(new Map([[25, { handle: 25, state: 'conflict', message: 'changed', saved_at: null }]]));
-		api.importRois('C:\from fiji\RoiSet.zip', 'add');
+		expect(await api.previewImport('C:\\from fiji\\RoiSet.zip', 'add')).toBeNull();
+		api.importRois(7);
 		await api.writeRoisetNow();
 		await api.openInFiji();
 		await settle();
 		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.previewImport).not.toHaveBeenCalled();
 		expect(core.save).not.toHaveBeenCalled();
 		expect(core.openInFiji).not.toHaveBeenCalled();
 		expect(get(toasts).map((t) => t.message)).toEqual([
@@ -433,11 +437,13 @@ describe('EditorCanvas', () => {
 		saveStates.set(new Map());
 		toasts.set([]);
 		editor.update((s) => ({ ...s, opRunning: 'dilate' }));
-		api.importRois('C:\from fiji\RoiSet.zip', 'add');
+		expect(await api.previewImport('C:\\from fiji\\RoiSet.zip', 'add')).toBeNull();
+		api.importRois(7);
 		await api.writeRoisetNow();
 		await api.openInFiji();
 		await settle();
 		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.previewImport).not.toHaveBeenCalled();
 		expect(core.save).not.toHaveBeenCalled();
 		expect(core.openInFiji).not.toHaveBeenCalled();
 		expect(get(toasts).map((t) => t.message)).toContain('A mask operation is still running on this image');

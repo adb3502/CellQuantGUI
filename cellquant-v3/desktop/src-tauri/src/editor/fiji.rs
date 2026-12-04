@@ -20,11 +20,14 @@ use serde::Serialize;
 
 use super::engine_api::{ImportRequest, RoisetRequest};
 use super::fiji_trust::{
-    candidates, launch_arg, load_choice, minimal_env, store_choice, validate_exe, Dialog, DialogRequest, FijiChoice, FijiEnv,
-    LaunchSpec, Validated,
+    candidates, launch_arg, load_choice, minimal_env, store_choice, validate_exe, validate_roi_file, Dialog, DialogRequest,
+    FijiChoice, FijiEnv, LaunchSpec, Validated,
 };
 use super::journal::EditKind;
 use super::ops::{self, EditResult};
+use std::sync::atomic::Ordering;
+
+use super::engine_api::StagedImport;
 use super::{check_staged, EditorError, EditorHost, Gate, MenuOpGuard, StagedFile};
 
 pub use super::fiji_trust::is_fiji_name;
@@ -84,87 +87,246 @@ impl FijiStatus {
     }
 }
 
-/// "a, b, c and 4 more".
-fn some_of(items: &[String], n: usize) -> String {
-    let mut s = items.iter().take(n).cloned().collect::<Vec<_>>().join("; ");
-    if items.len() > n {
-        s.push_str(&format!("; and {} more", items.len() - n));
+const CHANGED_SINCE: &str = "The image changed since the import's summary was shown (an edit, an undo or a save): \
+     import the ROIs again to see what it would do now";
+
+/// An import previewed and not yet applied (one per image; a new preview replaces it).
+#[derive(Debug, Clone)]
+pub(super) struct PendingImport {
+    token: u64,
+    path: PathBuf,
+    mode: ImportMode,
+    /// The mask file the preview was made from.
+    base: Option<super::engine_api::Fingerprint>,
+    sha256: String,
+}
+
+/// What an import would do, for the person to confirm.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportPreview {
+    /// Names this preview for [`EditorHost::apply_import`].
+    pub token: u64,
+    pub mode: String,
+    /// The ROI file's name (not its folder).
+    pub file: String,
+    /// The summary in plain sentences.
+    pub lines: Vec<String>,
+    pub summary: StagedImport,
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn ids(list: &[u64], total: u32) -> String {
+    let mut s = list.iter().take(8).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+    if total as usize > list.len().min(8) {
+        s.push_str(&format!(" and {} more", total as usize - list.len().min(8)));
     }
     s
 }
 
+fn names(list: &[String], total: u32) -> String {
+    let mut s = list.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if total as usize > list.len().min(5) {
+        s.push_str(&format!(" and {} more", total as usize - list.len().min(5)));
+    }
+    s
+}
+
+/// The import's summary in plain sentences: what stays, what changes, what is
+/// new, what is removed or loses pixels, and what is left out and why.
+pub fn summary_lines(s: &StagedImport, mode: ImportMode) -> Vec<String> {
+    let mut out = Vec::new();
+    if s.n_unchanged > 0 {
+        out.push(format!("{} cells come back exactly as CellQuant wrote them and stay as they are", s.n_unchanged));
+    }
+    if s.n_changed > 0 {
+        out.push(format!("{} cells were changed in Fiji and are redrawn from their ROIs ({})", s.n_changed, names(&s.changed, s.n_changed)));
+    }
+    if s.n_new > 0 {
+        out.push(format!("{} ROIs become new cells ({})", s.n_new, names(&s.new, s.n_new)));
+    }
+    if mode == ImportMode::Replace && s.n_removed > 0 {
+        out.push(format!("{} cells have no ROI in the file and are removed (cells {})", s.n_removed, ids(&s.removed, s.n_removed)));
+    }
+    if s.n_losing > 0 {
+        out.push(format!("{} existing cells lose pixels (cells {})", s.n_losing, ids(&s.losing, s.n_losing)));
+    }
+    if s.overlapped > 0 {
+        out.push(format!("{} new ROIs cover pixels of existing cells", s.overlapped));
+    }
+    if s.off_plane > 0 {
+        out.push(format!(
+            "{} ROIs are left out because they belong to another slice, frame or channel of a stack; only ROIs on the first plane, or on every plane, are imported",
+            s.off_plane
+        ));
+    }
+    let other = s.n_skipped.saturating_sub(s.off_plane);
+    if other > 0 {
+        let why: Vec<&String> = s.skipped.iter().filter(|r| !r.contains("of a stack, not on this image")).take(5).collect();
+        let mut line = format!("{other} ROIs are left out: {}", why.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("; "));
+        if other as usize > why.len() {
+            line.push_str(&format!("; and {} more", other as usize - why.len()));
+        }
+        out.push(line);
+    }
+    if !s.clipped.is_empty() {
+        out.push(format!("{} ROIs reach past the image edge and are cut there", s.clipped.len()));
+    }
+    out
+}
+
+
 impl EditorHost {
-    /// Import the ImageJ ROIs in `path` (`.roi` or RoiSet `.zip`) into the
-    /// store as ONE undoable, journalled edit. `Replace`: the store becomes
-    /// the imported labels (ids as imported: `Cell_<n>` names keep their
-    /// ids). `Add`: the imported ids are offset by the mask's largest id and
-    /// written over existing pixels (the later one wins).
+    /// The folders of the experiment `prepared` belongs to: the image's
+    /// folder, the dataset folder (`<dataset>` beside `<dataset>_output`) and
+    /// the output folder.
+    fn experiment_dirs(prepared: &super::engine_api::Prepared) -> (PathBuf, Option<PathBuf>, PathBuf) {
+        let image_dir = prepared
+            .fiji_image_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        // <output>/masks/<condition>/<mask>: the output folder is three up.
+        let output_dir = prepared.mask_path.ancestors().nth(3).map(Path::to_path_buf).unwrap_or_default();
+        let dataset_dir = output_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix("_output"))
+            .filter(|n| !n.is_empty())
+            .and_then(|n| output_dir.parent().map(|p| p.join(n)));
+        (image_dir, dataset_dir, output_dir)
+    }
+
+    /// Step 1 of an import: what importing the ImageJ ROIs in `path` (`.roi`
+    /// or RoiSet `.zip`) as `mode` would do, before anything is applied: how
+    /// many cells stay exactly as they are (their `Cell_<id>` ROI is what
+    /// CellQuant wrote), are redrawn, are new, are removed (Replace) or lose
+    /// pixels, and which ROIs are left out and why (other slices, frames or
+    /// channels of a stack; outlines ImageJ draws from more than their points).
+    /// The answer's `token` names this preview for [`Self::apply_import`].
     ///
     /// Refused by the edit gate ([`EditorHost::edit_gate`], before the path
-    /// is looked at) like every edit: a tracked, view-only or preview store,
-    /// another operation or import running on the image, a save conflict
-    /// waiting for the person; the store is saved first (a conflict found by
-    /// that save refuses too), the engine combines the file with the
-    /// committed mask (or, when the image has no mask file yet, an empty one
-    /// of the image's size), and the staged result goes through
-    /// [`check_staged`] and [`ops::apply_staged`] exactly as a menu
-    /// operation's does.
-    pub fn import_rois(&self, handle: u32, path: &str, mode: ImportMode) -> Result<EditResult, EditorError> {
+    /// is looked at): a tracked, view-only or preview store, another operation
+    /// or import running on the image, a save conflict. The path is checked in
+    /// Rust ([`validate_roi_file`]: a plain local path of a regular `.roi` or
+    /// `.zip`, no share, link or junction, size-capped; on a fixed drive or in
+    /// the experiment's folders) and the file held open while the engine
+    /// reads it. The store is saved first (a conflict found then refuses).
+    pub fn preview_import(&self, handle: u32, path: &str, mode: ImportMode) -> Result<ImportPreview, EditorError> {
         let store = self.edit_gate(handle, Gate::Edit)?;
-        let src = PathBuf::from(path);
-        let ext_ok = src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("roi") || e.eq_ignore_ascii_case("zip"));
-        if !src.is_absolute() || !ext_ok {
-            return Err(EditorError::Invalid("choose an ImageJ .roi file or a RoiSet .zip".into()));
-        }
-        if !src.is_file() {
-            return Err(EditorError::NotFound(format!("{} was not found", src.display())));
-        }
+        let (_image_dir, dataset_dir, output_dir) = Self::experiment_dirs(&store.prepared);
+        let mut allowed = vec![output_dir];
+        allowed.extend(dataset_dir);
+        let env = self.fiji_env();
+        let file = validate_roi_file(Path::new(path), &allowed, &*env.probes)?;
         let _running = MenuOpGuard::start(&store.menu_op)?;
         store.stats.wait_ready()?;
-
         self.save_store(&store, false)?;
-        // `None`: the image has no mask file yet; the import starts from an empty mask.
         let base = store.labels.fingerprint();
-        let (session_id, condition, base_name, kind) = store.key.clone();
-        let staged = self.0.engine.import_rois(&ImportRequest {
-            session_id,
-            condition,
-            base_name,
-            kind,
-            path: src,
-            mode: mode.as_str().into(),
-            fingerprint: base,
-            width: store.labels.width(),
-            height: store.labels.height(),
-        })?;
+        let summary = self.0.engine.import_rois(&self.import_request(&store, &file.path, mode, base.clone(), true, None))?;
+        drop(file);
+        let token = self.0.next_import.fetch_add(1, Ordering::SeqCst);
+        let preview = ImportPreview { token, mode: mode.as_str().into(), file: file_name(path), lines: summary_lines(&summary, mode), summary };
+        self.0.imports.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            handle,
+            PendingImport { token, path: PathBuf::from(path), mode, base, sha256: preview.summary.source_sha256.clone() },
+        );
+        Ok(preview)
+    }
+
+    /// Step 2: apply the import previewed as `token`, as ONE undoable,
+    /// journalled edit (by the menu-operation path: the staged file is checked
+    /// with [`check_staged`] and applied with [`ops::apply_staged`]). Refused
+    /// by the edit gate as the preview is; refused when no such preview is
+    /// pending for the image, when the image's mask changed since the preview
+    /// (an edit, an undo, a save of other edits) or when the ROI file did
+    /// (the engine compares its SHA-256): the person is asked to import again,
+    /// so what is applied is exactly what was summarised.
+    pub fn apply_import(&self, handle: u32, token: u64) -> Result<EditResult, EditorError> {
+        let store = self.edit_gate(handle, Gate::Edit)?;
+        let pending = {
+            let mut imports = self.0.imports.lock().unwrap_or_else(|e| e.into_inner());
+            match imports.get(&handle) {
+                Some(p) if p.token == token => imports.remove(&handle).unwrap(),
+                _ => return Err(EditorError::Invalid("This import's summary is no longer current: import the ROIs again".into())),
+            }
+        };
+        let (_image_dir, dataset_dir, output_dir) = Self::experiment_dirs(&store.prepared);
+        let mut allowed = vec![output_dir];
+        allowed.extend(dataset_dir);
+        let env = self.fiji_env();
+        let file = validate_roi_file(&pending.path, &allowed, &*env.probes)?;
+        let _running = MenuOpGuard::start(&store.menu_op)?;
+        store.stats.wait_ready()?;
+        self.save_store(&store, false)?;
+        let base = store.labels.fingerprint();
+        if base != pending.base || store.history().is_dirty() {
+            return Err(EditorError::Invalid(CHANGED_SINCE.into()));
+        }
+        let mode = pending.mode;
+        let staged = self
+            .0
+            .engine
+            .import_rois(&self.import_request(&store, &file.path, mode, base.clone(), false, Some(pending.sha256.clone())))?;
+        drop(file);
+        let staged_path = staged
+            .staged_path
+            .clone()
+            .ok_or_else(|| EditorError::Invalid("the engine staged no result for the import".into()))?;
         let staged_dir = &store.prepared.staged_dir;
         // Declared before `mask`, so the file is closed before it is deleted.
-        let _cleanup = StagedFile::claim(&staged.staged_path, staged_dir);
-        let path = check_staged(&staged.staged_path, staged_dir)?;
+        let _cleanup = StagedFile::claim(&staged_path, staged_dir);
+        let path = check_staged(&staged_path, staged_dir)?;
         let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
         let n = staged.n_rois;
         let label = match mode {
             ImportMode::Replace => format!("Import {n} ROIs (replace)"),
             ImportMode::Add => format!("Import {n} ROIs (add)"),
         };
-        let mut message = match mode {
-            ImportMode::Add => format!("Imported {n} ROIs; {} overlapped existing cells", staged.overlapped),
-            ImportMode::Replace => format!("Imported {n} ROIs; they replace the mask's cells"),
-        };
-        if !staged.clipped.is_empty() {
-            message.push_str(&format!(". {} reach past the image edge and were cut there", staged.clipped.len()));
-        }
-        if !staged.skipped.is_empty() {
-            message.push_str(&format!(". Skipped {}: {}", staged.skipped.len(), some_of(&staged.skipped, 5)));
-        }
+        let message = summary_lines(&staged, mode).join(". ");
         let empty = format!("The import changed nothing. {message}");
         let mut result = self.edit_with(handle, EditKind::Apply, Gate::OwnMenuOp, |store, history| {
             ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })?;
         if result.meta.edit_id != 0 {
-            result.meta.message = Some(message);
+            result.meta.message = Some(format!("Imported. {message}"));
         }
         Ok(result)
+    }
+
+    /// Preview and apply in one step (scripts and tests; the webview always
+    /// shows the preview's summary and asks first).
+    pub fn import_rois(&self, handle: u32, path: &str, mode: ImportMode) -> Result<EditResult, EditorError> {
+        let preview = self.preview_import(handle, path, mode)?;
+        self.apply_import(handle, preview.token)
+    }
+
+    fn import_request(
+        &self,
+        store: &super::Store,
+        path: &Path,
+        mode: ImportMode,
+        fingerprint: Option<super::engine_api::Fingerprint>,
+        dry_run: bool,
+        expect_sha256: Option<String>,
+    ) -> ImportRequest {
+        let (session_id, condition, base_name, kind) = store.key.clone();
+        ImportRequest {
+            session_id,
+            condition,
+            base_name,
+            kind,
+            path: path.to_path_buf(),
+            mode: mode.as_str().into(),
+            fingerprint,
+            width: store.labels.width(),
+            height: store.labels.height(),
+            dry_run,
+            expect_sha256,
+        }
     }
 
     /// Replace everything Fiji needs from the system (tests).

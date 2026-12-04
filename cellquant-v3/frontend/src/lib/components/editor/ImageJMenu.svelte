@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * The ImageJ menu: Import ROIs… (an ImageJ .roi or RoiSet .zip, then
-	 * Replace or Add), Write RoiSet (beside the mask, any cell count), Open in
+	 * Replace or Add, then a summary of what that would do, confirmed with
+	 * Import or dropped with Cancel), Write RoiSet (beside the mask, any cell count), Open in
 	 * Fiji (the image with its RoiSet in the ROI Manager) and Choose Fiji…
 	 * (the desktop app opens the native dialog itself and keeps the choice; no
 	 * program path is ever sent from here). RoiSet problems show under the button.
@@ -11,18 +12,22 @@
 	import { Microscope } from 'lucide-svelte';
 	import { editor } from '$lib/editor/state';
 	import { isKey } from '$lib/editor/keys';
-	import { chooseFiji, fijiStatus, type FijiStatus } from '$lib/editor/core';
+	import { chooseFiji, fijiStatus, type FijiStatus, type ImportPreview } from '$lib/editor/core';
 	import { forgetLegacyFijiPath, pickRoiFile, ROI_FILTERS, roisetStatus } from '$lib/editor/imagej';
 	import { toEditorError } from '$lib/editor/protocol';
 	import { showToast } from '$stores/toast';
 
 	let {
+		onPreview,
 		onImport,
 		onWriteRoiset,
 		onOpenInFiji,
 		disabled = false
 	}: {
-		onImport: (path: string, mode: 'replace' | 'add') => void;
+		/** What importing `path` as `mode` would do; `null` when refused (the caller says why). */
+		onPreview: (path: string, mode: 'replace' | 'add') => Promise<ImportPreview | null>;
+		/** Apply the previewed import. */
+		onImport: (token: number) => void;
 		onWriteRoiset: () => Promise<void> | void;
 		onOpenInFiji: () => Promise<void>;
 		disabled?: boolean;
@@ -31,6 +36,8 @@
 	let open = $state(false);
 	/** The ROI file chosen, waiting for Replace or Add. */
 	let chosen = $state<string | null>(null);
+	/** What the chosen import would do, waiting for Import or Cancel. */
+	let preview = $state<ImportPreview | null>(null);
 	let busy = $state(false);
 	/** The program Open in Fiji starts, as the desktop app keeps it. */
 	let fiji = $state<FijiStatus | null>(null);
@@ -68,6 +75,7 @@
 	function close(restoreFocus: boolean) {
 		open = false;
 		chosen = null;
+		preview = null;
 		needFiji = null;
 		if (restoreFocus) trigger?.focus();
 	}
@@ -78,11 +86,23 @@
 		if (path) chosen = path;
 	}
 
-	function importAs(mode: 'replace' | 'add') {
+	async function importAs(mode: 'replace' | 'add') {
 		if (!chosen || off) return;
 		const path = chosen;
+		busy = true;
+		try {
+			preview = await onPreview(path, mode);
+		} finally {
+			busy = false;
+		}
+		if (preview === null) chosen = null;
+	}
+
+	function confirmImport() {
+		if (!preview || off) return;
+		const token = preview.token;
 		close(true);
-		onImport(path, mode);
+		onImport(token);
 	}
 
 	async function writeRoiset() {
@@ -178,7 +198,23 @@
 
 	{#if open}
 		<div class="panel font-ui" id="imagej-menu-panel" role="group" aria-label="ImageJ and Fiji">
-			{#if chosen === null}
+			{#if preview !== null}
+				<p class="scope">
+					{preview.mode === 'replace' ? 'Replace the cells with' : 'Add to the cells'} <strong>{preview.file}</strong>:
+				</p>
+				<ul class="summary" role="status" aria-label="What the import would do">
+					{#each preview.lines as line (line)}
+						<li>{line}</li>
+					{/each}
+				</ul>
+				{#if preview.mode === 'replace' && preview.summary.n_losing > 0}
+					<p class="problem" role="alert">
+						{preview.summary.n_losing} existing {preview.summary.n_losing === 1 ? 'cell loses' : 'cells lose'} pixels if you import (Undo brings them back).
+					</p>
+				{/if}
+				<button class="run" disabled={off} onclick={confirmImport}>Import</button>
+				<button class="run" onclick={() => ((preview = null), (chosen = null))}>Cancel</button>
+			{:else if chosen === null}
 				<button class="run" disabled={off} onclick={chooseRois}>Import ROIs…</button>
 				<button class="run" disabled={off} onclick={writeRoiset}>Write RoiSet</button>
 				<button class="run" disabled={off} onclick={openInFiji}>Open in Fiji</button>
@@ -278,6 +314,17 @@
 	.note {
 		margin: 0;
 		color: var(--text-muted);
+	}
+	.summary {
+		margin: 0;
+		padding-left: 16px;
+		max-width: 360px;
+		max-height: 240px;
+		overflow-y: auto;
+		overflow-wrap: anywhere;
+	}
+	.summary li {
+		margin: 2px 0;
 	}
 	.fiji-program {
 		max-width: 320px;

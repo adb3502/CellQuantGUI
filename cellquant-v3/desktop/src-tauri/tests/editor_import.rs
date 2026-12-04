@@ -18,7 +18,7 @@ use cellquant_desktop_lib::editor::engine_api::{
     CommitRequest, Committed, EngineApi, ImportRequest, Prepared, RoisetReport, RoisetRequest, StagedImport,
 };
 use cellquant_desktop_lib::editor::fiji::{self, ImportMode, CHOOSE_TITLE, CONFIRM_TITLE};
-use cellquant_desktop_lib::editor::fiji_trust::{
+use cellquant_desktop_lib::editor::fiji_trust::{self,
     launch_arg, load_choice, validate_exe, DialogRequest, FijiEnv, LaunchSpec, Probes, SystemProbes, DRIVE_FIXED,
 };
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
@@ -188,11 +188,16 @@ impl Engine {
             (rois.clone(), 0)
         };
         Ok(StagedImport {
-            staged_path: self.stage(&out),
+            // A preview stages nothing.
+            staged_path: (!req.dry_run).then(|| self.stage(&out)),
+            source_sha256: "0".repeat(64),
             n_rois,
+            n_new: n_rois,
+            new: vec!["a".into(), "b".into()],
+            n_skipped: 1,
             skipped: vec!["l: a straight line, not an area".into()],
-            clipped: vec![],
             overlapped,
+            ..Default::default()
         })
     }
 
@@ -373,8 +378,9 @@ fn import_add_mode_last_wins_and_counts_overlaps() {
     assert!(result.meta.edit_id > 0 && result.meta.dirty, "{:?}", result.meta);
     assert_eq!(result.meta.label, "Import 2 ROIs (add)");
     let message = result.meta.message.clone().unwrap();
-    assert!(message.starts_with("Imported 2 ROIs; 1 overlapped existing cells"), "{message}");
-    assert!(message.contains("Skipped 1: l: a straight line, not an area"), "{message}");
+    assert!(message.starts_with("Imported. 2 ROIs become new cells (a, b)"), "{message}");
+    assert!(message.contains("1 new ROIs cover pixels of existing cells"), "{message}");
+    assert!(message.contains("1 ROIs are left out: l: a straight line, not an area"), "{message}");
     let after = f.labels();
     assert_eq!(after.at(45, 45), 2 + 3, "the ROI wins over cell 1, with an id above the largest");
     assert_eq!(after.at(15, 15), 1, "the rest of cell 1 stays");
@@ -423,8 +429,8 @@ fn import_staged_path_checked() {
     let outside = elsewhere.path().join("result.npy");
     write_mask(&outside, &imported());
     let path = outside.clone();
-    f.on_import(move |_, _| {
-        Ok(StagedImport { staged_path: path.clone(), n_rois: 2, skipped: vec![], clipped: vec![], overlapped: 0 })
+    f.on_import(move |_, req| {
+        Ok(StagedImport { staged_path: (!req.dry_run).then(|| path.clone()), n_rois: 2, ..Default::default() })
     });
     let err = f.import(ImportMode::Replace).unwrap_err();
     assert!(matches!(&err, EditorError::Invalid(m) if m.contains("outside the staged directory")), "{err:?}");
@@ -433,10 +439,13 @@ fn import_staged_path_checked() {
     assert!(outside.exists(), "a file outside the staged folder is never deleted");
 
     // A staged result of the wrong size is refused too (the menu-operation checks).
-    f.on_import(|e, _| {
+    f.on_import(|e, req| {
+        if req.dry_run {
+            return Ok(StagedImport { n_rois: 1, ..Default::default() });
+        }
         let bad = e.staged.join("00000000000000000000000000000abc.npy");
         std::fs::write(&bad, npy_bytes("<i4", "(2, 2)", &[0u8; 16])).unwrap();
-        Ok(StagedImport { staged_path: bad, n_rois: 1, skipped: vec![], clipped: vec![], overlapped: 0 })
+        Ok(StagedImport { staged_path: Some(bad), n_rois: 1, ..Default::default() })
     });
     assert!(matches!(f.import(ImportMode::Replace), Err(EditorError::Invalid(_))));
     assert_eq!(f.labels(), two_cells());
@@ -861,13 +870,14 @@ fn while_an_import_runs_edits_a_second_import_and_open_in_fiji_are_refused() {
     let result = f.import(ImportMode::Add).unwrap();
     assert!(result.meta.edit_id > 0, "the import itself applied");
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 4);
+    assert_eq!(seen.len(), 8, "asked while the preview ran and again while the import was applied");
     for (what, r) in seen.iter() {
         assert!(matches!(r, Err(EditorError::Invalid(m)) if m == OP_RUNNING), "{what}: {r:?}");
     }
     assert!(f.launches().is_empty(), "Fiji was not started");
     assert!(f.engine.roisets.lock().unwrap().is_empty(), "no RoiSet was written");
-    assert_eq!(f.engine.imports.lock().unwrap().len(), 1, "the second import never reached the engine");
+    let asked = f.engine.imports.lock().unwrap().iter().map(|r| r.dry_run).collect::<Vec<_>>();
+    assert_eq!(asked, vec![true, false], "the preview and the apply; the second import never reached the engine");
     assert_eq!(f.labels().at(15, 15), 1, "the refused delete changed nothing");
     // Undo takes back the import, then the delete made before it.
     f.host.undo(f.handle).unwrap();
@@ -896,4 +906,96 @@ fn a_store_in_conflict_refuses_open_in_fiji_and_import() {
     f.engine_imports(imported());
     assert!(matches!(f.import(ImportMode::Add), Err(EditorError::ViewOnly(m)) if m == IN_CONFLICT));
     assert!(f.engine.imports.lock().unwrap().is_empty(), "the engine was not asked");
+}
+
+// ── preview, then apply exactly what was shown (final-review I-IJ1/I-IJ2) ──
+
+#[test]
+fn a_preview_changes_nothing_and_says_what_the_import_would_do() {
+    let f = fixture(true);
+    f.engine_imports(imported());
+    let preview = f.host.preview_import(f.handle, f.roi_file.to_str().unwrap(), ImportMode::Add).unwrap();
+    assert_eq!(f.labels(), two_cells(), "nothing applied");
+    assert_eq!(f.undo_len(), 0);
+    assert!(f.engine.staged_files().is_empty(), "a preview stages nothing");
+    assert_eq!((preview.mode.as_str(), preview.file.as_str()), ("add", "RoiSet.zip"));
+    assert!(preview.lines.iter().any(|l| l == "2 ROIs become new cells (a, b)"), "{:?}", preview.lines);
+    assert!(preview.lines.iter().any(|l| l.starts_with("1 ROIs are left out: l: a straight line")), "{:?}", preview.lines);
+    let req = f.engine.imports.lock().unwrap()[0].clone();
+    assert!(req.dry_run && req.expect_sha256.is_none());
+    // Applied: the engine is asked for exactly the file the preview read.
+    let result = f.host.apply_import(f.handle, preview.token).unwrap();
+    assert!(result.meta.edit_id > 0);
+    let req = f.engine.imports.lock().unwrap()[1].clone();
+    assert!(!req.dry_run);
+    assert_eq!(req.expect_sha256.as_deref(), Some("0".repeat(64).as_str()));
+    // A token is used once.
+    assert!(matches!(f.host.apply_import(f.handle, preview.token), Err(EditorError::Invalid(m)) if m.contains("no longer current")));
+}
+
+#[test]
+fn an_edit_between_the_preview_and_the_apply_refuses_the_apply() {
+    let f = fixture(true);
+    f.engine_imports(imported());
+    let preview = f.host.preview_import(f.handle, f.roi_file.to_str().unwrap(), ImportMode::Replace).unwrap();
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![2] }).unwrap();
+    let err = f.host.apply_import(f.handle, preview.token).unwrap_err();
+    assert!(matches!(&err, EditorError::Invalid(m) if m.contains("changed since the import's summary")), "{err:?}");
+    assert_eq!(f.engine.imports.lock().unwrap().len(), 1, "only the preview reached the engine");
+    assert_eq!(f.undo_len(), 1, "only the person's delete");
+    // A newer preview replaces the older one.
+    let first = f.host.preview_import(f.handle, f.roi_file.to_str().unwrap(), ImportMode::Replace).unwrap();
+    let second = f.host.preview_import(f.handle, f.roi_file.to_str().unwrap(), ImportMode::Add).unwrap();
+    assert!(f.host.apply_import(f.handle, first.token).is_err());
+    assert!(f.host.apply_import(f.handle, second.token).is_ok());
+}
+
+/// The ROI file's path comes from the webview: Rust checks it before the
+/// engine reads anything (final-review residual c).
+#[test]
+fn the_roi_file_path_is_checked_in_rust_before_the_engine_reads_it() {
+    let f = fixture(true);
+    f.engine_imports(imported());
+    let refused = |path: &str, why: &str| {
+        let err = f.host.preview_import(f.handle, path, ImportMode::Add).unwrap_err();
+        assert!(matches!(&err, EditorError::Invalid(m) | EditorError::NotFound(m) if m.contains(why)), "{path}: {err:?}");
+    };
+    refused(r"\\fileserver\lab\RoiSet.zip", "network share");
+    refused(r"\\?\C:\x\RoiSet.zip", "\\\\?\\");
+    refused(r"\\.\PhysicalDrive0", "device");
+    refused("relative.zip", "drive letter");
+    let txt = f.roi_file.with_extension("txt");
+    std::fs::write(&txt, b"x").unwrap();
+    refused(txt.to_str().unwrap(), ".roi file or a RoiSet .zip");
+    // Through a junction.
+    let real = f.engine.dir.join("real rois");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("set.zip"), b"PK\x05\x06").unwrap();
+    let junction = f.engine.dir.join("via junction");
+    let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&junction).arg(&real).output().unwrap();
+    assert!(ok.status.success());
+    refused(junction.join("set.zip").to_str().unwrap(), "reparse point");
+    // A folder named like a RoiSet.
+    let dir = f.engine.dir.join("folder.zip");
+    std::fs::create_dir_all(&dir).unwrap();
+    refused(dir.to_str().unwrap(), "not a regular file");
+    // Larger than any ROI set the engine reads.
+    let huge = f.engine.dir.join("huge.zip");
+    std::fs::File::create(&huge).unwrap().set_len(fiji_trust::MAX_ROI_FILE_BYTES + 1).unwrap();
+    refused(huge.to_str().unwrap(), "larger than");
+    // Not on a fixed drive (as a USB stick or a mapped drive would be): refused, unless the
+    // file is in the experiment's own folders.
+    *f.probes.drive.lock().unwrap() = Some(2);
+    refused(f.roi_file.to_str().unwrap(), "fixed local drive");
+    let inside = f.engine.mask.with_file_name("A1_RoiSet.zip");
+    std::fs::write(&inside, b"PK\x05\x06").unwrap();
+    assert!(f.host.preview_import(f.handle, inside.to_str().unwrap(), ImportMode::Add).is_ok());
+    let asked = f.engine.imports.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "the engine read only the file in the experiment's folder");
+    assert_eq!(fiji_trust::validate_roi_file(&inside, &[], &SystemProbes).unwrap().path, real_path(&inside));
+}
+
+fn real_path(p: &Path) -> PathBuf {
+    let r = std::fs::canonicalize(p).unwrap();
+    PathBuf::from(r.to_string_lossy().trim_start_matches(r"\\?\").to_string())
 }

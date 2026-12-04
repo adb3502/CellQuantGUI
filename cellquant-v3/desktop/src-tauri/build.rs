@@ -28,6 +28,7 @@ fn main() {
         "editor_run_op",
         "editor_close_session",
         "editor_undo_recovery",
+        "editor_preview_import",
         "editor_import_rois",
         "editor_open_in_fiji",
         "editor_choose_fiji",
