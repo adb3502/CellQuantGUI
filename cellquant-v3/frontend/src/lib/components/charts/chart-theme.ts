@@ -64,7 +64,7 @@ export const VIRIDIS: [number, string][] = [
 
 // ── Layout Builder ────────────────────────────────────
 
-const CHART_FONT = "'Geist Variable', 'Segoe UI', system-ui, sans-serif";
+const CHART_FONT = "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif";
 
 export interface ChartTheme {
 	text: string;

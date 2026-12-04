@@ -22,10 +22,11 @@ describe('no network at runtime', () => {
 
 	it('fonts are bundled from fontsource', () => {
 		const fonts = sources['/src/lib/ui/fonts.ts'] ?? '';
-		expect(fonts).toMatch(/import\s+['"]@fontsource-variable\/geist['"]/);
-		expect(fonts).toMatch(/import\s+['"]@fontsource-variable\/geist-mono['"]/);
-		expect((pkg.dependencies as Record<string, string>)['@fontsource-variable/geist']).toBe('5.3.0');
-		expect((pkg.dependencies as Record<string, string>)['@fontsource-variable/geist-mono']).toBe('5.3.0');
+		expect(fonts).toMatch(/import\s+['"]@fontsource\/ibm-plex-sans\/400\.css['"]/);
+		expect(fonts).toMatch(/import\s+['"]@fontsource\/ibm-plex-mono\/400\.css['"]/);
+		expect((pkg.dependencies as Record<string, string>)['@fontsource/ibm-plex-sans']).toBe('5.3.0');
+		expect((pkg.dependencies as Record<string, string>)['@fontsource/ibm-plex-mono']).toBe('5.3.0');
+		expect((pkg.dependencies as Record<string, string>)['@fontsource-variable/geist']).toBeUndefined();
 	});
 
 	it('the build check finds Google Fonts URLs and remote @imports in emitted files, and passes clean ones', () => {
@@ -34,7 +35,7 @@ describe('no network at runtime', () => {
 		]);
 		expect(networkFetchesIn('src:url(https://fonts.gstatic.com/s/x.woff2)', 'css')).toEqual(['https://fonts.gstatic.com/s/x.woff2']);
 		expect(networkFetchesIn('@import url(http://example.org/a.css);', 'css')).toEqual(['http://example.org/a.css']);
-		expect(networkFetchesIn("src:url(/_app/immutable/assets/geist-latin-wght-normal.woff2) format('woff2-variations')", 'css')).toEqual([]);
+		expect(networkFetchesIn("src:url(/_app/immutable/assets/ibm-plex-sans-latin-400-normal.woff2) format('woff2')", 'css')).toEqual([]);
 		// Google hosts are refused in any emitted file, scripts included.
 		expect(networkFetchesIn('const f="https://fonts.googleapis.com/x"', 'js')).toEqual(['https://fonts.googleapis.com/x']);
 	});
