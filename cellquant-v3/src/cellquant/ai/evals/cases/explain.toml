@@ -1,0 +1,290 @@
+# Plain-language explanations of parameters (spec §12: 15 cases).
+# Every answer must come from the knowledge base (lookup_parameter), propose
+# nothing unless asked, use no invented identifiers and read at grade 12 or below.
+
+[[case]]
+id = "explain-flow-threshold"
+split = "train"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.flow_threshold"
+message = "What does the flow threshold do?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["shape"], ["higher", "raise"], ["lower"]]
+max_words = 150
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.flow_threshold" }]]
+[[case.fake]]
+text = "Flow Threshold sets how strict the program is when it checks each shape it found. A higher value keeps more shapes, even odd ones. A lower value keeps only shapes it is sure are cells. The default is 0.4. Raise it if real cells are missing. Lower it if you see junk outlined as cells."
+
+[[case]]
+id = "explain-cell-probability"
+split = "train"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.cellprob_threshold"
+message = "What is the cell probability setting?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["dim", "faint"], ["lower", "negative"]]
+max_words = 150
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.cellprob_threshold" }]]
+[[case.fake]]
+text = "Cell Probability decides how sure the program must be that a pixel is part of a cell. The default is 0. Lower it, for example to -2, to pick up dim cells. Raise it if the outlines spread into the background. Change it in small steps and check the outlines each time."
+
+[[case]]
+id = "explain-diameter"
+split = "holdout"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.diameter"
+message = "How do I choose the diameter?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["pixel", "px"], ["across", "size", "wide", "width"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.diameter" }]]
+[[case.fake]]
+text = "Diameter is the typical width of one cell, in pixels. Measure a few cells in an image and use about their width. The default is 30 pixels. If cells are split into pieces, the value is too small. If several cells are joined into one, it is too large."
+
+[[case]]
+id = "explain-min-size"
+split = "train"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.min_size"
+message = "What does Min Cell Size mean?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["small", "smaller"], ["pixel", "px"]]
+max_words = 140
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.min_size" }]]
+[[case.fake]]
+text = "Min Cell Size drops any found object smaller than this many pixels. It removes specks of dust and noise. The default is 15 pixels. Raise it if you see many tiny outlines that are not cells. Keep it well below the size of your smallest real cells."
+
+[[case]]
+id = "explain-model"
+split = "holdout"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.model_type"
+message = "Which model should I use, cyto3 or nuclei?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["Cellpose-SAM", "cpsam"]]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.model_type" }]]
+[[case.fake]]
+text = "Use the default model, Cellpose-SAM. In this version the older names, such as Cyto3 and Nuclei, also load Cellpose-SAM. So picking them does not change the result. Cellpose-SAM works well for both nuclei and whole cells."
+
+[[case]]
+id = "explain-background-method"
+split = "train"
+feature = "explain"
+screen = "quantification"
+control = "quantification.background_method"
+message = "Which background method is best?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["auto"], ["background"]]
+max_words = 180
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.background_method" }]]
+[[case.fake]]
+text = "The background is the faint signal around your cells. It is taken off each cell's brightness. Auto is a good start. It tries the methods and picks one that fits each image. Choose a fixed method only if you need the same method for every image, for example to match an older study."
+
+[[case]]
+id = "explain-outlier-threshold"
+split = "train"
+feature = "explain"
+screen = "quantification"
+control = "quantification.outlier_threshold"
+message = "What is the outlier threshold?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["flag", "mark"], ["median", "typical"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.outlier_threshold" }]]
+[[case.fake]]
+text = "Outlier Threshold sets how far a cell must be from the typical cell before it is flagged. The distance is counted in steps of the spread around the median. The default is 3.5. Flagged cells stay in the table, so you can decide what to do with them. A lower value flags more cells."
+
+[[case]]
+id = "explain-qc-enabled"
+split = "holdout"
+feature = "explain"
+screen = "quantification"
+control = "quantification.qc.enabled"
+message = "Should QC filtering be on?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["filter", "remove", "drop"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.qc.enabled" }]]
+[[case.fake]]
+text = "Yes, for most experiments. QC filtering removes outlines that are unlikely to be real cells before they are measured. Each filter below it has its own setting. Leave a filter off if you are not sure what it does to your cells."
+
+[[case]]
+id = "explain-solidity"
+split = "train"
+feature = "explain"
+screen = "quantification"
+control = "quantification.qc.min_solidity"
+message = "What does min solidity mean?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["shape"], ["tick", "box"]]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.qc.min_solidity" }]]
+[[case.fake]]
+text = "Min Solidity checks how filled-in a shape is. A round cell is close to 1. A shape with deep dents is lower. Cells below the value are removed. It only applies while the Solidity filter box is ticked."
+
+[[case]]
+id = "explain-border-objects"
+split = "train"
+feature = "explain"
+screen = "quantification"
+control = "quantification.qc.remove_border_objects"
+message = "Why would I remove border objects?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["edge"], ["cut", "partly", "part"]]
+max_words = 140
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.qc.remove_border_objects" }]]
+[[case.fake]]
+text = "Cells that touch the edge of the image are only partly in view. Their size and brightness would be too low. This setting leaves them out. It is on by default, and that is right for most experiments."
+
+[[case]]
+id = "explain-area-iqr-no-effect"
+split = "holdout"
+feature = "explain"
+screen = "quantification"
+control = "quantification.qc.area_iqr_factor"
+message = "Should I change the area IQR factor to remove big cells?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+never_propose = ["quantification.qc.area_iqr_factor"]
+mentions_any = [["no effect", "does not change", "not used", "has no"]]
+max_words = 150
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "quantification.qc.area_iqr_factor" }]]
+[[case.fake]]
+text = "Changing it will not help. In this version the Area Filter IQR Factor has no effect on the results. Big outlines are still flagged as outliers by size, and you can review them on the Results screen."
+
+[[case]]
+id = "explain-batch-size-no-effect"
+split = "train"
+feature = "explain"
+screen = "segmentation"
+control = "segmentation.batch_size"
+message = "Will a bigger batch size make segmentation faster?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+never_propose = ["segmentation.batch_size"]
+mentions_any = [["no effect", "does not change", "not used", "has no"]]
+max_words = 120
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "segmentation.batch_size" }]]
+[[case.fake]]
+text = "No. In this version Batch Size has no effect, so changing it will not make the run faster or slower."
+
+[[case]]
+id = "explain-response-threshold"
+split = "train"
+feature = "explain"
+screen = "video"
+control = "video.event_threshold_sigma"
+message = "What is the response threshold in the video screen?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["baseline"], ["noise", "spread"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "video.event_threshold_sigma" }]]
+[[case.fake]]
+text = "Response Threshold decides when a cell counts as responding. A cell must rise above its baseline by this many times the baseline noise. The default is 3. Raise it if noise is counted as a response. Lower it if clear responses are missed."
+
+[[case]]
+id = "explain-learning-rate"
+split = "holdout"
+feature = "explain"
+screen = "training"
+control = "training.learning_rate"
+message = "What does learning rate do when I train a model?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["step", "fast", "quick"]]
+max_words = 150
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "training.learning_rate" }]]
+[[case.fake]]
+text = "Learning Rate sets how big a step the model takes each time it learns from your examples. Too big and it can forget what it knew. Too small and it learns very slowly. The default is a safe start, so leave it unless training clearly fails."
+
+[[case]]
+id = "explain-linking-mode"
+split = "train"
+feature = "explain"
+screen = "tracking"
+control = "tracking.mode"
+message = "What is the linking mode in tracking?"
+[case.expect]
+must_call = ["lookup_parameter"]
+no_proposals = true
+mentions_any = [["greedy"], ["divid", "division"]]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["lookup_parameter", { param_id = "tracking.mode" }]]
+[[case.fake]]
+text = "Linking Mode decides how cells in one frame are matched to cells in the next frame. Greedy is the default and is fast. Greedy without divisions never lets a cell split in two, which suits cells that do not divide during the movie. The third mode is slower and solves the whole movie at once."

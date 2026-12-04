@@ -1,0 +1,8 @@
+{
+  "provider": null,
+  "kb_version": null,
+  "train": null,
+  "holdout": null,
+  "per_case": {},
+  "note": "No live provider was run when the eval set was built (no API key; the claude CLI may not be run by the implementing agent), so prompt tuning is blocked. Record a baseline with: python -m cellquant.ai.evals run --provider claude-cli --split all --out <temp dir with a space> (CELLQUANT_AI_LIVE=cli), then copy provider, kb_version, train, holdout and per_case here."
+}

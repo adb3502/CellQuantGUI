@@ -1,0 +1,5 @@
+{"subtype": "init", "type": "system"}
+{"type": "assistant"}
+{"type": "user"}
+{"type": "rate_limit_event"}
+{"duration_ms": 1417, "is_error": false, "num_turns": 2, "result": "{\"reply\":\"Green\",\"tool_calls\":[]}", "stop_reason": "tool_use", "structured_output": {"reply": "Green", "tool_calls": []}, "subtype": "success", "terminal_reason": "completed", "total_cost_usd": 0.01435, "type": "result", "usage": {"cache_creation_input_tokens": 691, "cache_read_input_tokens": 590, "input_tokens": 2, "output_tokens": 79}}

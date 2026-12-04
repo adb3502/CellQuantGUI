@@ -1,0 +1,5 @@
+{"subtype": "init", "type": "system"}
+{"type": "assistant"}
+{"type": "user"}
+{"type": "rate_limit_event"}
+{"duration_ms": 2506, "is_error": false, "num_turns": 2, "result": "{\"reply\":\"ok\",\"tool_calls\":[]}", "stop_reason": "tool_use", "structured_output": {"reply": "ok", "tool_calls": []}, "subtype": "success", "terminal_reason": "completed", "total_cost_usd": 0.023592, "type": "result", "usage": {"cache_creation_input_tokens": 1276, "cache_read_input_tokens": 0, "input_tokens": 2, "output_tokens": 79}}

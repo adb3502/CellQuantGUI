@@ -58,6 +58,20 @@ def main() -> int:
 
     import nellie.run  # noqa: F401  (lazy import in the nellie wrapper)
 
+    # The AI assistant: the SDK imports, the provider builds, and the knowledge
+    # base and system prompt load from the installed package (not a source tree).
+    import anthropic
+    from cellquant.ai.kb import load_kb, render_kb
+    from cellquant.ai.prompt import core_rules
+    from cellquant.ai.providers.anthropic_api import AnthropicApiProvider
+    from cellquant.ai.providers.claude_cli import load_probe
+
+    kb = load_kb()
+    assert len(kb.params) > 50 and kb.controls and render_kb(kb), "knowledge base did not load"
+    assert "untrusted_data" in core_rules(), "system prompt did not load"
+    assert load_probe().stream_json_ok, "cli_probe.json missing"
+    AnthropicApiProvider()
+
     print(json.dumps({
         "python": sys.version.split()[0],
         "prefix": sys.prefix,
@@ -66,6 +80,8 @@ def main() -> int:
         "cellpose": cellpose.version,
         "cuda": cuda,
         "weights": str(weights),
+        "anthropic": anthropic.__version__,
+        "kb_version": kb.version,
     }))
     return 0 if cuda else 3
 
