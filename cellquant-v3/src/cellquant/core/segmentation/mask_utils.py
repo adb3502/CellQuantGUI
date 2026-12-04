@@ -444,11 +444,9 @@ def cell_bounding_boxes(masks: np.ndarray) -> list:
     # Dense labels only when the largest label is small next to the data: both the
     # presence table and find_objects' list are as long as the largest label.
     if top <= min(DENSE_LABELS_ABOVE, 4 * masks.size):
-        present = np.zeros(top + 1, bool)
-        for r in range(0, masks.shape[0], 1024):
-            present[masks[r:r + 1024]] = True
+        # find_objects gives None for every label that is absent.
         boxes = find_objects(masks)
-        return [(int(i), boxes[i - 1]) for i in np.flatnonzero(present[1:]) + 1]
+        return [(i + 1, b) for i, b in enumerate(boxes) if b is not None]
     # Sparse or huge ids: boxes of the labels' ranks (memory follows the cells present).
     ids = np.unique(masks)
     ids = ids[ids > 0]

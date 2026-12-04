@@ -16,6 +16,7 @@ from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
 from cellquant.api.schemas.editor import CellFlagsResponse
+from cellquant.api.schemas.editor import ImportRoisRequest, ImportRoisResponse, RoisetRequest, RoisetResponse
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
@@ -140,3 +141,53 @@ def run_op(session_id: str, body: OpRequest):
         current = exc.current.model_dump() if exc.current is not None else None
         return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})
     return OpResponse(staged_path=str(staged))
+
+
+# ── ImageJ / Fiji (Task 12) ──
+
+@router.post("/{session_id}/roiset", response_model=RoisetResponse)
+def write_roiset(session_id: str, body: RoisetRequest):
+    """Write ``<base>_RoiSet.zip`` beside the committed mask (see ``editor.roiset``).
+
+    Never part of a commit: the editor asks after a save has settled. A
+    no-op returning the last report when the RoiSet on disk is current.
+    423 read-only (a POST, so ``get_session`` refuses it), 404 no mask, 400
+    tracked, 409 when the mask changed while it was read.
+    """
+    from cellquant.editor import roiset as roiset_mod
+
+    session = get_session(session_id)
+    try:
+        report, path = roiset_mod.write_for_session(session, body.condition, body.base_name,
+                                                    body.kind, auto=body.auto)
+    except commit_mod.Conflict as exc:
+        current = exc.current.model_dump() if exc.current is not None else None
+        return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})
+    return RoisetResponse(n_cells=report.n_cells, lossy_ids=report.lossy_ids, reused=report.reused,
+                          written=report.written, roiset_path=str(path))
+
+
+@router.post(
+    "/{session_id}/import-rois",
+    response_model=ImportRoisResponse,
+    responses={409: {"description": "The mask is not the file the editor is reading; body has `current`"}},
+)
+def import_rois(session_id: str, body: ImportRoisRequest):
+    """Stage the mask an ImageJ ROI import makes (see ``editor.roi_import``),
+    for the editor to apply as one undoable edit. 423 read-only, 400 for a
+    missing, unreadable or empty ROI file and for a tracked mask, 404 no
+    mask, 409 stale fingerprint. Nothing is written to the project.
+    """
+    from cellquant.editor import roi_import
+
+    session = get_session(session_id)
+    try:
+        staged = roi_import.stage_import(session, body.condition, body.base_name, body.kind,
+                                         body.path, body.mode, body.fingerprint,
+                                         shape=(body.height, body.width) if body.height and body.width else None)
+    except commit_mod.Conflict as exc:
+        current = exc.current.model_dump() if exc.current is not None else None
+        return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})
+    return ImportRoisResponse(staged_path=str(staged.staged_path), n_rois=staged.n_rois,
+                              skipped=staged.skipped, clipped=staged.clipped,
+                              overlapped=staged.overlapped)

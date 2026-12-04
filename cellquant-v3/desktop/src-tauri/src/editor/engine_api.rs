@@ -34,6 +34,75 @@ pub trait EngineApi: Send + Sync {
     fn op(&self, _req: &OpRequest) -> Result<Staged, EditorError> {
         Err(EditorError::Invalid("this engine runs no menu operations".into()))
     }
+
+    /// `POST /api/v1/editor/{session_id}/import-rois`: read an ImageJ `.roi`
+    /// or RoiSet `.zip`, combine it with the committed mask and stage the
+    /// whole result, exactly as [`EngineApi::op`] does. `Invalid` (400) for a
+    /// missing, unreadable or empty ROI file, `Conflict` (409), `ReadOnly` (423).
+    fn import_rois(&self, _req: &ImportRequest) -> Result<StagedImport, EditorError> {
+        Err(EditorError::Invalid("this engine imports no ROIs".into()))
+    }
+
+    /// `POST /api/v1/editor/{session_id}/roiset`: write the RoiSet beside the
+    /// committed mask (a no-op when the one on disk is current).
+    fn roiset(&self, _req: &RoisetRequest) -> Result<RoisetReport, EditorError> {
+        Err(EditorError::Invalid("this engine writes no RoiSets".into()))
+    }
+}
+
+/// What an ROI import asks the engine (the body, plus the session in the path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportRequest {
+    #[serde(skip)]
+    pub session_id: String,
+    pub condition: String,
+    pub base_name: String,
+    pub kind: MaskKind,
+    /// The `.roi` or `.zip` the person chose.
+    pub path: PathBuf,
+    /// `"replace"` or `"add"`.
+    pub mode: String,
+    /// The mask file the store is reading (the import is combined with exactly that file);
+    /// `None`: there is none yet, and the import starts from an empty mask of this size.
+    pub fingerprint: Option<Fingerprint>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The engine's answer to an ROI import.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StagedImport {
+    /// The whole mask after the import, a `<uuid>.npy` in the staged folder.
+    pub staged_path: PathBuf,
+    pub n_rois: u32,
+    /// `"<ROI name>: <why it was left out>"`.
+    pub skipped: Vec<String>,
+    /// ROIs cut at the image's edge.
+    #[serde(default)]
+    pub clipped: Vec<String>,
+    /// Imported ROIs that cover pixels of existing cells.
+    pub overlapped: u32,
+}
+
+/// What a RoiSet write asks the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoisetRequest {
+    #[serde(skip)]
+    pub session_id: String,
+    pub condition: String,
+    pub base_name: String,
+    pub kind: MaskKind,
+    pub auto: bool,
+}
+
+/// The engine's answer to a RoiSet write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoisetReport {
+    pub n_cells: u32,
+    pub lossy_ids: Vec<u64>,
+    pub reused: u32,
+    pub written: bool,
+    pub roiset_path: PathBuf,
 }
 
 /// What a menu operation asks the engine (the body, plus the session in the path).
@@ -240,6 +309,16 @@ impl EngineApi for HttpEngine {
         let body = self.post_within(&["editor", &req.session_id, "op"], req, OP_TIMEOUT)?;
         serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected op answer: {e}")))
     }
+
+    fn import_rois(&self, req: &ImportRequest) -> Result<StagedImport, EditorError> {
+        let body = self.post_within(&["editor", &req.session_id, "import-rois"], req, OP_TIMEOUT)?;
+        serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected import answer: {e}")))
+    }
+
+    fn roiset(&self, req: &RoisetRequest) -> Result<RoisetReport, EditorError> {
+        let body = self.post_within(&["editor", &req.session_id, "roiset"], req, OP_TIMEOUT)?;
+        serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected RoiSet answer: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +461,48 @@ mod tests {
                 "fingerprint": {"size": 10, "mtime_ns": -5}})
         );
         assert_eq!(staged.staged_path, PathBuf::from(r"C:\cache\editor-staged\0123456789abcdef0123456789abcdef.npy"));
+    }
+
+    #[test]
+    fn import_rois_and_roiset_post_their_bodies_and_parse_the_answers() {
+        let (base, server) = serve_once(200, r#"{"staged_path":"C:\\s\\0123456789abcdef0123456789abcdef.npy","n_rois":3,
+            "skipped":["l: a straight line, not an area"],"clipped":[],"overlapped":1}"#);
+        let staged = engine_at(base)
+            .import_rois(&ImportRequest {
+                session_id: "s/1".into(),
+                condition: "cond A".into(),
+                base_name: "img&1".into(),
+                kind: MaskKind::Cell,
+                path: PathBuf::from(r"C:\Saini Lab\RoiSet.zip"),
+                mode: "add".into(),
+                fingerprint: Some(Fingerprint { size: 10, mtime_ns: -5 }),
+                width: 300,
+                height: 200,
+            })
+            .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "POST /api/v1/editor/s%2F1/import-rois HTTP/1.1");
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"condition": "cond A", "base_name": "img&1", "kind": "cell",
+                "path": "C:\\Saini Lab\\RoiSet.zip", "mode": "add", "fingerprint": {"size": 10, "mtime_ns": -5},
+                "width": 300, "height": 200})
+        );
+        assert_eq!((staged.n_rois, staged.overlapped, staged.skipped.len()), (3, 1, 1));
+
+        let (base, server) = serve_once(200, r#"{"n_cells":4,"lossy_ids":[2],"reused":3,"written":true,"roiset_path":"C:\\o\\A1_RoiSet.zip"}"#);
+        let report = engine_at(base)
+            .roiset(&RoisetRequest { session_id: "s/1".into(), condition: "c".into(), base_name: "b".into(), kind: MaskKind::Video, auto: true })
+            .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "POST /api/v1/editor/s%2F1/roiset HTTP/1.1");
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"condition": "c", "base_name": "b", "kind": "video", "auto": true})
+        );
+        assert_eq!((report.n_cells, report.lossy_ids.clone(), report.written), (4, vec![2], true));
     }
 
     #[test]
