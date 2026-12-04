@@ -158,9 +158,9 @@ describe('AssistantPanel', () => {
 
 	it('a question asked from elsewhere is sent once the panel is ready', async () => {
 		const onasked = vi.fn();
-		const { sent } = panel({}, { ask: { message: 'Explain Flow Threshold', feature: 'explain' }, onasked });
+		const { sent } = panel({}, { ask: { message: 'Explain Flow threshold', feature: 'explain' }, onasked });
 		await settle(10);
-		expect(sent).toEqual(['Explain Flow Threshold']);
+		expect(sent).toEqual(['Explain Flow threshold']);
 		expect(onasked).toHaveBeenCalledTimes(1);
 	});
 });
@@ -168,9 +168,9 @@ describe('AssistantPanel', () => {
 // ── ProposalCard ───────────────────────────────────────────────────
 
 const CARD: Proposal = {
-	id: 'p1', kind: 'settings', title: 'Analysis: Flow Threshold: 0.4 → 0.6', reason: 'More cells were missed.',
+	id: 'p1', kind: 'settings', title: 'Analysis: Flow threshold: 0.4 → 0.6', reason: 'More cells were missed.',
 	session_id: 's1', navigate: { screen: 'segmentation', control: 'segmentation.flow_threshold', route: '/segmentation' },
-	changes: [{ param_id: 'segmentation.flow_threshold', label: 'Flow Threshold', unit: '', condition: null,
+	changes: [{ param_id: 'segmentation.flow_threshold', label: 'Flow threshold', unit: '', condition: null,
 		from_value: 0.4, to_value: 0.6 }],
 	channel_roles: null, run: null, export: null
 };
@@ -212,7 +212,7 @@ describe('ProposalCard', () => {
 		await settle(10);
 		expect(value).toBe(0.5);
 		expect(target.textContent).toContain('These settings changed after the suggestion. Apply anyway?');
-		expect(target.querySelector('.status li')?.textContent).toBe('Flow Threshold');
+		expect(target.querySelector('.status li')?.textContent).toBe('Flow threshold');
 		button('Apply anyway')!.click();
 		await settle(10);
 		expect(value).toBe(0.6);
@@ -246,7 +246,7 @@ describe('ProposalCard', () => {
 // ── ExplainPopover ─────────────────────────────────────────────────
 
 const PARAM: KbParam = {
-	id: 'segmentation.flow_threshold', label: 'Flow Threshold', screen: 'segmentation',
+	id: 'segmentation.flow_threshold', label: 'Flow threshold', screen: 'segmentation',
 	control: 'segmentation.flow_threshold', type: 'float', default: 0.4, choices: null, range: [0, 3], unit: '',
 	plain: 'How strictly shapes are checked.', when_to_change: 'When real cells are missed.'
 };
@@ -266,7 +266,7 @@ describe('ExplainPopover', () => {
 		render(ExplainPopover as never, { controlId: 'segmentation.flow_threshold', aiAvailable: true, loadParams: async () => [PARAM], onask });
 		await settle();
 		button('Ask the assistant about this')!.click();
-		expect(onask).toHaveBeenCalledWith(expect.stringContaining('Flow Threshold'), 'explain');
+		expect(onask).toHaveBeenCalledWith(expect.stringContaining('Flow threshold'), 'explain');
 	});
 });
 

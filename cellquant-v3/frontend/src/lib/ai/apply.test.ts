@@ -109,7 +109,7 @@ describe('apply flow', () => {
 	it.each([
 		[423, 'Project is open read-only — in use by zoe'],
 		[409, 'This suggestion was for a different experiment and can no longer be applied.'],
-		[422, 'Flow Threshold must be between 0 and 3.']
+		[422, 'Flow threshold must be between 0 and 3.']
 	])('a refusal (%i) changes nothing and shows the plain sentence', async (status, detail) => {
 		field('segmentation.flow_threshold', 0.4);
 		const deps = makeDeps(async () => {

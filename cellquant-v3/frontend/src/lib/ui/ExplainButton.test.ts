@@ -10,7 +10,7 @@ import { explainOpenFor } from '$lib/shell/explain';
 import type { KbParam } from '$lib/ai/types';
 
 const FLOW = {
-	id: 'segmentation.flow_threshold', control: 'segmentation.flow_threshold', label: 'Flow Threshold',
+	id: 'segmentation.flow_threshold', control: 'segmentation.flow_threshold', label: 'Flow threshold',
 	plain: 'How strictly Cellpose checks each shape before keeping it.', when_to_change: 'Raise it when cells are missed.',
 	range: [0, 3], unit: '', choices: null, default: 0.4
 } as unknown as KbParam;
@@ -70,7 +70,7 @@ describe('ExplainButton', () => {
 		await settle();
 		const ask = [...document.querySelectorAll('[role=note] button')].find((x) => x.textContent?.trim() === 'Ask the assistant about this') as HTMLButtonElement;
 		click(ask);
-		expect(get(pendingAsk)).toEqual({ message: expect.stringContaining('"Flow Threshold"'), feature: 'explain' });
+		expect(get(pendingAsk)).toEqual({ message: expect.stringContaining('"Flow threshold"'), feature: 'explain' });
 	});
 
 	it('"Explain this control" opens the popover of the control it names', async () => {

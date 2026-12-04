@@ -281,7 +281,7 @@ def _stored_proposal(chat, project, change: Change) -> str:
 
 
 def test_apply_revalidates_stored_values(chat, project):
-    bad = Change(param_id="segmentation.flow_threshold", label="Flow Threshold", unit="", from_value=0.4,
+    bad = Change(param_id="segmentation.flow_threshold", label="Flow threshold", unit="", from_value=0.4,
                  to_value=50)
     pid = _stored_proposal(chat, project, bad)
     r = chat.client.post(f"{API}/ai/proposals/{pid}/apply", headers=chat.login("alice"), json={
