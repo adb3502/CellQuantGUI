@@ -39,6 +39,18 @@ async def start_quantification(req: QuantificationRequest):
         "outlier_threshold": req.outlier_threshold,
         "use_gpu": req.use_gpu,
     }
+    # Only when asked for: a request without them records exactly the old settings.
+    for field in ("nuclear_quant_markers", "cyto_quant_markers"):
+        names = list(dict.fromkeys(getattr(req, field)))
+        unknown = [n for n in names if n not in req.marker_names]
+        if unknown:
+            raise HTTPException(400, f"{', '.join(unknown)}: not a marker of this run, so it cannot be "
+                                     "measured in the nucleus or cytoplasm.")
+        if names:
+            quant_params[field] = names
+    if (req.nuclear_quant_markers or req.cyto_quant_markers) and not _nuclear_channel(session):
+        from cellquant.tasks.worker import NO_NUCLEAR_CHANNEL
+        raise HTTPException(400, NO_NUCLEAR_CHANNEL)
 
     task_id = queue.submit(
         session_id=req.session_id,
@@ -47,11 +59,21 @@ async def start_quantification(req: QuantificationRequest):
         queue=queue,
         session=session,
         quant_params=quant_params,
-        # Only the mitochondrial correction loads a model (Cellpose nuclei).
-        gpu=req.use_gpu and bool(req.mitochondrial_markers),
+        # Only finding nuclei loads a model (Cellpose nuclei).
+        gpu=req.use_gpu and _needs_nuclei(quant_params),
     )
 
     return TaskResponse(task_id=task_id)
+
+
+def _needs_nuclei(params: dict) -> bool:
+    return any(params.get(k) for k in ("mitochondrial_markers", "nuclear_quant_markers", "cyto_quant_markers"))
+
+
+def _nuclear_channel(session):
+    """The nuclear channel the worker finds nuclei on (as the worker picks it)."""
+    return (session.channel_config or {}).get("nuclear_suffix") or next(
+        (c.get("nuclear_suffix") for c in (session.conditions or {}).values() if c.get("nuclear_suffix")), None)
 
 
 STATE_UNREADABLE = ("CellQuant cannot tell which images were edited: the editor's state file "
@@ -84,7 +106,7 @@ async def update_quantification(req: UpdateRequest):
         session=session,
         quant_params=params,
         only=only,
-        gpu=bool(params.get("use_gpu", True)) and bool(params.get("mitochondrial_markers")),
+        gpu=bool(params.get("use_gpu", True)) and _needs_nuclei(params),
     )
     return TaskResponse(task_id=task_id)
 

@@ -13,6 +13,11 @@ from cellquant.tasks.queue import TaskInfo, TaskQueue
 # 2026-12-04: cytoplasmic MCF for mitochondrial markers.
 MEASUREMENT_RULES = "2026-12-04"
 
+NO_NUCLEAR_CHANNEL = (
+    "Nucleus and cytoplasm measurements need a nuclear channel (a DNA stain such as DAPI or Hoechst). "
+    "Set one in the channel table, or untick Nucleus and Cytoplasm."
+)
+
 
 def run_segmentation_task(
     task: TaskInfo,
@@ -549,6 +554,10 @@ def run_quantification_task(
     marker_suffixes = quant_params.get("marker_suffixes", [])
     marker_names = quant_params.get("marker_names", [])
     mitochondrial_markers = quant_params.get("mitochondrial_markers", [])
+    # Markers also measured inside the nucleus / in the cytoplasm (omitted: none).
+    nuclear_quant_markers = list(quant_params.get("nuclear_quant_markers") or [])
+    cyto_quant_markers = list(quant_params.get("cyto_quant_markers") or [])
+    region_markers = bool(nuclear_quant_markers or cyto_quant_markers)
     outlier_threshold = quant_params.get("outlier_threshold", 3.5)
 
     # ── QC filter config ──────────────────────────────────────────
@@ -623,6 +632,8 @@ def run_quantification_task(
                  "qc_removed": {},
                  "mitochondrial_markers": list(mitochondrial_markers),
                  "nuclei_for_mito_correction": None,
+                 "nuclear_quant_markers": nuclear_quant_markers,
+                 "cyto_quant_markers": cyto_quant_markers,
                  # every image processed: quantified, n_segmented, n_after_qc, n_measured
                  "images": {},
                  # every setting, so an update after edits can rerun exactly this
@@ -643,7 +654,12 @@ def run_quantification_task(
             None,
         )
     )
-    if mitochondrial_markers and nuclear_suffix_global:
+    if region_markers and not nuclear_suffix_global:
+        raise RuntimeError(NO_NUCLEAR_CHANNEL)
+    # One source of nuclei per image for every measurement that needs them:
+    # mitochondrial correction and the nucleus/cytoplasm measurements.
+    nuclei_info = None
+    if (mitochondrial_markers or region_markers) and nuclear_suffix_global:
         from cellquant.core.segmentation.cellpose_engine import CellposeEngine
         use_gpu = quant_params.get("use_gpu", True)
         # Reset CUDA context before loading a new Cellpose model — prevents CUBLAS
@@ -659,12 +675,15 @@ def run_quantification_task(
                 pass
         from cellquant.core.segmentation.model_names import describe, model_actually_used
         nuclei_info = model_actually_used("nuclei")
+        purpose = " and ".join(p for p, on in (("mito correction", bool(mitochondrial_markers)),
+                                               ("nucleus/cytoplasm measurements", region_markers)) if on)
         print(
-            f"[CellQuant] Finding nuclei for mito correction: {nuclei_info['label']} on the nuclear "
+            f"[CellQuant] Finding nuclei for {purpose}: {nuclei_info['label']} on the nuclear "
             f"channel {nuclear_suffix_global} (gpu={use_gpu}; {describe(nuclei_info)})"
         )
-        run_entry["nuclei_for_mito_correction"] = {
-            **nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"}
+        if mitochondrial_markers:
+            run_entry["nuclei_for_mito_correction"] = {
+                **nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"}
         nuclear_engine = CellposeEngine(model_type="nuclei", use_gpu=use_gpu)
     elif mitochondrial_markers:
         print("[CellQuant] Warning: mitochondrial markers flagged but no nuclear channel configured — skipping nuclear subtraction")
@@ -678,7 +697,7 @@ def run_quantification_task(
         except edit_state.StateUnreadable as exc:
             raise RuntimeError(
                 "CellQuant cannot tell which nuclear masks were edited in the editor (its state file "
-                "cannot be read), so the mitochondrial correction was not run. Try again in a moment."
+                "cannot be read), so the measurements that need nuclei were not run. Try again in a moment."
             ) from exc
 
     total = sum(len(masks) for masks in session.masks.values())
@@ -869,6 +888,8 @@ def run_quantification_task(
 
             # ── Stage 3b: Nuclear segmentation for mito correction ───────
             nuclear_masks_for_quant = None
+            if nuclear_engine is not None:
+                image_record["nuclei_source"] = {"source": "none"}  # until found below
             if nuclear_file is not None:
                 nuclear_masks_for_quant, nuclear_fp = _read_mask_checked(nuclear_file, None)
                 if nuclear_masks_for_quant is None:
@@ -880,6 +901,7 @@ def run_quantification_task(
                     f"[CellQuant] Nuclei {cond_name}/{base_name}: the nuclear mask edited in the editor "
                     f"({len(np.unique(nuclear_masks_for_quant)) - 1} nuclei)"
                 )
+                image_record["nuclei_source"] = {"source": "edited_mask"}
             elif nuclear_engine is not None:
                 nuc_path = channels.get(nuclear_suffix_global) or channels.get(nuclear_suffix_global.upper())
                 if nuc_path:
@@ -892,6 +914,9 @@ def run_quantification_task(
                         diameter=0,  # auto-detect nuclear diameter
                     )
                     nuclear_masks_for_quant = nuc_result.masks
+                    image_record["nuclei_source"] = {
+                        "source": "automatic", "used": nuclei_info["used"], "label": nuclei_info["label"],
+                        "channel": nuclear_suffix_global}
                     print(
                         f"[CellQuant] Nuclear seg {cond_name}/{base_name}: "
                         f"{nuc_result.n_cells} nuclei detected"
@@ -900,12 +925,16 @@ def run_quantification_task(
                         print(
                             f"[CellQuant] Warning: 0 nuclei found in {cond_name}/{base_name} — "
                             f"its cells are NOT corrected (mito_corrected = False)"
+                            f"{' and have no nucleus/cytoplasm values (has_nucleus = False)' if region_markers else ''}"
                         )
                 else:
                     print(
                         f"[CellQuant] Warning: nuclear channel '{nuclear_suffix_global}' not found "
                         f"in {cond_name}/{base_name} — its cells are NOT corrected (mito_corrected = False)"
+                        f"{' and have no nucleus/cytoplasm values (has_nucleus = False)' if region_markers else ''}"
                     )
+                    image_record["nuclei_source"] = {
+                        "source": "none", "reason": f"nuclear channel {nuclear_suffix_global} image not found"}
 
             # ── Stage 4: Enhanced CTCF ────────────────────────────
             results = quantify_multiple_markers(
@@ -915,6 +944,8 @@ def run_quantification_task(
                 per_cell_backgrounds_map=per_cell_bgs if per_cell_bgs else None,
                 background_stds=bg_stds,
                 mitochondrial_markers=mitochondrial_markers,
+                nuclear_quant_markers=nuclear_quant_markers,
+                cyto_quant_markers=cyto_quant_markers,
                 nuclear_masks=nuclear_masks_for_quant,
             )
 

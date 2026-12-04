@@ -52,6 +52,10 @@ class QuantificationRequest(BaseModel):
     manual_background_value: Optional[float] = None
     outlier_threshold: float = 3.5
     use_gpu: bool = True
+    # Markers (names from marker_names) also measured inside the nucleus /
+    # in the cytoplasm. Omitted or empty: none (older clients unchanged).
+    nuclear_quant_markers: List[str] = []
+    cyto_quant_markers: List[str] = []
 
 
 class UpdateRequest(BaseModel):
