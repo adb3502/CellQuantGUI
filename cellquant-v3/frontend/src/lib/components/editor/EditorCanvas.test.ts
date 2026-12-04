@@ -2,7 +2,11 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenInfo } from '$lib/editor/protocol';
 
-const { patchSpy, dropLabelsSpy } = vi.hoisted(() => ({ patchSpy: vi.fn(), dropLabelsSpy: vi.fn() }));
+const { patchSpy, patchLevelSpy, dropLabelsSpy } = vi.hoisted(() => ({
+	patchSpy: vi.fn(),
+	patchLevelSpy: vi.fn(),
+	dropLabelsSpy: vi.fn()
+}));
 const core = vi.hoisted(() => ({
 	openImage: vi.fn(),
 	fetchTiles: vi.fn(),
@@ -39,6 +43,9 @@ vi.mock('$lib/editor/renderer', async (original) => {
 		upload() {}
 		patch(p: unknown) {
 			patchSpy(p);
+		}
+		patchLevel(level: number, p: unknown) {
+			patchLevelSpy(level, p);
 		}
 		has() {
 			return false;
@@ -544,22 +551,24 @@ describe('EditorCanvas', () => {
 		return app;
 	}
 
-	it('the coarse tiles an edit made stale are fetched and swapped in with its patches', async () => {
-		const coarseOld: Tile = { layer: 0, level: 1, tx: 0, ty: 0, w: 200, h: 150, apron: 1, data: new Uint32Array(202 * 152).fill(1) };
-		const coarseNew: Tile = { ...coarseOld, data: new Uint32Array(202 * 152) };
+	it('the coarse tiles an edit made stale are patched from its level-0 patches, with no fetch', async () => {
 		const app = await openWithCell(2);
-		tileCache.put(tileKey(0, 1, 0, 0), coarseOld);
-		const order: string[] = [];
-		patchSpy.mockImplementation(() => order.push('patch'));
-		core.fetchTiles.mockImplementation(async (_h: number, reqs: { level: number }[]) => {
-			if (reqs.length === 1 && reqs[0].level === 1) order.push('fetch coarse');
-			return reqs.length === 1 && reqs[0].level === 1 ? { tiles: [coarseNew], newIndices: [] } : { tiles: [], newIndices: [] };
-		});
+		const coarse: Tile = { layer: 0, level: 1, tx: 0, ty: 0, w: 200, h: 150, apron: 1, data: new Uint32Array(202 * 152).fill(1) };
+		tileCache.put(tileKey(0, 1, 0, 0), coarse);
+		patchLevelSpy.mockReset();
+		const fetched = core.fetchTiles.mock.calls.length;
 		core.edit.mockResolvedValue(deleteResult({ coarse_invalid: [[1, 0, 0]] }));
 		press({ key: 'Delete', code: 'Delete' });
 		await settle();
-		expect(order.slice(0, 2)).toEqual(['fetch coarse', 'patch']); // fetched before anything changed
-		expect(tileCache.peek(tileKey(0, 1, 0, 0))).toBe(coarseNew);
+		expect(patchSpy).toHaveBeenCalledTimes(1);
+		// Level-0 own pixel (0, 0) is level-1 pixel (0, 0): apron (1, 1) of coarse tile (0, 0).
+		expect(patchLevelSpy).toHaveBeenCalledTimes(1);
+		const [level, p] = patchLevelSpy.mock.calls[0];
+		expect(level).toBe(1);
+		expect(p).toMatchObject({ tx: 0, ty: 0, x: 1, y: 1, w: 1, h: 1 });
+		const asked = core.fetchTiles.mock.calls.slice(fetched).flatMap(([, reqs]) => reqs as { layer: number; level: number }[]);
+		expect(asked.some((r) => r.layer === 0 && r.level === 1)).toBe(false); // kept, not refetched
+		expect(tileCache.peek(tileKey(0, 1, 0, 0))).toBe(coarse);
 		unmount(app);
 	});
 

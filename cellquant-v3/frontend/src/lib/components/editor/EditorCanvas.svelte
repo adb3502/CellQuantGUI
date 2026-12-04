@@ -32,7 +32,6 @@
 		type EditResult,
 		type MaskKind,
 		type MenuOp,
-		type TileBatch,
 		type OpenInfo,
 		type TileReq
 	} from '$lib/editor/protocol';
@@ -412,36 +411,18 @@
 		const h = handle!;
 		editQueue = editQueue
 			.then(run)
-			.then(async ({ r, selection }) => {
+			.then(({ r, selection }) => {
 				if (gen !== generation) return;
 				if (r.meta.message && !(quiet && r.meta.edit_id === 0)) showToast(r.meta.message, 'info');
 				if (r.meta.edit_id === 0) return;
-				// The coarser tiles the edit made stale that the view holds are
-				// fetched first (Rust already has the edit), so they are swapped in
-				// with the level-0 patches and no frame shows the old labels.
-				const stale = r.meta.coarse_invalid.map(([level, tx, ty]) => ({ layer: 0, level, tx, ty }));
 				// A whole-image result carries no patches: every label tile is fetched again.
 				const resync = r.meta.resync === true;
-				const held = resync ? [] : stale.filter((q) => {
-					const key = tileKey(0, q.level, q.tx, q.ty);
-					return tileCache.has(key) || renderer?.has(key);
-				});
-				const fresh: TileBatch | null = held.length ? await fetchTiles(h, held).catch(() => null) : null;
-				if (gen !== generation) return;
 				labelEpoch++;
 				try {
+					// The level-0 patches, and the coarser tiles patched from them
+					// (no refetch: that cost tens of ms per edit), in this frame.
 					applyEditResult(r, renderer, selection);
-					if (resync) {
-						resyncLabels(h, gen);
-					} else if (fresh) {
-						addIndexPairs(fresh.newIndices);
-						for (const t of fresh.tiles) {
-							tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-							renderer?.upload(t);
-						}
-					} else {
-						for (const q of stale) renderer?.forget(tileKey(0, q.level, q.tx, q.ty));
-					}
+					if (resync) resyncLabels(h, gen);
 				} catch (e) {
 					// Rust has the edit; the webview's copy cannot be trusted now.
 					resyncLabels(h, gen);
@@ -776,7 +757,8 @@
 		const start = await g.exact;
 		if (gen !== generation || start < 0) return;
 		if (!g.dragged) {
-			markInput('select');
+			// From the release itself, not from when the exact pick came back.
+			markInput('select', e.timeStamp);
 			select(start, g.additive);
 			return;
 		}

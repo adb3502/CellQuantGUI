@@ -241,7 +241,8 @@ describe('applyEditResult', () => {
 		setIndexSink(sink);
 		select(3, false);
 		select(9, true);
-		tileCache.put(tileKey(0, 1, 0, 0), labelTile(1, 0, 0, 300, 175, 2));
+		const coarse = labelTile(1, 0, 0, 512, 350, 2);
+		tileCache.put(tileKey(0, 1, 0, 0), coarse);
 		tileCache.put(tileKey(0, 0, 0, 0), labelTile(0, 0, 0, 512, 512, 2));
 		const patched: LabelPatch[] = [];
 
@@ -253,7 +254,10 @@ describe('applyEditResult', () => {
 			[0, 0],
 			[1, 0]
 		]);
-		expect(tileCache.has(tileKey(0, 1, 0, 0))).toBe(false); // the coarse tile is dropped, to be refetched
+		// The coarse tile is kept and patched from the level-0 patch (no refetch): level-1 pixels
+		// (1, 0) and (2, 0) sample level-0 (2, 0) and (4, 0), both now index 1; (3, 0) samples (6, 0).
+		expect(tileCache.has(tileKey(0, 1, 0, 0))).toBe(true);
+		expect([...coarse.data.subarray(1 * 514 + 2, 1 * 514 + 5)]).toEqual([1, 1, 2]);
 		expect(tileCache.has(tileKey(0, 0, 0, 0))).toBe(true);
 		const s = get(editor);
 		expect(s.cells?.max_id).toBe(70_000);

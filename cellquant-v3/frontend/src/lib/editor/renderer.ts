@@ -199,7 +199,12 @@ export class EditorRenderer {
 	 * edit already in it.
 	 */
 	patch(p: LabelPatch): void {
-		const key = tileKey(0, 0, p.tx, p.ty);
+		this.patchLevel(0, p);
+	}
+
+	/** {@link patch} for label tile (tx, ty) of `level` (a coarser one: see `coarsePatches`). */
+	patchLevel(level: number, p: LabelPatch): void {
+		const key = tileKey(0, level, p.tx, p.ty);
 		const cpu = this.source(key);
 		if (cpu) patchTile(cpu, p);
 		const gl = this.live();

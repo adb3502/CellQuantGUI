@@ -7,6 +7,7 @@ import { derived, get, writable, type Readable } from 'svelte/store';
 import { onSaveEvent, pickExact } from './core';
 import { defaultDisplay, hashColor, type DisplaySettings } from './display';
 import {
+	coarsePatches,
 	patchTile,
 	type CellsInfo,
 	type EditResult,
@@ -242,13 +243,16 @@ export function clearSelection(): void {
 /** Patches label tiles where they are drawn: the renderer (its GPU texture and the CPU tile). */
 export interface LabelPatcher {
 	patch(p: LabelPatch): void;
+	/** The same for a tile of a coarser level. */
+	patchLevel?(level: number, p: LabelPatch): void;
 }
 
 /**
  * Apply what Rust returned for an edit, undo or redo: register its new
  * indices, patch the level-0 label tiles (through `patcher`, else the CPU
- * tile alone), drop the coarser tiles it made stale (the canvas refetches the
- * visible ones), and update the cell list. The selection becomes `selection`
+ * tile alone), patch the coarser tiles it made stale from those same patches
+ * (`coarsePatches`, so nothing is refetched; without an open image they are
+ * dropped), and update the cell list. The selection becomes `selection`
  * when given (the merged cell after a merge, none after a delete); otherwise
  * removed cells leave it. A result with `edit_id` 0 changed nothing.
  */
@@ -267,7 +271,22 @@ export function applyEditResult(r: EditResult, patcher: LabelPatcher | null, sel
 			if (t) patchTile(t, p);
 		}
 	}
-	for (const [level, tx, ty] of m.coarse_invalid) tileCache.delete(tileKey(0, level, tx, ty));
+	const info = get(editor).info;
+	for (const [level, tx, ty] of m.coarse_invalid) {
+		const key = tileKey(0, level, tx, ty);
+		if (!info) {
+			tileCache.delete(key);
+			continue;
+		}
+		for (const cp of coarsePatches(r.patches, level, tx, ty, info.width, info.height, info.tile)) {
+			if (patcher?.patchLevel) {
+				patcher.patchLevel(level, cp);
+			} else {
+				const t = tileCache.peek(key);
+				if (t) patchTile(t, cp);
+			}
+		}
+	}
 
 	const removed = new Set(m.removed);
 	editor.update((s) => {
