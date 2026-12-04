@@ -3,6 +3,7 @@
 	import Button from './Button.svelte';
 	import Skeleton from './Skeleton.svelte';
 	import DelayedSpinner from './DelayedSpinner.svelte';
+	import ArtEmpty from '$lib/art/ArtEmpty.svelte';
 
 	let {
 		state,
@@ -10,6 +11,7 @@
 		error,
 		onretry,
 		skeleton = 'rows',
+		art,
 		children
 	}: {
 		state: 'ready' | 'loading' | 'empty' | 'error';
@@ -20,6 +22,8 @@
 		onretry?: () => void;
 		/** The loading shape; 'none' shows a spinner after 150 ms instead. */
 		skeleton?: 'rows' | 'kv' | 'grid' | 'none';
+		/** Empty only: show the message beside a bundled micrograph (lib/art), for a whole empty workspace. */
+		art?: { id: string; motif?: 'static' | 'trace' | 'light' | 'merge' | 'focus' };
 		children: Snippet;
 	} = $props();
 </script>
@@ -35,6 +39,10 @@
 			<Skeleton kind={skeleton} />
 		</div>
 	{/if}
+{:else if state === 'empty' && art && empty}
+	<ArtEmpty id={art.id} motif={art.motif} title={empty.title} body={empty.body}>
+		{#if empty.action}<Button variant="primary" onclick={empty.action.run}>{empty.action.label}</Button>{/if}
+	</ArtEmpty>
 {:else if state === 'empty'}
 	<div class="cq-state message">
 		{#if empty}

@@ -180,6 +180,13 @@ export async function importDb(
 	return request('/auth/import-db', { method: 'POST', body: JSON.stringify({ path }) });
 }
 
+/** Copy the bundled sample experiment into a new sub-folder of `destination`; returns its path. */
+export async function copySampleImages(
+	destination: string
+): Promise<{ path: string; conditions: number; files: number }> {
+	return request('/samples/copy', { method: 'POST', body: JSON.stringify({ destination }) });
+}
+
 /** Release the project's lock. 409 while tasks are still running. */
 export async function closeExperiment(sessionId: string): Promise<void> {
 	// Sign-out shows a refusal (tasks still running) itself.

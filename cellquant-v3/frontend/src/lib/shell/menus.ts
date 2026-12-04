@@ -122,7 +122,7 @@ export const MENUS: readonly MenuDef[] = [
 		id: 'help',
 		label: 'Help',
 		mnemonic: 'H',
-		items: [c('shortcuts.open'), c('help.engine-log'), sep, c('help.about')]
+		items: [c('help.tour'), c('shortcuts.open'), c('help.engine-log'), sep, c('help.about')]
 	}
 ];
 

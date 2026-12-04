@@ -48,6 +48,10 @@
 	import { migrateFijiPath, noteWorkspace, reopenLast, restoreAfterSignIn, type ScanOutcome } from '$lib/shell/restore';
 	import { workspaceFor } from '$lib/shell/workspaces';
 	import { signOut, reloadAtLogin } from '$lib/signout';
+	import LaunchScreen from '$lib/art/LaunchScreen.svelte';
+	import Tour from '$lib/art/Tour.svelte';
+	import ArtCredits from '$lib/art/ArtCredits.svelte';
+	import { offerTourOnce, registerTourCommands } from '$lib/art/tour';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -186,6 +190,12 @@
 		});
 	});
 
+	// The first-run tour: Help > Take the tour; offered once per login after sign-in.
+	onMount(() => registerTourCommands());
+	$effect(() => {
+		if (authReady && $authToken && $authUser && !isPublic) offerTourOnce();
+	});
+
 	onMount(() =>
 		registerCommands([
 			{
@@ -296,6 +306,8 @@
 	<EngineGate>
 		{#if isPublic || authReady}
 			{@render children()}
+		{:else}
+			<LaunchScreen />
 		{/if}
 	</EngineGate>
 </AppShell>
@@ -303,7 +315,9 @@
 <Dialog open={$aboutOpen} title="About CellQuant" onclose={() => ($aboutOpen = false)} data-testid="about-dialog">
 	<p class="about">CellQuant: cell segmentation, ROI editing and fluorescence quantification for the lab's TIFF experiments.</p>
 	<p class="about">Engine: {$engine.state}. Analysis runs on this computer. Only the optional assistant, when an administrator turns it on, sends your questions and the details you allow to Anthropic.</p>
+	<ArtCredits />
 </Dialog>
+<Tour />
 <Toasts />
 
 <style>

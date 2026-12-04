@@ -3,6 +3,9 @@
 	import { goto } from '$app/navigation';
 	import { ArrowRight, FolderOpen, RefreshCw, X } from 'lucide-svelte';
 	import { scanExperiment, configureChannels, setOutputPath, renderUrl, browseFolder, saveChannelRoles, loadChannelRoles, getImageMetadata } from '$api/client';
+	import ArtEmpty from '$lib/art/ArtEmpty.svelte';
+	import { PLATES } from '$lib/art/catalog';
+	import { trySampleImages } from '$lib/art/samples';
 	import type { ChannelRole, ImageMetadata } from '$api/types';
 	import Workspace from '$lib/shell/Workspace.svelte';
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
@@ -625,6 +628,10 @@
 			/>
 		</DockColumn>
 		<DockColumn id="centre" fill label="Image sets and preview">
+			{#if pageState === 'empty'}
+				<!-- Nothing open: the whole centre is the empty state (no empty panels under it). -->
+				{@render emptySetup()}
+			{:else}
 			<DockStack id="centre">
 				<ImageSetsPanel
 					conditions={$conditions}
@@ -668,6 +675,7 @@
 					onsave={handleSaveConfig}
 				/>
 			</DockStack>
+			{/if}
 		</DockColumn>
 		<DockColumn id="right" size={280} min={220} max={440} collapsible label="Inspector and detection">
 			<DockStack id="right">
@@ -704,11 +712,28 @@
 		>
 			{#snippet children()}{/snippet}
 		</PanelState>
-	{:else}
-		<div class="cq-empty" data-testid="setup-empty">
-			<h3>No experiment open</h3>
-			<p>Choose a folder of TIFFs. Each sub-folder becomes a condition.</p>
+	{/if}
+{/snippet}
+
+{#snippet emptySetup()}
+		<ArtEmpty
+			id={PLATES.setup}
+			motif="merge"
+			title="No experiment open"
+			body="Choose a folder of TIFFs. Each sub-folder becomes a condition."
+			note="The sample is 18 public TIFFs of bovine endothelial cells (Erin Rod, CC BY 4.0) in two conditions, copied into a folder you choose."
+			data-testid="setup-empty"
+		>
 			<Button variant="primary" icon={FolderOpen} onclick={() => openFolderPicker('experiment')}>Open folder…</Button>
+			<Button
+				variant="ghost"
+				onclick={() =>
+					trySampleImages((path) => {
+						folderPath = path;
+						void handleScan();
+					})}
+				data-testid="setup-try-sample">Try it with sample images…</Button
+			>
 			{#if $recents.length > 0}
 				<div class="recents" data-testid="setup-recents">
 					<div class="cq-section">Recent experiments</div>
@@ -724,8 +749,7 @@
 					</ul>
 				</div>
 			{/if}
-		</div>
-	{/if}
+		</ArtEmpty>
 {/snippet}
 
 {#snippet dataBanner()}

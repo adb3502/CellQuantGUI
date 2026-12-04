@@ -13,6 +13,7 @@
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import PanelState from '$lib/ui/PanelState.svelte';
+	import { PLATES } from '$lib/art/catalog';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Banner from '$lib/ui/Banner.svelte';
@@ -900,6 +901,7 @@
 					{#if !$sessionId}
 						<PanelState
 							state="empty"
+							art={{ id: PLATES.segment, motif: 'trace' }}
 							empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}
 						>
 							{#snippet children()}{/snippet}

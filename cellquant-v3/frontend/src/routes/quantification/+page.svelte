@@ -14,6 +14,7 @@
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import PanelState from '$lib/ui/PanelState.svelte';
+	import { PLATES } from '$lib/art/catalog';
 	import KeyValue from '$lib/ui/KeyValue.svelte';
 	import KVRow from '$lib/ui/KVRow.svelte';
 	import Select from '$lib/ui/Select.svelte';
@@ -475,6 +476,7 @@
 				{#if !$sessionId}
 					<PanelState
 						state="empty"
+						art={{ id: PLATES.quantify, motif: 'light' }}
 						empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}
 					>
 						{#snippet children()}{/snippet}
@@ -495,6 +497,7 @@
 				{:else if maskCount === 0}
 					<PanelState
 						state="empty"
+						art={{ id: PLATES.segment, motif: 'static' }}
 						empty={{ title: 'No masks yet', body: 'Segment images first.', action: { label: 'Go to Segment', run: () => void goto('/segmentation') } }}
 					>
 						{#snippet children()}{/snippet}

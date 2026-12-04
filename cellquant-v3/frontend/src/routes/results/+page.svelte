@@ -14,6 +14,7 @@
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import PanelState from '$lib/ui/PanelState.svelte';
+	import { PLATES } from '$lib/art/catalog';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Checkbox from '$lib/ui/Checkbox.svelte';
@@ -790,7 +791,7 @@
 			{#if view === 'cells'}
 				<section class="table-region" data-region="panel" aria-label="Cells">
 					{#if !$sessionId}
-						<PanelState state="empty" empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}>
+						<PanelState state="empty" art={{ id: PLATES.results, motif: 'static' }} empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}>
 							{#snippet children()}{/snippet}
 						</PanelState>
 					{:else if tableError && totalRows === 0}
@@ -800,7 +801,7 @@
 					{:else}
 						{#if !hasResults && tableColumns.length === 0 && !chartLoading}
 							<div class="empty-over">
-								<PanelState state="empty" empty={{ title: 'No results yet', body: 'Run quantification to see results.', action: { label: 'Go to Quantify', run: () => void goto('/quantification') } }}>
+								<PanelState state="empty" art={{ id: PLATES.quantify, motif: 'light' }} empty={{ title: 'No results yet', body: 'Run quantification to see results.', action: { label: 'Go to Quantify', run: () => void goto('/quantification') } }}>
 									{#snippet children()}{/snippet}
 								</PanelState>
 							</div>
