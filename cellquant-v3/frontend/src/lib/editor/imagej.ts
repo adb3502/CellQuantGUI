@@ -121,15 +121,20 @@ export async function writeRoisetFor(ref: ImageRef, auto: boolean, cells: number
  * The person left image `handle` (already being closed): once its save has
  * settled, write its RoiSet if it is small enough. A store that was already
  * removed had nothing unsaved (`NotFound`); one whose save failed or is in
- * conflict gets no RoiSet (its edits are not in the mask file).
+ * conflict gets no RoiSet (its edits are not in the mask file). An image with
+ * no mask file (not segmented yet: the save reports no fingerprint; or, once
+ * its store is gone, no cells) gets none either: the engine has nothing to
+ * write it from (it would answer 404, which the webview logs as an error).
  */
 export async function afterLeaving(handle: number, ref: ImageRef, cells: number | null, editable: boolean): Promise<void> {
 	if (!editable || cells === null || cells > ROISET_AUTO_MAX_CELLS) return;
 	try {
 		const status = await save(handle);
 		if (status && status.state !== 'saved' && status.state !== 'clean') return;
+		if (status && status.fingerprint === null) return;
 	} catch (e) {
 		if ((e as { kind?: string })?.kind !== 'NotFound') return;
+		if (cells === 0) return;
 	}
 	await writeRoisetFor(ref, true, cells);
 }
@@ -138,5 +143,8 @@ export async function afterLeaving(handle: number, ref: ImageRef, cells: number 
 export async function writeCurrentRoiset(): Promise<void> {
 	const c = current;
 	if (!c || !c.editable) return;
-	await writeRoisetFor(c.ref, true, c.cells());
+	const cells = c.cells();
+	// No cells: possibly no mask file (not segmented yet), and nothing to write.
+	if (cells === 0) return;
+	await writeRoisetFor(c.ref, true, cells);
 }

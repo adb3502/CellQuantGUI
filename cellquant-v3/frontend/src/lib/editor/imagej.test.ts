@@ -23,12 +23,13 @@ import {
 } from './imagej';
 
 const ref: ImageRef = { session_id: 's 1', condition: 'ctrl', base_name: 'A1', kind: 'cell' };
+const FP = { size: 10, mtime_ns: 1 };
 const report = (over = {}) => ({ n_cells: 5, lossy_ids: [], reused: 0, written: true, roiset_path: 'C:\\o\\A1_RoiSet.zip', ...over });
 
 describe('RoiSet writing', () => {
 	beforeEach(() => {
 		writeRoiset.mockReset().mockResolvedValue(report());
-		save.mockReset().mockResolvedValue({ state: 'saved', saved_at: null, fingerprint: null });
+		save.mockReset().mockResolvedValue({ state: 'saved', saved_at: null, fingerprint: FP });
 		roisetStatus.set(null);
 		setCurrentImage(null);
 	});
@@ -77,6 +78,22 @@ describe('RoiSet writing', () => {
 		await afterLeaving(7, ref, null, true);
 		expect(writeRoiset).toHaveBeenCalledTimes(2);
 		expect(save).toHaveBeenCalledTimes(4);
+	});
+
+	it('an image with no mask file gets no RoiSet when it is left or the window closes (no 404 from the engine)', async () => {
+		// Not segmented: the save reports no mask file.
+		save.mockResolvedValueOnce({ state: 'clean', saved_at: null, fingerprint: null });
+		await afterLeaving(7, ref, 0, true);
+		// Its store already gone and no cells: nothing to write from.
+		save.mockRejectedValueOnce({ kind: 'NotFound', message: 'no open editor store 7' });
+		await afterLeaving(7, ref, 0, true);
+		setCurrentImage(ref, () => 0, true);
+		await writeCurrentRoiset();
+		expect(writeRoiset).not.toHaveBeenCalled();
+		expect(get(roisetStatus)).toBeNull();
+		// A mask file with every cell deleted (saved) still gets its (empty) RoiSet.
+		await afterLeaving(7, ref, 0, true);
+		expect(writeRoiset).toHaveBeenCalledTimes(1);
 	});
 
 	it('at window close writes the open image, counted then', async () => {
