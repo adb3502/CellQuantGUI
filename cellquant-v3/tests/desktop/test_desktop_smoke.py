@@ -1003,7 +1003,7 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
         _imagej_menu(page, "Import ROIs…")
         _imagej_menu(page, "Add to the cells")
         # First what it would do, before anything is applied.
-        page.wait_for("document.querySelector('#imagej-menu-panel .summary')", "the import's summary", timeout=120)
+        page.wait_for("!!document.querySelector('#imagej-menu-panel .summary')", "the import's summary", timeout=120)
         summary = page.eval("document.querySelector('#imagej-menu-panel .summary').innerText")
         assert "1 ROIs become new cells (square from fiji)" in summary, summary
         assert "a line: a straight line, not an area" in summary, summary
