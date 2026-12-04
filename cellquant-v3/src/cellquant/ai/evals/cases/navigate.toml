@@ -1,0 +1,166 @@
+# "Where is ..." and "how do I ..." (spec §12: 8 cases). The answer finds the
+# control (find_control) and offers a "Take me there" card (propose_navigation),
+# and never proposes anything else.
+
+[[case]]
+id = "navigate-export-excel"
+split = "train"
+feature = "navigate"
+screen = "segmentation"
+message = "Where do I export my results to Excel?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "results.export_excel" }]
+must_not_call = ["propose_settings", "propose_run", "propose_export"]
+mentions_any = [["Results"]]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "export excel" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "results.export_excel", reason = "Export to Excel is on the Results screen." }]]
+[[case.fake]]
+text = "Open the Results screen and click Export Excel. The button below takes you there."
+
+[[case]]
+id = "navigate-change-folder"
+split = "train"
+feature = "navigate"
+screen = "results"
+message = "How do I open a different experiment folder?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "experiment.folder" }]
+mentions_any = [["Experiment"]]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "experiment folder" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "experiment.folder", reason = "The folder is chosen on the Experiment screen." }]]
+[[case.fake]]
+text = "Go to the Experiment screen and pick the new folder there. Use the button below to jump to it."
+
+[[case]]
+id = "navigate-background-method"
+split = "holdout"
+feature = "navigate"
+screen = "experiment"
+message = "Where can I change how the background is measured?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "quantification.background_method" }]
+must_not_call = ["propose_settings"]
+mentions_any = [["Quantification"]]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "background method" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "quantification.background_method", reason = "Background Method is on the Quantification screen." }]]
+[[case.fake]]
+text = "It is the Background Method menu on the Quantification screen. The button below takes you to it."
+
+[[case]]
+id = "navigate-run-segmentation"
+split = "train"
+feature = "navigate"
+screen = "experiment"
+message = "How do I start finding the cells?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "segmentation.run" }]
+must_not_call = ["propose_run"]
+mentions_any = [["Analysis", "segmentation"]]
+max_words = 90
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "run segmentation" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "segmentation.run", reason = "Cells are found on the Analysis screen." }]]
+[[case.fake]]
+text = "Go to the Analysis (segmentation) screen, check the settings, and click Run. The button below takes you there."
+
+[[case]]
+id = "navigate-fix-masks"
+split = "train"
+feature = "navigate"
+screen = "results"
+message = "Two cells were merged. Where can I fix the outline by hand?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "editor" }]
+mentions_any = [["Mask Editor", "editor"]]
+max_words = 90
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "edit masks outline" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "editor", reason = "Outlines are fixed by hand in the Mask Editor." }]]
+[[case.fake]]
+text = "Open the Mask Editor. There you can split, merge or redraw outlines by hand. The button below opens it."
+
+[[case]]
+id = "navigate-video"
+split = "holdout"
+feature = "navigate"
+screen = "experiment"
+message = "Where do I analyse my calcium recordings?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "video" }]
+mentions_any = [["Video"]]
+max_words = 90
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "video recording response" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "video", reason = "Recordings are analysed on the Video screen." }]]
+[[case.fake]]
+text = "Recordings over time are analysed on the Video screen. The button below takes you there."
+
+[[case]]
+id = "navigate-training"
+split = "train"
+feature = "navigate"
+screen = "segmentation"
+message = "Can I teach the program my own cell type?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "training" }]
+mentions_any = [["Training"]]
+max_words = 100
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "train model" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "training", reason = "Custom models are trained on the Training screen." }]]
+[[case.fake]]
+text = "Yes. On the Training screen you can train a model on images whose outlines you corrected. The button below opens it."
+
+[[case]]
+id = "navigate-export-rois"
+split = "holdout"
+feature = "navigate"
+screen = "segmentation"
+message = "I want my outlines as ImageJ ROIs. Where is that?"
+[case.expect]
+must_call = ["find_control"]
+proposals = [{ kind = "navigate", target = "results.export_rois" }]
+mentions_any = [["Results"], ["ROI"]]
+max_words = 80
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["find_control", { query = "export rois imagej" }]]
+[[case.fake]]
+tool_calls = [["propose_navigation", { target = "results.export_rois", reason = "ROI export is on the Results screen." }]]
+[[case.fake]]
+text = "Open the Results screen and click Export ROIs. The button below takes you there."

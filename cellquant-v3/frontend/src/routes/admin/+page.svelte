@@ -18,6 +18,9 @@
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import AdminAISection from '$lib/components/ai/AdminAISection.svelte';
+	import { useControls } from '$lib/shell/controls';
 	import Panel from '$lib/ui/Panel.svelte';
 	import PanelState from '$lib/ui/PanelState.svelte';
 	import KeyValue from '$lib/ui/KeyValue.svelte';
@@ -72,6 +75,19 @@
 		return registerCommands([
 			{ id: 'admin.new-user', title: 'New user…', group: 'File', run: openNewUser, enabled: () => $isAdmin }
 		]);
+	});
+
+	// "Take me there" for the assistant's settings (kb control admin.ai): a section, not a value.
+	useControls({
+		'admin.ai': {
+			element: () => document.querySelector<HTMLElement>('[data-slot="admin-ai"] select, [data-slot="admin-ai"] input'),
+			focus: () => {
+				if (activeTab !== 'users') activeTab = 'users';
+				const el = document.querySelector<HTMLElement>('[data-slot="admin-ai"] input, [data-slot="admin-ai"] select');
+				el?.scrollIntoView?.({ block: 'center' });
+				el?.focus();
+			}
+		}
 	});
 
 	async function loadUsers() {
@@ -281,7 +297,8 @@
 		{#if activeTab === 'users'}
 			<WorkspaceDock id="admin" sides={['inspector']}>
 				<DockColumn id="centre" fill label="Users">
-					<Panel id="users" title="Users" meta="{users.length} accounts" data-testid="admin-users">
+					<DockStack id="centre">
+					<Panel id="users" title="Users" fill meta="{users.length} accounts" data-testid="admin-users">
 						<PanelState
 							state={usersError ? 'error' : usersLoading && users.length === 0 ? 'loading' : 'ready'}
 							error={usersError}
@@ -301,10 +318,12 @@
 							/>
 						</PanelState>
 					</Panel>
-					<!-- ═══ SLOT: the "AI assistant" admin section (desktop/ai-assistant branch,
-					     AdminAISection.svelte, kb control "admin.ai") mounts here as a Panel
-					     under Users. Nothing is rendered until that branch merges. ═══ -->
-					<div class="slot" data-slot="admin-ai" data-cq-control="admin.ai" hidden></div>
+					<Panel id="admin-ai" title="AI assistant" size={320} min={120} collapsible data-testid="admin-ai">
+						<div class="slot" data-slot="admin-ai" data-cq-control="admin.ai">
+							{#if $isAdmin}<AdminAISection />{/if}
+						</div>
+					</Panel>
+					</DockStack>
 				</DockColumn>
 				<DockColumn id="inspector" size={300} min={260} max={420} collapsible label="Inspector">
 					<Panel id="inspector" title={showNewUser ? 'New user' : 'Inspector'} meta={selected && !showNewUser ? selected.username : undefined} data-testid="admin-inspector">
@@ -474,7 +493,20 @@
 		margin: var(--cq-s4) 8px 0;
 		color: var(--cq-bad);
 	}
-	.slot[hidden] {
-		display: none;
+	/* The panel header already says "AI assistant": keep the section's heading for screen readers only. */
+	.slot :global(#ai-admin-title) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+	.slot {
+		display: flex;
+		flex-direction: column;
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
 	}
 </style>

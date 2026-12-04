@@ -15,6 +15,8 @@
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue, ControlValueError, requiredNumber, textValue } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import PanelState from '$lib/ui/PanelState.svelte';
@@ -159,6 +161,21 @@
 	// The bundled Cellpose has one built-in model; Cyto3, Cyto2 and Nuclei all
 	// fine-tuned from Cellpose-SAM, so only it is offered.
 	const baseModels = [{ value: 'cpsam', label: 'Cellpose-SAM' }];
+
+	// The assistant's handles: this page's own state with each control's own rules.
+	useControls({
+		'training.model_name': {
+			get: () => modelName,
+			set: (x) => {
+				const name = textValue(x).trim();
+				if (!name) throw new ControlValueError('The model needs a name.');
+				modelName = name;
+			}
+		},
+		'training.base_model': { get: () => baseModel, set: (x) => (baseModel = choiceValue(x, baseModels.map((m) => m.value))) },
+		'training.n_epochs': { get: () => nEpochs, set: (x) => (nEpochs = requiredNumber(x, { min: 10, max: 1000, integer: true })) },
+		'training.learning_rate': { get: () => learningRate, set: (x) => (learningRate = requiredNumber(x, { min: 0.0000001 })) }
+	});
 
 	// ── Studio Panels ────────────────────────────────────────────
 	const canStart = $derived(pairCount >= 1 && finetuneStatus !== 'running' && !$projectAccess.readOnly && !!$sessionId);

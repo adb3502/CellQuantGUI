@@ -34,6 +34,8 @@ import { segParams } from '$stores/segmentation';
 import Page from './+page.svelte';
 import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
 import { runCommand } from '$lib/shell/commands';
+import { getControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
@@ -212,4 +214,41 @@ describe('quantification page', () => {
 		expect(status.textContent).toContain('Segment images first.');
 		expect([...status.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Go to Segment')).toBe(true);
 	});
+
+	it('registers every Quantify control of the knowledge base; a QC proposal applies through the page and is what Run sends', async () => {
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		for (const id of kbControlIds('quantification')) expect(getControl(id), id).toBeDefined();
+		const tickIt = await roundTrip('quantification.qc.use_solidity', true);
+		expect(tickIt).toMatchObject({ result: { state: 'applied' }, from: false, after: true });
+		expect(tickIt.sent.current).toEqual([{ param_id: 'quantification.qc.use_solidity', condition: null, value: false }]);
+		const value = await roundTrip('quantification.qc.min_solidity', 0.85);
+		expect(value).toMatchObject({ result: { state: 'applied' }, from: 0.8, after: 0.85 });
+		flushSync();
+		expect(switchFor('Solidity filter').getAttribute('aria-checked')).toBe('true');
+		runMock.mockImplementation(async () => new Response(JSON.stringify({ task_id: 't2' }), { status: 200 }));
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run quantification'))!.click();
+		await tick();
+		const call = runMock.mock.calls.find(([url]) => String(url).includes('/quantification/run'))!;
+		const after = JSON.parse(call[1].body);
+		expect(after.qc_filters).toMatchObject({ use_solidity: true, min_solidity: 0.85 });
+	});
+
+	it('a value the control would refuse, or a stale proposal, changes nothing', async () => {
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		const bad = await roundTrip('quantification.qc.min_solidity', 1.5);
+		expect(bad.result.state).toBe('failed');
+		expect(bad.after).toBe(0.8);
+		const badMethod = await roundTrip('quantification.background_method', 'magic');
+		expect(badMethod.result.state).toBe('failed');
+		expect(badMethod.after).toBe('auto');
+		const stale = await roundTrip('quantification.outlier_threshold', 5, { refuse: { status: 409, stale: ['quantification.outlier_threshold'] } });
+		expect(stale.result.state).toBe('stale');
+		expect(stale.after).toBe(stale.from);
+		const readOnly = await roundTrip('quantification.outlier_threshold', 5, { refuse: { status: 423 } });
+		expect(readOnly.result).toMatchObject({ state: 'refused', status: 423 });
+		expect(readOnly.after).toBe(readOnly.from);
+	});
+
 });

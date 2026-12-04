@@ -7,6 +7,8 @@
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { boolValue, choiceValue, ControlValueError, numberValue, textValue } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
@@ -347,6 +349,35 @@
 	const channelOptions = $derived([{ value: '', label: 'Auto (first available)' }, ...availableChannels.map((c: string) => ({ value: c, label: c }))]);
 	const optNum = (s: string) => (s ? parseFloat(s) : null);
 	const fromNum = (v: number | null) => (v === null ? '' : String(v));
+
+	// The assistant's handles: this page's own state with each control's own rules.
+	const textNum = (x: unknown) => fromNum(numberValue(x, { min: 0, allowEmpty: true }));
+	const flag = (get: () => boolean, set: (v: boolean) => void) => ({ get, set: (x: unknown) => set(boolValue(x)) });
+	useControls({
+		'nellie.channel_suffix': {
+			get: () => channelSuffix || null,
+			set: (x) => {
+				const v = x === null ? '' : textValue(x);
+				channelSuffix = availableChannels.length > 0 ? choiceValue(v, channelOptions.map((o) => o.value)) : v;
+			}
+		},
+		'nellie.device': { get: () => device, set: (x) => (device = choiceValue(x, deviceOptions.map((o) => o.value))) },
+		'nellie.include_levels': {
+			get: () => [...(includeOrganelle ? ['organelle'] : []), ...(includeBranch ? ['branch'] : [])],
+			set: (x) => {
+				if (!Array.isArray(x)) throw new ControlValueError('Not a list of levels.');
+				const levels = x.map((l) => choiceValue(l, ['organelle', 'branch'] as const));
+				includeOrganelle = levels.includes('organelle');
+				includeBranch = levels.includes('branch');
+			}
+		},
+		'nellie.remove_edges': flag(() => removeEdges, (v) => (removeEdges = v)),
+		'nellie.otsu_thresh_intensity': flag(() => otsuThresh, (v) => (otsuThresh = v)),
+		'nellie.low_memory': flag(() => lowMemory, (v) => (lowMemory = v)),
+		'nellie.pixel_size_xy': { get: () => optNum(pixelSizeXY), set: (x) => (pixelSizeXY = textNum(x)) },
+		'nellie.pixel_size_z': { get: () => optNum(pixelSizeZ), set: (x) => (pixelSizeZ = textNum(x)) },
+		'nellie.time_interval': { get: () => optNum(timeInterval), set: (x) => (timeInterval = textNum(x)) }
+	});
 
 	useContextBar(contextBar);
 </script>

@@ -21,6 +21,8 @@ import { conditions } from '$stores/experiment';
 import { videoSummary } from '$stores/video';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 const CONDS = [{ name: 'Ctrl', n_image_sets: 1, image_sets: [{ base_name: 'rec01', channels: {} }] }];
@@ -114,4 +116,20 @@ describe('Video workspace', () => {
 		expect(call).toBeDefined();
 		expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ projection: 'max', diameter: 30, baseline_mode: 'fraction', event_threshold_sigma: 3 });
 	});
+
+	it('registers every Video control of the knowledge base; a proposal applies through the page’s own field', async () => {
+		m = mountRoute(Page);
+		await settle();
+		for (const id of kbControlIds('video')) expect(getControl(id), id).toBeDefined();
+		const r = await roundTrip('video.diameter', 45);
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: 30, after: 45 });
+		flushSync();
+		expect(Number((m.page.querySelector('#v-diam') as HTMLInputElement).value)).toBe(45);
+		expect((await roundTrip('video.diameter', 1000)).after).toBe(45); // above the field's 300 px
+		expect((await roundTrip('video.baseline_mode', 'nope')).result.state).toBe('failed');
+		const stale = await roundTrip('video.event_threshold_sigma', 4, { refuse: { status: 409, stale: ['video.event_threshold_sigma'] } });
+		expect(stale.result.state).toBe('stale');
+		expect(stale.after).toBe(stale.from);
+	});
+
 });

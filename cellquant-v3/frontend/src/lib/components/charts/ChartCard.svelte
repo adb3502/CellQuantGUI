@@ -88,19 +88,19 @@
 					{@render actions()}
 				{/if}
 				{#if !loading && !error && !empty}
-					<button class="card-btn" onclick={handleExport} title="Export SVG">
-						<Download size={14} />
+					<button class="card-btn" onclick={handleExport} title="Export SVG" aria-label="Export SVG">
+						<Download size={12} />
 					</button>
 				{/if}
-				<button class="card-btn" onclick={toggleExpand} title={expanded ? 'Collapse' : 'Expand'}>
-					{#if expanded}<Minimize2 size={14} />{:else}<Maximize2 size={14} />{/if}
+				<button class="card-btn" onclick={toggleExpand} title={expanded ? 'Collapse' : 'Expand'} aria-label={expanded ? 'Collapse chart' : 'Expand chart'}>
+					{#if expanded}<Minimize2 size={12} />{:else}<Maximize2 size={12} />{/if}
 				</button>
 			</div>
 		</div>
 		<div class="card-body">
 			{#if loading}
 				<div class="card-state">
-					<Loader2 size={32} class="spinner" />
+					<Loader2 size={20} class="spinner" />
 					<span class="font-ui">Loading chart...</span>
 				</div>
 			{:else if error}
@@ -121,8 +121,8 @@
 <style>
 	.chart-card {
 		position: relative;
+		font-family: var(--cq-font-ui);
 	}
-
 	.chart-card.expanded {
 		position: fixed;
 		inset: 0;
@@ -131,117 +131,111 @@
 		align-items: center;
 		justify-content: center;
 	}
-
 	.backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.5);
+		background: rgba(0, 0, 0, 0.55);
 		z-index: -1;
 	}
-
+	/* Studio Panels: the chart sits on the panel surface; a thin header row, no rounded card. */
 	.card-inner {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
+		background: var(--cq-p1);
+		border: 1px solid var(--cq-line-2);
+		border-radius: var(--cq-r-sm);
 		display: flex;
 		flex-direction: column;
-		transition: var(--transition-theme);
 		overflow: hidden;
 	}
-
 	.expanded .card-inner {
 		width: 92vw;
 		height: 88vh;
-		box-shadow: 0 24px 64px rgba(0, 0, 0, 0.3);
+		border-color: var(--cq-line);
+		border-radius: var(--cq-r-lg);
+		box-shadow: var(--cq-e2);
 	}
-
 	.card-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 12px 16px;
-		border-bottom: 1px solid var(--border);
+		gap: var(--cq-s4);
+		min-height: var(--cq-h-panel-head);
+		padding: 0 var(--cq-s2) 0 var(--cq-s4);
+		background: var(--cq-p2);
+		border-bottom: 1px solid var(--cq-line-2);
 	}
-
 	.header-text {
 		display: flex;
 		align-items: baseline;
-		gap: 8px;
+		gap: var(--cq-s4);
 		min-width: 0;
 	}
-
 	.card-title {
-		font-size: 13px;
+		font-size: var(--cq-fs-base);
 		font-weight: 600;
-		color: var(--text);
+		color: var(--cq-ink);
 		margin: 0;
 		white-space: nowrap;
 	}
-
 	.card-subtitle {
-		font-size: 11px;
-		color: var(--text-muted);
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-faint-aa);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-
 	.header-actions {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--cq-s1);
 	}
-
 	.card-btn {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 28px;
-		height: 28px;
-		border-radius: var(--radius-sm);
-		border: 1px solid transparent;
+		width: 20px;
+		height: 20px;
+		border-radius: var(--cq-r-xs);
+		border: none;
 		background: none;
-		color: var(--text-muted);
+		color: var(--cq-muted);
 		cursor: pointer;
-		transition: all 0.15s ease;
 	}
-
 	.card-btn:hover {
-		color: var(--accent);
-		border-color: var(--border);
-		background: var(--accent-soft);
+		color: var(--cq-ink);
+		background: var(--cq-p3);
 	}
-
+	.card-btn:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: 1px;
+	}
 	.card-body {
 		flex: 1;
 		min-height: 0;
-		padding: 8px;
+		padding: var(--cq-s4);
 	}
-
 	.expanded .card-body {
-		padding: 16px;
+		padding: var(--cq-s7);
 	}
-
 	.card-state {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 8px;
-		min-height: 300px;
-		color: var(--text-faint);
-		font-size: 13px;
+		gap: var(--cq-s4);
+		min-height: 240px;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-base);
 	}
-
 	.card-error {
-		color: #e44;
+		color: var(--cq-bad);
 	}
-
 	.chart-card :global(.spinner) {
 		animation: spin 1s linear infinite;
 	}
-
 	@keyframes spin {
 		to { transform: rotate(360deg); }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chart-card :global(.spinner) { animation: none; }
 	}
 </style>

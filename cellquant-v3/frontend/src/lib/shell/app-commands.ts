@@ -4,7 +4,7 @@ import { registerCommands } from './commands';
 import { paletteOpen, shortcutsOpen } from './palette';
 import { nextRegion } from './regions';
 import { clearPersisted } from './persist';
-import { assistantAvailable } from './explain';
+import { assistantOffered, assistantShown, toggleAssistant } from './assistant';
 import { workspaceFor } from './workspaces';
 
 export const aboutOpen: Writable<boolean> = writable(false);
@@ -63,7 +63,14 @@ export function registerAppCommands(d: AppCommandDeps): () => void {
 				clearPersisted('table.');
 			}
 		},
-		{ id: 'window.assistant', title: 'Assistant', group: 'Window', visible: () => get(assistantAvailable), run: () => {} },
+		{
+			id: 'window.assistant',
+			title: 'Assistant',
+			group: 'Window',
+			visible: () => get(assistantOffered),
+			checked: () => get(assistantShown),
+			run: () => toggleAssistant(true)
+		},
 		{ id: 'help.engine-log', title: 'Open engine log', group: 'Help', run: d.openEngineLog },
 		{ id: 'help.about', title: 'About CellQuant', group: 'Help', run: () => aboutOpen.set(true) }
 	]);

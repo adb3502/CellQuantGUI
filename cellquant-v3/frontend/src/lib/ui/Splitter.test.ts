@@ -57,6 +57,17 @@ describe('Splitter', () => {
 		expect(el.getAttribute('aria-label')).toBe('Resize Navigator');
 	});
 
+	it('focus from a drag shows no keyboard ring; the next key brings it back', () => {
+		const s = splitter();
+		pointer(s.el, 'pointerdown', 100);
+		flushSync();
+		expect(s.el.classList.contains('pointer-focus')).toBe(true);
+		pointer(s.el, 'pointerup', 100);
+		key(s.el, 'ArrowRight');
+		flushSync();
+		expect(s.el.classList.contains('pointer-focus')).toBe(false);
+	});
+
 	it('splitter keys: arrows 10 px, Shift 50 px, Home/End to min/max, Enter toggles collapse', () => {
 		const s = splitter();
 		key(s.el, 'ArrowRight');

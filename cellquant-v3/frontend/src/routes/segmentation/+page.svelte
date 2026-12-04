@@ -8,6 +8,7 @@
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
 	import { useControls } from '$lib/shell/controls';
+	import { boolValue, choiceValue, ControlValueError, numberValue, requiredNumber } from '$lib/shell/control-values';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
@@ -668,19 +669,71 @@
 		])
 	);
 
-	const seg = (key: 'model_type' | 'diameter' | 'flow_threshold' | 'cellprob_threshold' | 'min_size' | 'use_gpu') => ({
-		get: () => get(segParams)[key],
-		set: (v: unknown) => segParams.update((p) => ({ ...p, [key]: v }))
+	// The assistant's handles: the same stores the Parameters panel binds to, with the panel's own
+	// rules (a NumberField's range and empty rule, the model list, a checkbox's on/off).
+	const segRules = {
+		model_type: (v: unknown) => choiceValue(v, modelOptions.map((o) => o.value)),
+		diameter: (v: unknown) => numberValue(v, { min: 1, max: 500, allowEmpty: true }),
+		flow_threshold: (v: unknown) => requiredNumber(v, { min: 0, max: 3 }),
+		cellprob_threshold: (v: unknown) => requiredNumber(v, { min: -6, max: 6 }),
+		min_size: (v: unknown) => requiredNumber(v, { min: 1, max: 1000 }),
+		use_gpu: boolValue
+	};
+	const seg = (key: keyof typeof segRules) => ({
+		get: () => get(segParams)[key] ?? null,
+		set: (v: unknown) => {
+			const x = segRules[key](v);
+			segParams.update((p) => ({ ...p, [key]: x }));
+		}
 	});
-	const nel = (key: 'channel_suffix' | 'device' | 'low_memory' | 'otsu_thresh_intensity' | 'pixel_size_xy' | 'pixel_size_z' | 'time_interval' | 'remove_edges') => ({
-		get: () => get(nellieSegParams)[key],
-		set: (v: unknown) => nellieSegParams.update((p) => ({ ...p, [key]: v }))
+	// Nellie keeps its numbers as text (the request parses them); empty means auto.
+	const nellieText = (v: unknown) => {
+		const n = numberValue(v, { min: 0, allowEmpty: true });
+		return n === null ? '' : String(n);
+	};
+	const nellieNum = (s: string | number | null | undefined) => (s === '' || s === null || s === undefined ? null : Number(s));
+	const nelRules = {
+		channel_suffix: (v: unknown) => choiceValue(v, get(channelRoles).filter((r) => !r.excluded).map((r) => r.suffix)),
+		device: (v: unknown) => choiceValue(v, ['gpu', 'auto', 'cpu'] as const),
+		low_memory: boolValue,
+		otsu_thresh_intensity: boolValue,
+		remove_edges: boolValue,
+		pixel_size_xy: nellieText,
+		pixel_size_z: nellieText,
+		time_interval: nellieText
+	};
+	const NELLIE_NUMBERS = new Set(['pixel_size_xy', 'pixel_size_z', 'time_interval']);
+	const nel = (key: keyof typeof nelRules) => ({
+		get: () => {
+			const v = get(nellieSegParams)[key];
+			return NELLIE_NUMBERS.has(key) ? nellieNum(v as string) : v;
+		},
+		set: (v: unknown) => {
+			const x = nelRules[key](v);
+			nellieSegParams.update((p) => ({ ...p, [key]: x }));
+		}
 	});
+	const overrideRules: Record<keyof ConditionSegOverride, (v: unknown) => unknown> = {
+		diameter: (v) => numberValue(v, { min: 1, max: 500, allowEmpty: true }),
+		flow_threshold: (v) => numberValue(v, { min: 0, max: 3, allowEmpty: true }),
+		cellprob_threshold: (v) => numberValue(v, { min: -6, max: 6, allowEmpty: true }),
+		min_size: (v) => numberValue(v, { min: 1, max: 1000, allowEmpty: true }),
+		model_type: (v) => (v === null || v === '' ? null : choiceValue(v, modelOptions.map((o) => o.value))),
+		pre_smooth_sigma: (v) => numberValue(v, { min: 0, allowEmpty: true }),
+		segmentation_suffixes: (v) => {
+			if (v === null) return null;
+			if (!Array.isArray(v) || v.length === 0) throw new ControlValueError('Not a list of channels.');
+			const known = get(channelRoles).filter((r) => !r.excluded).map((r) => r.suffix);
+			return v.map((x) => choiceValue(x, known));
+		}
+	} as Record<keyof ConditionSegOverride, (v: unknown) => unknown>;
 	const override = (key: keyof ConditionSegOverride) => ({
-		get: (cond?: string | null) => (cond ? get(conditionOverrides)[cond]?.[key] : undefined),
+		get: (cond?: string | null) => (cond ? (get(conditionOverrides)[cond]?.[key] ?? null) : null),
 		set: (v: unknown, cond?: string | null) => {
-			if (!cond) return;
-			conditionOverrides.update((o) => ({ ...o, [cond]: { ...o[cond], [key]: v ?? undefined } }));
+			if (!cond || !get(conditions).some((c) => c.name === cond)) throw new ControlValueError('No such condition.');
+			const x = (overrideRules[key] ?? ((y: unknown) => y))(v);
+			// The Overrides table's own edit: patch this condition, empty means "use the global value".
+			conditionOverrides.update((o) => ({ ...o, [cond]: { ...o[cond], [key]: x ?? undefined } }));
 		}
 	});
 	useControls({
@@ -705,7 +758,8 @@
 				return [...(p.include_organelle ? ['organelle'] : []), ...(p.include_branch ? ['branch'] : [])];
 			},
 			set: (v) => {
-				const levels = Array.isArray(v) ? v : [];
+				if (!Array.isArray(v)) throw new ControlValueError('Not a list of levels.');
+				const levels = v.map((x) => choiceValue(x, ['organelle', 'branch'] as const));
 				nellieSegParams.update((p) => ({ ...p, include_organelle: levels.includes('organelle'), include_branch: levels.includes('branch') }));
 			}
 		},

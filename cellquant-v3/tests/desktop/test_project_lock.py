@@ -750,11 +750,21 @@ NO_SESSION_ROUTES = {
     ("DELETE", "/api/v1/projects/{project_id}"),
     ("POST", "/api/v1/experiments/scan"),
     ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
+    # AI assistant: consent and admin settings live in the shared database.
+    ("POST", "/api/v1/ai/consent"), ("PUT", "/api/v1/ai/admin/settings"),
+    ("PUT", "/api/v1/ai/admin/key"), ("DELETE", "/api/v1/ai/admin/key"),
+    ("POST", "/api/v1/ai/chat/{conversation_id}/cancel"), ("DELETE", "/api/v1/ai/chat/{conversation_id}"),
+    ("POST", "/api/v1/ai/proposals/{proposal_id}/outcome"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {
     ("POST", "/api/v1/experiments/{session_id}/open-folder"),
     ("POST", "/api/v1/experiments/{session_id}/close"),
+    # The assistant only reads the project (tests/ai/test_chat_api.py runs it read-only).
+    ("POST", "/api/v1/ai/chat"),
+    # Needs a login, which this test's client lacks (401 before the check); its
+    # 423 on a read-only project is asserted in tests/ai/test_chat_api.py.
+    ("POST", "/api/v1/ai/proposals/{proposal_id}/apply"),
 }
 # Requests whose shape cannot be derived from the signature.
 RAW_BODIES = {

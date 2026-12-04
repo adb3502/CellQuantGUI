@@ -8,6 +8,8 @@ import { setEngineForTest } from '$api/base';
 import { authUser } from '$stores/auth';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 const USERS = [
@@ -122,4 +124,15 @@ describe('Admin workspace', () => {
 		await open();
 		expect(m.page.querySelector('[data-slot="admin-ai"]')).not.toBeNull();
 	});
+
+	it('registers the assistant settings section (admin.ai) and Take me there reaches it', async () => {
+		m = mountRoute(Page);
+		await settle();
+		for (const id of kbControlIds('admin')) expect(getControl(id), id).toBeDefined();
+		const slot = m.page.querySelector('[data-slot="admin-ai"]') as HTMLElement;
+		expect(slot.hidden).toBe(false);
+		expect(slot.querySelector('section[aria-labelledby="ai-admin-title"]')).not.toBeNull();
+		expect(focusControl('admin.ai')).toBe(true);
+	});
+
 });

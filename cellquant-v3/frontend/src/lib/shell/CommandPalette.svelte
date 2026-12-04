@@ -32,6 +32,13 @@
 		}
 		const ws = $paletteProviders.find((p) => p.id === 'workspaces');
 		if (ws) out.push({ group: ws.group, items: ws.items('') as PaletteItem[] });
+		// The assistant's entries show before anything is typed: "Explain this control" and
+		// "Ask the assistant…".
+		for (const id of ['explain', 'assistant']) {
+			const p = $paletteProviders.find((x) => x.id === id);
+			const items = p ? (p.items('') as PaletteItem[]) : [];
+			if (p && items.length) out.push({ group: p.group, items });
+		}
 		return out;
 	}
 

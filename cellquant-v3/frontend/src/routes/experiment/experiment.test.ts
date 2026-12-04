@@ -29,6 +29,10 @@ import { conditions, detection } from '$stores/experiment';
 import { addRecent, recents, removeRecent } from '$lib/shell/recents';
 import { get } from 'svelte/store';
 import { getCommand, runCommand } from '$lib/shell/commands';
+import { getControl } from '$lib/shell/controls';
+import { applyProposalFlow } from '$lib/ai/apply';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
+import type { ApplyRequest, Proposal } from '$lib/ai/types';
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -189,4 +193,57 @@ describe('experiment page re-scan', () => {
 		for (const legacy of ['.section-header', '.stat-card', '.font-ui', '.panel', '.btn'])
 			expect(target.querySelector(legacy), legacy).toBeNull();
 	});
+
+	it('registers every Setup control of the knowledge base with real get/set', async () => {
+		await rescan(false);
+		for (const id of kbControlIds('experiment')) expect(getControl(id), id).toBeDefined();
+		expect(getControl('experiment.channel.role')!.get!(null)).toEqual({ C1: 'marker' });
+	});
+
+	it('a channel-role proposal applies through the table: current rows go to /apply first, then the same save as a person', async () => {
+		await rescan(false);
+		configureMock.mockClear();
+		const rows = getControl('experiment.channel_table')!.get!(null) as { suffix: string; role: string }[];
+		const proposal: Proposal = {
+			id: 'p1', kind: 'channel_roles', title: 't', reason: '', session_id: 's-rw', navigate: null, changes: null,
+			channel_roles: [{ suffix: 'C1', from: { role: 'marker', name: 'C1', useForSegmentation: false, quantify: true, isMitochondrial: false },
+				to: { role: 'nuclear', name: 'DAPI', useForSegmentation: true, quantify: false, isMitochondrial: null } }],
+			run: null, export: null
+		};
+		const order: string[] = [];
+		const applyMock = vi.fn(async (_id: string, body: ApplyRequest) => {
+			order.push('apply');
+			expect(body.current_roles).toEqual(rows); // the table as it is now
+			expect(configureMock).not.toHaveBeenCalled(); // nothing changed before the engine agreed
+			return { status: 'ok' };
+		});
+		const r = await applyProposalFlow(proposal, {
+			navigate: vi.fn(), params: async () => [], sessionId: () => 's-rw', applyProposal: applyMock, reportOutcome: vi.fn(async () => undefined)
+		});
+		await tick();
+		flushSync();
+		expect(r).toEqual({ state: 'applied' });
+		expect(order).toEqual(['apply']);
+		const row = (getControl('experiment.channel_table')!.get!(null) as Record<string, unknown>[])[0];
+		expect(row).toMatchObject({ suffix: 'C1', role: 'nuclear', name: 'DAPI', useForSegmentation: true, quantify: false });
+		// The page's own save path ran: the engine was configured with C1 as the nuclear channel.
+		expect(configureMock).toHaveBeenCalledWith('s-rw', expect.objectContaining({ nuclear_suffix: 'C1' }));
+		const select = target.querySelector<HTMLSelectElement>('[data-cq-control="experiment.channel.role"] select')!;
+		expect(select.value).toBe('nuclear');
+	});
+
+	it('a per-channel column round-trips; an unknown channel or a bad value changes nothing', async () => {
+		await rescan(false);
+		const ok = await roundTrip('experiment.channel.name', { C1: 'Hoechst' });
+		expect(ok.result).toEqual({ state: 'applied' });
+		expect(ok.sent.current[0].value).toEqual({ C1: 'C1' });
+		expect(ok.after).toEqual({ C1: 'Hoechst' });
+		const bad = await roundTrip('experiment.channel.role', { C9: 'nuclear' });
+		expect(bad.result.state).toBe('failed');
+		expect(bad.after).toEqual({ C1: 'marker' });
+		const stale = await roundTrip('experiment.channel.quantify', { C1: false }, { refuse: { status: 409, stale: ['experiment.channel.quantify'] } });
+		expect(stale.result.state).toBe('stale');
+		expect(stale.after).toEqual(stale.from);
+	});
+
 });

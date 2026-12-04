@@ -21,6 +21,8 @@ import { conditions, selectedCondition } from '$stores/experiment';
 import { trackingSummary, totalFrames, currentFrame } from '$stores/tracking';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 describe('Tracking workspace', () => {
@@ -94,4 +96,21 @@ describe('Tracking workspace', () => {
 		m = mountRoute(Page);
 		expect(m.ctx.querySelector('[data-slot="tracking-view-masks"]')).not.toBeNull();
 	});
+
+	it('registers every Tracking control of the knowledge base; a proposal applies through the page', async () => {
+		m = mountRoute(Page);
+		await settle();
+		for (const id of kbControlIds('tracking')) expect(getControl(id), id).toBeDefined();
+		const r = await roundTrip('tracking.mode', 'greedy_nodiv');
+		expect(r).toMatchObject({ result: { state: 'applied' }, after: 'greedy_nodiv' });
+		expect(r.sent.current[0].value).toBe(r.from);
+		flushSync();
+		expect((m.page.querySelector('[data-cq-control="tracking.mode"] input:checked') as HTMLInputElement).value).toBe('greedy_nodiv');
+		expect((await roundTrip('tracking.mode', 'magic')).result.state).toBe('failed');
+		expect((await roundTrip('tracking.model', 'other')).result.state).toBe('failed');
+		expect(focusControl('tracking.mode')).toBe(true);
+		expect(document.activeElement).toBe(m.page.querySelector('[data-cq-control="tracking.mode"] input:checked'));
+		await roundTrip('tracking.mode', 'greedy');
+	});
+
 });

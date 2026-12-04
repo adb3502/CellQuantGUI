@@ -23,3 +23,6 @@ export const explainRequests: Readable<ExplainTarget | null> = derived(requests,
 export function requestExplain(t: ExplainTarget): void {
 	if (get(assistantAvailable)) requests.set(t);
 }
+
+/** Opens the Explain popover of the control with this id ("Explain this control"). */
+export const explainOpenFor: Writable<string | null> = writable(null);

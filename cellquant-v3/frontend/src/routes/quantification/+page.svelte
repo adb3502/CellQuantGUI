@@ -8,6 +8,7 @@
 	import { useContextBar } from '$lib/shell/context-bar';
 	import { registerCommands } from '$lib/shell/commands';
 	import { useControls } from '$lib/shell/controls';
+	import { boolValue, choiceValue, numberValue, requiredNumber } from '$lib/shell/control-values';
 	import type { ExplainTarget } from '$lib/shell/explain';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
 	import DockStack from '$lib/ui/DockStack.svelte';
@@ -252,39 +253,47 @@
 		])
 	);
 
-	const v = <T,>(get: () => T, set: (x: T) => void) => ({ get, set: (x: unknown) => set(x as T) });
+	// The assistant's handles: the page's own state, with each control's own rules. Every QC
+	// filter has two controls, like on screen: its on/off switch (`use_*`) and its value.
+	const v = <T,>(get: () => T, set: (x: T) => void, check: (x: unknown) => T) => ({
+		get,
+		set: (x: unknown) => set(check(x))
+	});
+	const BG_METHODS = Object.keys(BG_LABELS);
+	/** Each filter value's on/off switch, as the knowledge base names it. */
+	const USE_OF: Record<string, string> = {
+		'quantification.qc.area_iqr_factor': 'quantification.qc.use_area_iqr',
+		'quantification.qc.min_solidity': 'quantification.qc.use_solidity',
+		'quantification.qc.max_eccentricity': 'quantification.qc.use_eccentricity',
+		'quantification.qc.min_circularity': 'quantification.qc.use_circularity',
+		'quantification.qc.max_aspect_ratio': 'quantification.qc.use_aspect_ratio'
+	};
+	const qcValue = (min: number, max: number) => (x: unknown) => requiredNumber(x, { min, max });
 	useControls({
-		'quantification.background_method': v(() => bgMethod, (x: string) => (bgMethod = x)),
-		'quantification.outlier_threshold': v(() => outlierThreshold, (x: number) => (outlierThreshold = x)),
-		'quantification.negative_control_path': { ...v(() => negControlPath, (x: string) => (negControlPath = x ?? '')), activate: browseNegControl },
+		'quantification.background_method': v(() => bgMethod, (x: string) => (bgMethod = x), (x) => choiceValue(x, BG_METHODS)),
+		'quantification.outlier_threshold': v(() => outlierThreshold, (x: number) => (outlierThreshold = x), (x) => requiredNumber(x, { min: 1, max: 10 })),
+		'quantification.negative_control_path': { get: () => negControlPath || null, activate: browseNegControl },
 		'quantification.manual_background_value': v(
 			() => toNum(manualBgValue),
-			(x: number | null) => (manualBgValue = x === null || x === undefined ? '' : String(x))
+			(x: number | null) => (manualBgValue = x === null ? '' : String(x)),
+			(x) => numberValue(x, { allowEmpty: true })
 		),
-		'quantification.qc.enabled': v(() => qcEnabled, (x: boolean) => (qcEnabled = x)),
-		'quantification.qc.remove_border_objects': v(() => removeBorder, (x: boolean) => (removeBorder = x)),
-		'quantification.qc.area_iqr_factor': v(() => (filterArea ? areaIqrFactor : null), (x: number | null) => {
-			filterArea = x !== null;
-			if (x !== null) areaIqrFactor = x;
-		}),
-		'quantification.qc.min_solidity': v(() => (filterSolidity ? minSolidity : null), (x: number | null) => {
-			filterSolidity = x !== null;
-			if (x !== null) minSolidity = x;
-		}),
-		'quantification.qc.max_eccentricity': v(() => (filterEccentricity ? maxEccentricity : null), (x: number | null) => {
-			filterEccentricity = x !== null;
-			if (x !== null) maxEccentricity = x;
-		}),
-		'quantification.qc.min_circularity': v(() => (filterCircularity ? minCircularity : null), (x: number | null) => {
-			filterCircularity = x !== null;
-			if (x !== null) minCircularity = x;
-		}),
-		'quantification.qc.max_aspect_ratio': v(() => (filterAspectRatio ? maxAspectRatio : null), (x: number | null) => {
-			filterAspectRatio = x !== null;
-			if (x !== null) maxAspectRatio = x;
-		}),
-		'preprocessing.dark_frame_paths': { get: () => hasDark, activate: browseDark },
-		'preprocessing.flat_field_paths': { get: () => hasFlat, activate: browseFlat },
+		'quantification.qc.enabled': v(() => qcEnabled, (x: boolean) => (qcEnabled = x), boolValue),
+		'quantification.qc.remove_border_objects': v(() => removeBorder, (x: boolean) => (removeBorder = x), boolValue),
+		'quantification.qc.use_area_iqr': v(() => filterArea, (x: boolean) => (filterArea = x), boolValue),
+		'quantification.qc.area_iqr_factor': v(() => areaIqrFactor, (x: number) => (areaIqrFactor = x), qcValue(0.5, 5)),
+		'quantification.qc.use_solidity': v(() => filterSolidity, (x: boolean) => (filterSolidity = x), boolValue),
+		'quantification.qc.min_solidity': v(() => minSolidity, (x: number) => (minSolidity = x), qcValue(0, 1)),
+		'quantification.qc.use_eccentricity': v(() => filterEccentricity, (x: boolean) => (filterEccentricity = x), boolValue),
+		'quantification.qc.max_eccentricity': v(() => maxEccentricity, (x: number) => (maxEccentricity = x), qcValue(0, 1)),
+		'quantification.qc.use_circularity': v(() => filterCircularity, (x: boolean) => (filterCircularity = x), boolValue),
+		'quantification.qc.min_circularity': v(() => minCircularity, (x: number) => (minCircularity = x), qcValue(0, 1)),
+		'quantification.qc.use_aspect_ratio': v(() => filterAspectRatio, (x: boolean) => (filterAspectRatio = x), boolValue),
+		'quantification.qc.max_aspect_ratio': v(() => maxAspectRatio, (x: number) => (maxAspectRatio = x), qcValue(1, 10)),
+		// File choices: the assistant may point at them (Take me there) and press Browse, never set
+		// a path (the page keeps only whether a file is loaded, not its path).
+		'preprocessing.dark_frame_paths': { activate: browseDark },
+		'preprocessing.flat_field_paths': { activate: browseFlat },
 		'quantification.run': { activate: () => handleRun() }
 	});
 </script>
@@ -321,7 +330,7 @@
 	hint: string
 )}
 	<div class="filter" data-cq-control={id}>
-		<div class="filter-head">
+		<div class="filter-head" data-cq-control={USE_OF[id]}>
 			<Switch {label} checked={on} disabled={!qcEnabled} onchange={setOn} />
 			<ExplainButton target={ex(id, label, on ? value : null)} />
 		</div>

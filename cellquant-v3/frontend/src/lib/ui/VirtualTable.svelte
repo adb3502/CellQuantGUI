@@ -97,6 +97,9 @@
 
 	// ── viewport and window ────────────────────────────────────────
 	let grid: HTMLElement;
+	// Focus that came from the mouse shows no ring: the browser's own :focus-visible heuristic
+	// still matches when a script moves focus here after a field had it.
+	let pointerFocus = $state(false);
 	let scrollTop = $state(0);
 	let measured = $state(0);
 	const viewport = $derived(measured || 600);
@@ -405,6 +408,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		pointerFocus = false;
 		if (e.target !== grid) return; // a control inside a cell or the filter row has the key
 		const page = Math.max(1, Math.floor((viewport - headerHeight) / rowHeight) - 1);
 		const from = active < 0 ? -1 : Math.min(active, count - 1);
@@ -499,6 +503,7 @@
 <div
 	bind:this={grid}
 	class="cq-vtable"
+	class:pointer-focus={pointerFocus}
 	role="grid"
 	aria-label={label}
 	aria-rowcount={count + firstDataRow - 1}
@@ -510,6 +515,10 @@
 	style:--cq-vt-cols={template}
 	style:--cq-vt-row="{rowHeight}px"
 	{onkeydown}
+	onpointerdown={() => (pointerFocus = true)}
+	onfocusout={(e) => {
+		if (!grid.contains(e.relatedTarget as Node | null)) pointerFocus = false;
+	}}
 	onscroll={() => (scrollTop = grid.scrollTop)}
 >
 	<div class="cq-vt-head" style:min-width="{totalWidth}px">
@@ -771,7 +780,10 @@
 	.cq-vt-row.selected .td {
 		background: var(--cq-sel-soft);
 	}
-	.cq-vtable:focus-visible .cq-vt-row.active {
+	.cq-vtable.pointer-focus:focus-visible {
+		outline: none;
+	}
+	.cq-vtable:focus-visible:not(.pointer-focus) .cq-vt-row.active {
 		outline: 2px solid var(--cq-sel);
 		outline-offset: -2px;
 	}

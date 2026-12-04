@@ -5,6 +5,7 @@
 	 */
 	import { onDestroy, untrack } from 'svelte';
 	import { getMeanTrace, type MeanTrace } from '$lib/api/client';
+	import { baseLayout, getChartTheme } from '$lib/components/charts/chart-theme';
 
 	let {
 		sessionId,
@@ -63,10 +64,10 @@
 		const s = data.sem.map((v) => v ?? 0);
 		const upper = m.map((v, i) => v + s[i]);
 		const lower = m.map((v, i) => v - s[i]);
-		const accent = cssVar('--accent', '#6B5B95');
-		const text = cssVar('--text', '#222');
-		const muted = cssVar('--text-muted', '#888');
-		const border = cssVar('--border', '#ddd');
+		const theme = getChartTheme();
+		const base = baseLayout(theme) as any;
+		const accent = cssVar('--cq-chart-1', '#F2C14E');
+		const muted = theme.textMuted;
 
 		const shapes: any[] = [];
 		const annotations: any[] = [];
@@ -89,11 +90,14 @@
 		], {
 			height,
 			margin: { l: 56, r: 16, t: 12, b: 44 },
-			paper_bgcolor: 'rgba(0,0,0,0)',
-			plot_bgcolor: 'rgba(0,0,0,0)',
-			font: { color: text, size: 11 },
-			xaxis: { title: useTime ? 'Time (s)' : 'Frame', gridcolor: border, zeroline: false },
-			yaxis: { title: 'ΔF/F₀', gridcolor: border, zerolinecolor: border },
+			paper_bgcolor: base.paper_bgcolor,
+			plot_bgcolor: base.plot_bgcolor,
+			font: { ...base.font, size: 11 },
+			hoverlabel: base.hoverlabel,
+			xaxis: { ...base.xaxis, showgrid: true, zeroline: false,
+				title: { text: useTime ? 'Time (s)' : 'Frame', font: { size: 11, color: muted } } },
+			yaxis: { ...base.yaxis,
+				title: { text: 'ΔF/F₀', font: { size: 11, color: muted } } },
 			shapes, annotations,
 			showlegend: false
 		}, { displaylogo: false, responsive: true });

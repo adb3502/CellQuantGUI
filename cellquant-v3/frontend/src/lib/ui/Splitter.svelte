@@ -37,6 +37,8 @@
 	} = $props();
 
 	let el: HTMLElement;
+	// A drag focuses the splitter (Esc and the arrows need it) but shows no keyboard ring.
+	let pointerFocus = $state(false);
 
 	// Removed mid-drag: no frame may run against a detached element.
 	$effect(() => () => {
@@ -89,6 +91,7 @@
 		if (disabled || e.button !== 0 || drag) return; // one pointer drives a drag
 		e.preventDefault(); // no text selection, no focus theft by whatever is under the line
 		// preventDefault may also stop the browser focusing us; Esc and the arrows need focus.
+		pointerFocus = true;
 		el.focus({ preventScroll: true });
 		// Capture: the drag keeps its events over a WebGL canvas, an iframe, or outside the window.
 		el.setPointerCapture?.(e.pointerId);
@@ -103,6 +106,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		pointerFocus = false;
 		if (e.key === 'Escape' && drag) {
 			end(false);
 		} else if (e.key === 'Enter') {
@@ -131,6 +135,7 @@
 	bind:this={el}
 	class="cq-splitter {orientation} {klass}"
 	class:disabled
+	class:pointer-focus={pointerFocus}
 	role="separator"
 	tabindex="0"
 	aria-orientation={orientation}
@@ -148,6 +153,7 @@
 	onpointercancel={(e) => e.pointerId === drag?.pointerId && end(false)}
 	ondblclick={() => !disabled && onreset?.()}
 	{onkeydown}
+	onblur={() => (pointerFocus = false)}
 ></div>
 
 <style>
@@ -195,8 +201,15 @@
 	.cq-splitter:focus-visible::after {
 		background: var(--cq-sel);
 	}
+	/* Keyboard focus: the 3 px line plus an outline around the whole hit area. */
 	.cq-splitter:focus-visible {
+		outline: 1px solid var(--cq-sel);
+		outline-offset: 0;
+		background: var(--cq-sel-soft);
+	}
+	.cq-splitter.pointer-focus:focus-visible {
 		outline: none;
+		background: none;
 	}
 	.vertical:focus-visible::after {
 		left: 1px;

@@ -1,0 +1,18 @@
+{
+ "cli_version": "2.1.334",
+ "flags": [
+  "--tools",
+  "",
+  "--safe-mode",
+  "--restricted",
+  "--strict-mcp-config",
+  "--disable-slash-commands",
+  "--no-session-persistence",
+  "--permission-prompts",
+  "none"
+ ],
+ "image_blocks_ok": true,
+ "json_schema_with_stream_ok": true,
+ "stream_json_ok": true,
+ "system_prompt_file_ok": true
+}

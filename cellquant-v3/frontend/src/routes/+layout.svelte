@@ -35,6 +35,9 @@
 	import Dialog from '$lib/ui/Dialog.svelte';
 	import { aboutOpen, registerAppCommands } from '$lib/shell/app-commands';
 	import { registerBuiltInProviders } from '$lib/shell/providers';
+	import { registerAssistantProviders } from '$lib/shell/assistant-palette';
+	import { watchAssistant } from '$lib/shell/assistant';
+	import { kbParams } from '$lib/ai/kb';
 	import { recents } from '$lib/shell/recents';
 	import type { DynamicMenus } from '$lib/shell/menus';
 	import { invoke } from '@tauri-apps/api/core';
@@ -113,10 +116,19 @@
 			notify: (m) => showToast(m)
 		});
 		const offProviders = registerBuiltInProviders((href) => goto(href));
+		const offAssistantProviders = registerAssistantProviders();
+		const offAssistant = watchAssistant();
 		return () => {
 			offApp();
 			offProviders();
+			offAssistantProviders();
+			offAssistant();
 		};
+	});
+
+	// The knowledge base's notes for Explain (no sign-in needed; works with the assistant off).
+	$effect(() => {
+		if ($engine.state === 'Ready') void kbParams().catch(() => {});
 	});
 
 	// ── State restore (spec §10) ──
@@ -290,7 +302,7 @@
 <FolderDrop />
 <Dialog open={$aboutOpen} title="About CellQuant" onclose={() => ($aboutOpen = false)} data-testid="about-dialog">
 	<p class="about">CellQuant: cell segmentation, ROI editing and fluorescence quantification for the lab's TIFF experiments.</p>
-	<p class="about">Engine: {$engine.state}. Everything runs on this computer; nothing is sent over the network.</p>
+	<p class="about">Engine: {$engine.state}. Analysis runs on this computer. Only the optional assistant, when an administrator turns it on, sends your questions and the details you allow to Anthropic.</p>
 </Dialog>
 <Toasts />
 

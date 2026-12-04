@@ -8,6 +8,8 @@ import { setEngineForTest } from '$api/base';
 import { sessionId } from '$stores/session';
 import { runCommand } from '$lib/shell/commands';
 import { buttonByText, legacyIn, mountRoute, settle, type Mounted } from '$lib/components/workspace/route-test';
+import { getControl, focusControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
 import Page from './+page.svelte';
 
 const PAIRS = { pair_count: 1, pairs: [{ key: 'A/s1', condition: 'A', base_name: 's1', collected_at: 1 }] };
@@ -98,4 +100,18 @@ describe('Training workspace', () => {
 		const post = fetchMock.mock.calls.find(([u, i]) => String(u).includes('finetune') && (i as RequestInit | undefined)?.method === 'POST');
 		expect(JSON.parse((post![1] as RequestInit).body as string)).toMatchObject({ session_id: 's1', base_model: 'cpsam', model_name: 'custom_senescent', n_epochs: 100, learning_rate: 0.00001 });
 	});
+
+	it('registers every Training control of the knowledge base; a proposal applies through the page', async () => {
+		m = mountRoute(Page);
+		await settle();
+		for (const id of kbControlIds('training')) expect(getControl(id), id).toBeDefined();
+		const r = await roundTrip('training.n_epochs', 200);
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: 100, after: 200 });
+		expect((await roundTrip('training.n_epochs', 5)).after).toBe(200); // below the field's 10
+		expect((await roundTrip('training.model_name', '   ')).result.state).toBe('failed');
+		expect((await roundTrip('training.base_model', 'cyto3')).result.state).toBe('failed'); // not offered here
+		const name = await roundTrip('training.model_name', 'hela_dec');
+		expect(name.after).toBe('hela_dec');
+	});
+
 });

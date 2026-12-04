@@ -20,6 +20,7 @@
 	import CommandPalette from './CommandPalette.svelte';
 	import ShortcutSheet from './ShortcutSheet.svelte';
 	import AssistantSlot from './AssistantSlot.svelte';
+	import AssistantToggle from './AssistantToggle.svelte';
 	import { shortcutsOpen } from './palette';
 
 	// The first frame of the shell (login or engine start): the launch budget ends here.
@@ -57,17 +58,20 @@
 		{#snippet right()}
 			{#if withTabs}<JobsPopover jobs={$activeJobs} />{/if}
 			{#if titleRight}{@render titleRight()}{/if}
+			{#if withTabs && $authUser}<AssistantToggle />{/if}
 			{#if withTabs && $authUser}<UserChip />{/if}
 		{/snippet}
 	</TitleBar>
 	{#if withTabs}
 		<ContextBar />
 	{/if}
-	<main class="cq-main" data-region="main">
-		{#if banner}<div class="cq-banner-slot">{@render banner()}</div>{/if}
-		{@render children()}
-		<AssistantSlot />
-	</main>
+	<div class="cq-body">
+		<main class="cq-main" data-region="main">
+			{#if banner}<div class="cq-banner-slot">{@render banner()}</div>{/if}
+			{@render children()}
+		</main>
+		{#if withTabs && $authUser}<AssistantSlot />{/if}
+	</div>
 	<footer class="cq-bottom" data-region="bottom">
 		{#if withTabs}<WorkspaceTabs />{/if}
 		<StatusBar extra={statusLeft} />
@@ -87,7 +91,13 @@
 	.cq-shell.bare {
 		grid-template-rows: var(--cq-h-title) minmax(0, 1fr) var(--cq-h-bottom);
 	}
+	.cq-body {
+		display: flex;
+		min-height: 0;
+		min-width: 0;
+	}
 	.cq-main {
+		flex: 1 1 auto;
 		position: relative;
 		display: flex;
 		flex-direction: column;
