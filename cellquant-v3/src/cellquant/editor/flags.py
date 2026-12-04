@@ -22,7 +22,9 @@ from typing import Iterable, Optional
 
 import numpy as np
 
+from cellquant.editor import stale as stale_mod
 from cellquant.editor import state
+from cellquant.tasks import run_record
 
 OUTLIER_PREFIX = "is_outlier_"
 QC_REJECTED = "qc_rejected"
@@ -100,12 +102,13 @@ def image_flags(session, condition: str, base_name: str) -> dict:
     ``state.json`` exists but cannot be read (then whether the results are
     current is unknown).
 
-    Nothing records whether an image was quantified with every cell
-    rejected by QC: such an image has no rows, exactly like one that was
-    never quantified. ``project_quantified`` lets the UI say which of the two
-    it may be. Whether the results describe the mask on disk is decided by
-    :func:`results_cover_mask`, the one place a per-run record of quantified
-    images (``was_quantified``, with per-image times) is to replace.
+    ``quantified`` and ``stale`` come from :func:`cellquant.editor.stale.image_status`
+    (the run record says when every cell of an image was rejected by QC:
+    then every mask cell is ``qc_rejected``). Results that do not vouch for
+    the mask by date (:func:`results_cover_mask`: made before the run record,
+    or by a writer that leaves none) are stale as well. ``project_quantified``
+    still lets the UI tell the two cases apart for results made before the
+    run record.
     """
     cond = session.conditions.get(condition)
     if cond is None:
@@ -115,20 +118,38 @@ def image_flags(session, condition: str, base_name: str) -> dict:
 
     results, source = _results(session)
     ctcf = results if source == "ctcf" else None
-    edited = image_is_stale(state.load_state(session), condition, base_name)
+    # Quantified and stale come from the one place that decides them (run
+    # record, quantification manifest, editor marks, re-segmentation).
+    status = stale_mod.image_status(session, condition, base_name)
+    if status["reason"] == "state_unreadable":
+        raise state.StateUnreadable("the editor's state file cannot be read")
     rows = _image_rows(ctcf, condition, base_name)
-    quantified = rows is not None and len(rows) > 0
+    # Without a run record, image_status counts any results table's rows;
+    # only CTCF rows count here (Nellie's table alone is not quantification).
+    recorded = bool(status["quantified"]) and (
+        ctcf is not None or run_record.was_quantified(session, condition, base_name) is not None)
+    quantified = recorded or (rows is not None and len(rows) > 0)
     mask_path = Path(session.get_mask_path(condition, base_name))
-    older = quantified and not results_cover_mask(session, condition, base_name, mask_path)
-    stale = edited or older
+    # Results that cannot vouch for the mask by date (older than it, or not
+    # dated at all) stay stale too: results made before the run record, or a
+    # writer that leaves no record.
+    older = quantified and (status["reason"] in ("mask_changed", "resegmented")
+                            or not results_cover_mask(session, condition, base_name, mask_path))
+    stale = bool(status["stale"]) or older
 
     # The mask is read only when its ids decide something: qc_rejected.
     ids: list[int] = []
     if quantified and not stale:
         ids = mask_ids(mask_path)
-    elif quantified:
+    elif rows is not None and len(rows) > 0:
         ids = [int(c) for c in rows["CellID"]]  # outliers only: every row is a cell
     out = compute_flags(ctcf, condition, base_name, ids, stale)
+    if quantified and not out["quantified"]:
+        # The run record says the image was quantified, but the table has no
+        # rows for it: with n_measured 0, QC rejected every cell.
+        out["quantified"] = True
+        if not stale and status["n_measured"] == 0:
+            out["flags"] = {int(i): [QC_REJECTED] for i in ids}
     out["project_quantified"] = ctcf is not None and len(ctcf) > 0
     out["results_source"] = source
     out["results_older_than_mask"] = bool(older)

@@ -1,5 +1,6 @@
 """editor.flags and ``GET /editor/{sid}/flags``: outlier and qc_rejected flags
 for the editor's cell list."""
+import json
 import os
 
 import numpy as np
@@ -112,7 +113,7 @@ def test_a_pending_edit_mark_counts_as_stale(tiny_project_quantified):
 def test_unreadable_state_is_a_clear_error_not_a_500(tiny_project_quantified, monkeypatch):
     client, sid, _ = tiny_project_quantified
 
-    def unreadable(_session):
+    def unreadable(_session, *args, **kwargs):
         raise state.StateUnreadable("state.json cannot be read: [WinError 32] in use")
 
     monkeypatch.setattr(flags_mod.state, "load_state", unreadable)
@@ -197,6 +198,61 @@ def test_read_only_session_may_read_flags(tiny_project_read_only):
     client, sid, _ = tiny_project_read_only
     r = get_flags(client, sid)
     assert r["quantified"] is False
+
+
+# ── quantified and stale come from editor.stale.image_status (Task 10) ─────
+
+
+def _date_before(path, reference, seconds=5):
+    ref = reference.stat()
+    os.utime(path, ns=(ref.st_atime_ns, ref.st_mtime_ns - seconds * 1_000_000_000))
+
+
+def test_a_rewritten_mask_is_stale_even_when_its_date_says_otherwise(tiny_project_quantified):
+    """The quantification manifest records the measured mask's fingerprint: a
+    mask rewritten since (re-segmented outside the editor) is stale even when
+    its file time is older than the results, which the date heuristic alone missed."""
+    client, sid, out = tiny_project_quantified
+    resegmented = make_mask()
+    resegmented[110:130, 20:60] = 4
+    np.save(_mask(out), resegmented)
+    _date_before(_mask(out), session_of(sid).get_results_path())
+    from cellquant.editor import stale as stale_mod
+    assert stale_mod.image_status(session_of(sid), COND, BASE)["reason"] == "mask_changed"
+    r = get_flags(client, sid)
+    assert r["quantified"] is True and r["stale"] is True and r["results_older_than_mask"] is True
+    assert 4 not in r["flags"] and REJECTED_ID not in r["flags"]
+
+
+def test_an_editor_save_makes_the_flags_stale(tiny_project_quantified):
+    client, sid, _ = tiny_project_quantified
+    state.mark_saved(session_of(sid), "cell", COND, BASE, "bob")
+    r = get_flags(client, sid)
+    assert r["stale"] is True and r["results_older_than_mask"] is False
+    assert REJECTED_ID not in r["flags"]
+
+
+def test_an_image_whose_every_cell_qc_rejected_is_quantified(tiny_project_quantified):
+    """The run record says the run measured c1/A1 with no cell passing QC: it
+    is quantified (not 'never quantified') and every mask cell is qc_rejected."""
+    client, sid, out = tiny_project_quantified
+    session = session_of(sid)
+    df = session.results_df if session.results_df is not None else session.load_results()
+    keep = ~((df["Condition"] == COND) & (df["ImageSet"] == BASE))
+    session.results_df = df[keep].reset_index(drop=True)
+    session.results_df.to_parquet(session.get_results_path())
+    from cellquant.tasks import run_record
+    path = run_record.record_path(session.directory)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for run in reversed(data["runs"]):
+        if run.get("kind") == "quantification":
+            run["images"][f"{COND}/{BASE}"]["n_measured"] = 0
+            break
+    path.write_text(json.dumps(data), encoding="utf-8")
+    r = get_flags(client, sid)
+    assert r["quantified"] is True and r["stale"] is False
+    ids = [int(i) for i in np.unique(np.load(_mask(out))) if i]
+    assert r["flags"] == {i: ["qc_rejected"] for i in ids}
 
 
 # ── the pure functions ──────────────────────────────────────────────────────
