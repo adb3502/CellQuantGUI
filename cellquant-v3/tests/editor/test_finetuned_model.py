@@ -137,3 +137,28 @@ def test_a_built_in_model_run_is_unchanged(tiny_project, stub_cellpose, library)
     assert [e for e in stub_cellpose.engines if e["model_type"] != "nuclei"] == \
         [{"model_type": "cpsam", "custom_model_path": None}]
     assert "weights" not in last_run(out, "segmentation")["model"]
+
+
+def test_cellpose_runs_cellpose_sam_for_a_model_name_it_does_not_know(monkeypatch, caplog):
+    """Why the fix mattered (verdict in the Task 10 report, lab note section 9): before 6ebb078
+    the engine was built with the fine-tuned model's *name* and no file. Cellpose 4 treats a
+    name it does not know as Cellpose-SAM and only logs a warning. The network and its weights
+    are replaced here, so nothing is downloaded or loaded."""
+    models = pytest.importorskip("cellpose.models")
+    loaded = []
+
+    class Net:
+        def __init__(self, *a, **k):
+            pass
+
+        def to(self, device):
+            return self
+
+        def load_model(self, path, device=None):
+            loaded.append(str(path))
+
+    monkeypatch.setattr(models, "Transformer", Net)
+    monkeypatch.setattr(models, "cache_CPSAM_model_path", lambda: None, raising=False)
+    model = models.CellposeModel(gpu=False, pretrained_model="senescent_v2")
+    assert len(loaded) == 1 and loaded[0].replace("\\", "/").endswith("/cpsam")
+    assert str(model.pretrained_model).replace("\\", "/").endswith("/cpsam")
