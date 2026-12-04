@@ -131,15 +131,45 @@ class ImportRoisRequest(BaseModel):
     fingerprint: Optional[MaskFingerprint] = None
     width: Optional[int] = Field(None, ge=1, le=1 << 20)
     height: Optional[int] = Field(None, ge=1, le=1 << 20)
+    # A preview: plan the import and answer its summary; nothing is staged.
+    dry_run: bool = False
+    # The ROI file's sha256 from the preview the person confirmed: a file that
+    # changed since is refused (400), so exactly what was summarised is applied.
+    expect_sha256: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
+
+
+# Names and ids in an import summary: the counts are exact, the lists their first entries.
+IMPORT_LIST_MAX = 20
 
 
 class ImportRoisResponse(BaseModel):
-    # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the import.
-    staged_path: str
+    # ``<uuid>.npy`` in the per-user staged folder: the whole mask after the
+    # import. None for a preview (``dry_run``).
+    staged_path: Optional[str] = None
+    source_sha256: str
+    # ROIs that will be in the mask (unchanged + changed + new).
     n_rois: int
+    # ``Cell_<id>`` ROIs exactly as CellQuant wrote them: those cells stay as they are.
+    n_unchanged: int
+    unchanged: List[str]
+    # ``Cell_<id>`` ROIs of cells in the mask, drawn differently: redrawn under their id.
+    n_changed: int
+    changed: List[str]
+    # Every other ROI: a new cell.
+    n_new: int
+    new: List[str]
+    # Cells of the mask with no ROI in the file (Replace only): taken out.
+    n_removed: int
+    removed: List[int]
+    # Cells of the mask that give up any of their pixels (the removed ones included).
+    n_losing: int
+    losing: List[int]
     # "<ROI name>: <why it was left out>".
+    n_skipped: int
     skipped: List[str]
+    # ROIs left out because they belong to another slice, channel or frame of a stack.
+    off_plane: int
     # ROIs that reach past the image's edge: imported, cut at the edge.
     clipped: List[str]
-    # Imported ROIs that cover pixels of existing cells (``add``).
+    # New ROIs that cover pixels of existing cells.
     overlapped: int

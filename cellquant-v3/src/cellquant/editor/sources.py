@@ -156,6 +156,9 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
     if editable:
         journal = mask_path.parent / ".edits" / f"{mask_path.name}.cqj"
         roiset = _roiset_path(mask_path)
+        # What a RoiSet write cut off (a window closed mid-write) left beside it.
+        from cellquant.editor.roiset import sweep_temp_files
+        sweep_temp_files(roiset)
 
     response = PrepareResponse(
         width=width,

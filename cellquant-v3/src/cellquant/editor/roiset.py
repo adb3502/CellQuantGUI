@@ -23,7 +23,11 @@ cells), at window close, and on demand (Write RoiSet, Open in Fiji).
 
 A sidecar ``<roiset>.index.json`` records the mask fingerprint the RoiSet was
 written from, the sha256 of the zip, and per cell the sha1 of its crop, its
-bbox and whether it was exact. A RoiSet is current only when both the mask
+bbox, whether it was exact and the digest of the ROI's geometry
+(``geom``, :func:`cellquant.core.io.roi_export.geometry_digest`): an import
+recognises a ``Cell_<id>`` ROI that comes back from Fiji with that geometry
+as unchanged and leaves the cell as it is. A sidecar that cannot be read
+(damaged, planted, a link or a folder) is set aside and a fresh one written. A RoiSet is current only when both the mask
 fingerprint and the zip's digest match (a zip that Fiji or anyone else saved
 over is never taken for ours), and only then are its entries reused.
 
@@ -49,6 +53,7 @@ from typing import Optional
 import numpy as np
 from scipy import ndimage as ndi
 
+from cellquant.core.io.roi_export import decode_roi_or_reason, geometry_digest, polygon_digest
 from cellquant.core.segmentation.mask_utils import cell_bounding_boxes
 from cellquant.editor.state import replace_retrying
 
@@ -56,7 +61,11 @@ ROI_TRACED = 8
 SUB_PIXEL_RESOLUTION = 128
 MAX_SHORT = 32767
 ROI_VERSION = 228
-INDEX_VERSION = 2
+INDEX_VERSION = 3
+# Sidecars of these versions are read (version 2 has no ``geom``; it is added on the next write).
+_INDEX_VERSIONS = (2, 3)
+# A sidecar larger than this is not read (500 000 cells take about 90 MB).
+MAX_INDEX_BYTES = 256 << 20
 # Above this many cells the RoiSet is written only when asked for (Write
 # RoiSet, Open in Fiji), never when leaving an image or closing the window.
 ROISET_AUTO_MAX_CELLS = 20000
@@ -133,6 +142,13 @@ def encode_cell_roi(crop: np.ndarray, top: int, left: int, name: str) -> tuple[b
     ``(roi_bytes, exact)``; ``exact`` is true when the cell is one 4-connected
     component without holes.
     """
+    data, exact, _geom = _encode_cell(crop, top, left, name)
+    return data, exact
+
+
+def _encode_cell(crop: np.ndarray, top: int, left: int, name: str) -> tuple[bytes, bool, str]:
+    """:func:`encode_cell_roi` plus the digest of the ROI's geometry (as an
+    import computes it from the decoded ROI: its vertices as floats)."""
     crop = np.asarray(crop, dtype=bool)
     labelled, n_comp = ndi.label(crop, structure=_FOUR)
     if n_comp == 0:
@@ -142,9 +158,8 @@ def encode_cell_roi(crop: np.ndarray, top: int, left: int, name: str) -> tuple[b
     else:
         comp = labelled == (int(np.argmax(np.bincount(labelled.ravel())[1:])) + 1)
     exact = n_comp == 1 and not _has_hole(comp)
-
     verts = [(x + left, y + top) for x, y in _outer_boundary(comp)]
-    return _encode_traced(verts, name), exact
+    return _encode_traced(verts, name), exact, polygon_digest(verts)
 
 
 def _has_hole(comp: np.ndarray) -> bool:
@@ -220,17 +235,91 @@ def _read_plain(path: Path, limit: int) -> Optional[bytes]:
     return data if len(data) == st.st_size else None
 
 
-def _load_index(roiset_path: Path) -> dict:
-    raw = _read_plain(index_path(roiset_path), 1 << 30)
-    if raw is None:
-        return {}
+def _load_index(roiset_path: Path, set_aside_bad: bool = False) -> dict:
+    """The sidecar, or ``{}`` when there is none or it cannot be used.
+
+    Anything at the sidecar's name that is not a readable index (a link, a
+    junction, a folder, too large, not JSON, nested too deep, the wrong
+    shape) is treated as absent; with ``set_aside_bad`` (a writer, under the
+    RoiSet's lock) it is also renamed out of the way, which renames a link
+    itself and never follows it, so the fresh sidecar can be written."""
+    path = index_path(roiset_path)
     try:
-        index = json.loads(raw.decode("utf-8"))
-    except ValueError:
+        os.lstat(path)
+    except OSError:
         return {}
-    if not isinstance(index, dict) or index.get("version") != INDEX_VERSION:
+    index = None
+    raw = _read_plain(path, MAX_INDEX_BYTES)
+    if raw is not None:
+        try:
+            index = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError, MemoryError):
+            index = None
+    del raw
+    if not isinstance(index, dict) or not isinstance(index.get("cells", {}), dict):
+        if set_aside_bad:
+            _set_aside(path)
+        return {}
+    if index.get("version") not in _INDEX_VERSIONS:
         return {}
     return index
+
+
+def _set_aside(path: Path) -> None:
+    """Rename whatever is at ``path`` (a file, a link, a folder) to
+    ``<name>.bad-<hex>`` beside it; rename never follows a link."""
+    try:
+        os.rename(path, path.with_name(f"{path.name}.bad-{secrets.token_hex(6)}"))
+    except OSError:
+        pass
+
+
+def cell_geometries(roiset_path: Path) -> dict[int, str]:
+    """``{cell id: geometry digest}`` of the ROIs CellQuant last wrote into
+    the RoiSet at ``roiset_path`` (from its sidecar; ``{}`` when there is none
+    or it cannot be used). Read only."""
+    cells = _load_index(Path(roiset_path)).get("cells", {})
+    out: dict[int, str] = {}
+    for key, entry in cells.items():
+        if isinstance(entry, dict) and isinstance(entry.get("geom"), str) and str(key).isdigit():
+            out[int(key)] = entry["geom"]
+    return out
+
+
+_TEMP_NAME = r"(\.index\.json)?\.tmp-\d+-[0-9a-f]{16}"
+# Temp files older than this are left over from a write that was cut off.
+STALE_TEMP_SECONDS = 60.0
+
+
+def sweep_temp_files(roiset_path: Path, now: Optional[float] = None) -> int:
+    """Delete what an interrupted write of this RoiSet left beside it: only
+    files named as :func:`_write_exclusive_then_replace` names them
+    (``<roiset>.tmp-<pid>-<16 hex>``, ``<roiset>.index.json.tmp-...``), that are
+    plain files (never a link or junction, never followed) and older than
+    :data:`STALE_TEMP_SECONDS`. Returns how many were deleted."""
+    import re
+    import time
+
+    roiset_path = Path(roiset_path)
+    pattern = re.compile(re.escape(roiset_path.name) + _TEMP_NAME)
+    now = time.time() if now is None else now
+    deleted = 0
+    try:
+        names = os.listdir(roiset_path.parent)
+    except OSError:
+        return 0
+    for name in names:
+        if not pattern.fullmatch(name):
+            continue
+        st = _plain_file(roiset_path.parent / name)
+        if st is None or now - st.st_mtime < STALE_TEMP_SECONDS:
+            continue
+        try:
+            os.unlink(roiset_path.parent / name)
+            deleted += 1
+        except OSError:
+            pass
+    return deleted
 
 
 def _current_zip(roiset_path: Path, index: dict) -> Optional[bytes]:
@@ -238,7 +327,12 @@ def _current_zip(roiset_path: Path, index: dict) -> Optional[bytes]:
     want = index.get("zip_sha256")
     if not isinstance(want, str):
         return None
-    data = _read_plain(roiset_path, MAX_PREVIOUS_ZIP_BYTES)
+    # No more than the zip the index describes can take (its entries, their
+    # headers and names): a planted huge file is never read.
+    cells = index.get("cells") if isinstance(index.get("cells"), dict) else {}
+    expected = sum(c["len"] + 256 for c in cells.values()
+                   if isinstance(c, dict) and isinstance(c.get("len"), int) and 0 < c["len"] < (1 << 26))
+    data = _read_plain(roiset_path, min(MAX_PREVIOUS_ZIP_BYTES, expected + (1 << 20)))
     if data is None or hashlib.sha256(data).hexdigest() != want:
         return None
     return data
@@ -315,7 +409,7 @@ def write_roiset(mask_path: Path, roiset_path: Path, *, fingerprint=None,
         return RoisetReport(n_cells=len(boxes), written=False)
 
     with _lock_for(roiset_path):
-        index = _load_index(roiset_path)
+        index = _load_index(roiset_path, set_aside_bad=True)
         old_cells = index.get("cells") if isinstance(index.get("cells"), dict) else {}
         # Entries are reused only from the very zip the index describes (its
         # sha256 is checked), at the offsets the index recorded, CRC-checked.
@@ -338,9 +432,12 @@ def write_roiset(mask_path: Path, roiset_path: Path, *, fingerprint=None,
                     data = _slice(old_zip, prev)
                 if data is not None:
                     exact = bool(prev.get("exact"))
+                    geom = prev.get("geom")
+                    if not isinstance(geom, str):          # a version-2 sidecar: computed once
+                        geom = geometry_digest(decode_roi_or_reason(data))
                     reused += 1
                 else:
-                    data, exact = encode_cell_roi(crop, top, left, f"Cell_{cid}")
+                    data, exact, geom = _encode_cell(crop, top, left, f"Cell_{cid}")
                 name = f"Cell_{cid}.roi"
                 info = zipfile.ZipInfo(name, _ZIP_DATE)
                 info.compress_type = zipfile.ZIP_STORED
@@ -348,7 +445,7 @@ def write_roiset(mask_path: Path, roiset_path: Path, *, fingerprint=None,
                 # Stored, no extra field: the data follows the 30-byte local header and the name.
                 at = info.header_offset + 30 + len(name)
                 cells[str(cid)] = {"sha1": digest, "bbox": bbox, "exact": exact,
-                                   "at": at, "len": len(data), "crc": info.CRC}
+                                   "at": at, "len": len(data), "crc": info.CRC, "geom": geom}
                 if not exact:
                     lossy.append(cid)
         payload = buf.getbuffer()

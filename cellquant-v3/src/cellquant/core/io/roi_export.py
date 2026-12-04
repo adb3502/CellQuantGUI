@@ -5,9 +5,10 @@ Generates ROI zip files that can be imported directly into ImageJ/Fiji,
 with Cell_XXX naming to match CellID in results CSV.
 """
 
+import hashlib
 import os
 from pathlib import Path
-from typing import Union, List, Tuple, Optional
+from typing import Iterator, Union, List, Tuple, Optional
 import numpy as np
 import struct
 import zipfile
@@ -286,14 +287,16 @@ def load_rois_from_zip(
 # coordinates (unsigned short; 0 means "the int at 18" for more than 65535),
 # 18..33 four floats (sub-pixel rect/oval x, y, width, height, or line ends),
 # 34 stroke width, 36 shape-ROI size (int: floats in a composite's path),
-# 40 stroke colour, 44 fill colour, 48 subtype (short), 50 options (short; 128
-# = sub-pixel resolution), 52..55 arrow/rounded-rect bytes, 56 position (int),
-# 60 header2 offset (int). Coordinates start at 64: n x shorts, then n y
+# 40 stroke colour, 44 fill colour, 48 subtype (short), 50 options (short; 1 =
+# spline fit, 128 = sub-pixel resolution), 52..53 arrow bytes, 54 rounded-rect
+# corner diameter (short), 56 position (int: the slice of a plain stack, 0 for
+# none), 60 header2 offset (int). Coordinates start at 64: n x shorts, then n y
 # shorts, relative to (left, top); with sub-pixel resolution they are followed
 # by n x floats and n y floats in absolute image coordinates. A composite
 # (type rect, shape size > 0) stores at 64 a Java PathIterator path as floats:
 # segment type (0 move, 1 line, 2 quad, 3 cubic, 4 close) and its points, in
-# image coordinates. Header2 (64 bytes at its offset): 16 name offset, 20 name
+# image coordinates. Header2 (64 bytes at its offset): 4, 8, 12 the channel,
+# slice and frame of a hyperstack (ints, 0 for none), 16 name offset, 20 name
 # length in UTF-16 characters.
 
 _HEADER_SIZE = 64
@@ -310,10 +313,11 @@ _NOT_AREAS = {
 }
 _SUB_TEXT, _SUB_IMAGE = 1, 4
 _SUB_PIXEL_RESOLUTION = 128
+_SPLINE_FIT = 1
 _CURVE_STEPS = 8
 
 # Bounds for files that come from anywhere (an import).
-MAX_ROI_BYTES = 64 << 20            # one .roi (16 M sub-pixel vertices)
+MAX_ROI_BYTES = 16 << 20            # one .roi (4 M integer or 1.3 M sub-pixel vertices)
 MAX_ZIP_ENTRIES = 500_000           # entries in a RoiSet.zip
 MAX_ZIP_TOTAL_BYTES = 1 << 30       # .roi bytes read from one zip, in total
 MAX_PATH_SEGMENTS = 4_000_000       # segments in one composite path
@@ -327,13 +331,47 @@ class RoiShape:
     ``composite``. ``polygons`` holds ``(x, y)`` float arrays in ImageJ pixel
     coordinates (several for a composite: its subpaths, to be combined by
     even-odd fill). ``rect`` and ``oval`` are ``(x, y, width, height)``.
-    ``name`` is the name stored in the ROI itself, if any.
+    ``name`` is the name stored in the ROI itself, if any. ``position`` is
+    the slice of a plain stack the ROI belongs to and ``c``/``z``/``t`` its
+    hyperstack channel, slice and frame (ImageJ's own fields; 0: not tied
+    to one, i.e. on every plane).
     """
     kind: str
     polygons: List[np.ndarray]
     rect: Optional[Tuple[float, float, float, float]] = None
     oval: Optional[Tuple[float, float, float, float]] = None
     name: Optional[str] = None
+    position: int = 0
+    c: int = 0
+    z: int = 0
+    t: int = 0
+
+
+def geometry_digest(shape: "RoiShape") -> str:
+    """A digest of an ROI's geometry only (not its name, type code, colours or
+    plane): equal for two ROIs that ImageJ would fill identically because they
+    hold the same points or box. Used to recognise a cell's ROI that came back
+    from Fiji unchanged."""
+    h = hashlib.sha1()
+    if shape.kind in ("rect", "oval"):
+        h.update(shape.kind.encode("ascii"))
+        h.update(np.asarray(shape.rect if shape.kind == "rect" else shape.oval, dtype="<f8").tobytes())
+    else:
+        h.update(b"poly")
+        for p in shape.polygons:
+            pts = np.ascontiguousarray(p, dtype="<f8")
+            h.update(struct.pack("<q", len(pts)))
+            h.update(pts.tobytes())
+    return h.hexdigest()
+
+
+def polygon_digest(points) -> str:
+    """:func:`geometry_digest` of a one-polygon ROI with these ``(x, y)`` vertices."""
+    h = hashlib.sha1(b"poly")
+    pts = np.ascontiguousarray(points, dtype="<f8").reshape(-1, 2)
+    h.update(struct.pack("<q", len(pts)))
+    h.update(pts.tobytes())
+    return h.hexdigest()
 
 
 class RoiSkipped(ValueError):
@@ -379,10 +417,34 @@ def decode_roi(data: bytes) -> Optional[RoiShape]:
         raise
 
 
+def _planes_of(data: bytes) -> Tuple[int, int, int, int]:
+    """``(position, c, z, t)``: the stack slice at 56 and, from header2, the
+    hyperstack channel, slice and frame (0 where absent or not set)."""
+    position = max(0, struct.unpack_from('>i', data, 56)[0])
+    hdr2 = struct.unpack_from('>i', data, 60)[0]
+    if hdr2 < _HEADER_SIZE or hdr2 + 16 > len(data):
+        return position, 0, 0, 0
+    c, z, t = (max(0, v) for v in struct.unpack_from('>iii', data, hdr2 + 4))
+    return position, c, z, t
+
+
 def decode_roi_or_reason(data: bytes) -> RoiShape:
     """As :func:`decode_roi`, but every ROI that is not an area raises
     :class:`RoiSkipped` with the reason (``"unsupported: ..."`` for a type
-    that is not an area)."""
+    that is not an area, or an area CellQuant cannot draw as ImageJ does:
+    a spline-fitted outline or a rounded rectangle)."""
+    shape = _decode_geometry(data)
+    shape.position, shape.c, shape.z, shape.t = _planes_of(data)
+    return shape
+
+
+SPLINE_REASON = ("unsupported: a spline-fitted outline (its curve is not stored in the file; in Fiji, "
+                 "Edit > Selection > Interpolate turns it into points, then save the ROIs again)")
+ROUNDED_REASON = ("unsupported: a rounded rectangle (its round corners would be drawn square; in Fiji, "
+                  "Edit > Selection > Interpolate turns it into points, then save the ROIs again)")
+
+
+def _decode_geometry(data: bytes) -> RoiShape:
     if len(data) < _HEADER_SIZE or data[0:4] != b'Iout':
         raise ValueError("not an ImageJ ROI file")
     version = struct.unpack_from('>h', data, 4)[0]
@@ -402,6 +464,11 @@ def decode_roi_or_reason(data: bytes) -> RoiShape:
         raise RoiSkipped("unsupported: a text label, not an area")
     if subtype == _SUB_IMAGE:
         raise RoiSkipped("unsupported: an image overlay, not an area")
+    # ImageJ draws these from more than the points in the file: never a silently different shape.
+    if roi_type in _POLY_KINDS and options & _SPLINE_FIT:
+        raise RoiSkipped(SPLINE_REASON)
+    if roi_type == _T_RECT and shape_size <= 0 and struct.unpack_from('>h', data, 54)[0] > 0:
+        raise RoiSkipped(ROUNDED_REASON)
     if roi_type == _T_RECT and shape_size > 0:
         return _decode_composite(data, shape_size, name)
     if roi_type in (_T_RECT, _T_OVAL):
@@ -432,16 +499,18 @@ def _decode_polygon(data, kind, n, left, top, sub_pixel, name):
         raise RoiSkipped("the file is shorter than its point count says")
     if sub_pixel:
         base1 = base + 4 * n
-        xf = np.frombuffer(data, dtype='>f4', count=n, offset=base1).astype(float)
-        yf = np.frombuffer(data, dtype='>f4', count=n, offset=base1 + 4 * n).astype(float)
-        pts = np.column_stack([xf, yf])
+        pts = np.empty((n, 2), dtype=float)
+        pts[:, 0] = np.frombuffer(data, dtype='>f4', count=n, offset=base1)
+        pts[:, 1] = np.frombuffer(data, dtype='>f4', count=n, offset=base1 + 4 * n)
     else:
-        xs = np.frombuffer(data, dtype='>i2', count=n, offset=base).astype(np.int64)
-        ys = np.frombuffer(data, dtype='>i2', count=n, offset=base + 2 * n).astype(np.int64)
+        # One float array, filled in place: no 64-bit integer copies of a large ROI.
+        pts = np.empty((n, 2), dtype=float)
+        pts[:, 0] = np.frombuffer(data, dtype='>i2', count=n, offset=base)
+        pts[:, 1] = np.frombuffer(data, dtype='>i2', count=n, offset=base + 2 * n)
         # ImageJ reads relative coordinates with getShort too.
-        xs = np.where(xs < -5000, xs + 65536, xs)
-        ys = np.where(ys < -5000, ys + 65536, ys)
-        pts = np.column_stack([xs + left, ys + top]).astype(float)
+        pts[pts < -5000] += 65536
+        pts[:, 0] += left
+        pts[:, 1] += top
     if not np.isfinite(pts).all():
         raise RoiSkipped("the polygon has coordinates that are not numbers")
     return RoiShape(kind, [pts], name=name)
@@ -513,7 +582,7 @@ def _entry_name(filename: str) -> str:
     return base[:-4] if base.lower().endswith('.roi') else base
 
 
-def _take(out, skipped, entry: str, data: bytes) -> None:
+def _take(skipped, entry: str, data: bytes) -> Optional[Tuple[str, RoiShape]]:
     try:
         shape = decode_roi_or_reason(data)
     except ValueError as exc:
@@ -522,8 +591,8 @@ def _take(out, skipped, entry: str, data: bytes) -> None:
             reason = reason[len("unsupported: "):]
         if skipped is not None:
             skipped.append(f"{entry}: {reason}")
-        return
-    out.append((shape.name or entry, shape))
+        return None
+    return shape.name or entry, shape
 
 
 _EOCD = b'PK\x05\x06'          # end of central directory (22 bytes + comment)
@@ -577,9 +646,18 @@ def _zip_entry_count(f) -> int:
 def load_roiset(
     path: Union[str, Path], skipped: Optional[List[str]] = None
 ) -> List[Tuple[str, RoiShape]]:
-    """Read a ``.roi`` or a ``.zip`` of ``.roi`` files: ``[(name, RoiShape)]`` in
-    file order. The name is the one stored in the ROI, else the entry's file
-    name without ``.roi``.
+    """Every ROI of :func:`iter_roiset`, as a list (small files and tests; an
+    import streams them instead, so that only one decoded ROI is held at a time)."""
+    return list(iter_roiset(path, skipped))
+
+
+def iter_roiset(
+    path: Union[str, Path], skipped: Optional[List[str]] = None
+) -> Iterator[Tuple[str, RoiShape]]:
+    """Read a ``.roi`` or a ``.zip`` of ``.roi`` files: ``(name, RoiShape)`` in
+    file order, one at a time (each entry's bytes are read, decoded and
+    released before the next). The name is the one stored in the ROI, else
+    the entry's file name without ``.roi``.
 
     The file may come from anywhere, so everything is bounded before it is
     read: the number of entries (:data:`MAX_ZIP_ENTRIES`), each entry's
@@ -593,7 +671,6 @@ def load_roiset(
     an ImageJ ROI or ROI zip, ``OSError`` if it cannot be read.
     """
     path = Path(path)
-    out: List[Tuple[str, RoiShape]] = []
     with open(path, 'rb') as f:
         magic = f.read(4)
         if magic != b'PK\x03\x04' and magic != b'PK\x05\x06':
@@ -606,15 +683,18 @@ def load_roiset(
                 raise ValueError(f"{path.name} is too large for an ROI file")
             if data[:4] != b'Iout':
                 raise ValueError(f"{path.name} is not an ImageJ ROI or ROI zip")
-            _take(out, skipped, path.stem, data)
-            return out
+            item = _take(skipped, path.stem, data)
+            del data
+            if item is not None:
+                yield item
+            return
         try:
             count = _zip_entry_count(f)
             if count > MAX_ZIP_ENTRIES:
                 raise ValueError(f"{path.name} holds {count} entries; at most {MAX_ZIP_ENTRIES} can be imported")
             f.seek(0)
             zf = zipfile.ZipFile(f, 'r')
-        except zipfile.BadZipFile as exc:
+        except (zipfile.BadZipFile, struct.error, OverflowError, EOFError) as exc:  # a malformed directory is not a 500
             raise ValueError(f"{path.name} is not a ROI zip: {exc}") from exc
         with zf:
             infos = zf.infolist()
@@ -650,5 +730,8 @@ def load_roiset(
                     if skipped is not None:
                         skipped.append(f"{entry}: its size in the zip is wrong")
                     continue
-                _take(out, skipped, entry, data)
-    return out
+                item = _take(skipped, entry, data)
+                del data                            # released before the next entry is read
+                if item is not None:
+                    yield item
+                    item = None

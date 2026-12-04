@@ -49,7 +49,7 @@ from cellquant.core.io import roi_export
 from cellquant.core.io.roi_export import (
     RoiShape, create_imagej_roi_bytes, decode_roi, load_imagej_roi, load_roiset)
 from cellquant.editor import roi_import, roiset
-from cellquant.editor.roi_import import compose, import_rois, rasterize, rasterize_rois
+from cellquant.editor.roi_import import import_rois, rasterize, rasterize_rois
 from cellquant.editor.roiset import (
     encode_cell_roi, index_path, previous_report, write_roiset)
 from tests.editor.conftest import API, get_prepare, make_mask
@@ -628,24 +628,6 @@ def test_polygon_crossings_are_bounded(monkeypatch):
     assert r.skipped == ["zig: too complex to draw"] and not r.labels.any()
 
 
-def test_compose_add_offsets_ids_and_counts_overlaps():
-    current = np.zeros((10, 10), np.uint16)
-    current[0:4, 0:4] = 5
-    current[6:9, 6:9] = 2
-    imported = np.zeros((10, 10), np.int32)
-    imported[2:6, 2:6] = 1                     # over cell 5
-    imported[0:2, 8:10] = 2                    # on background
-    c = compose(current, imported, "add")
-    assert c.overlapped == 1 and c.labels.dtype == np.uint16
-    assert c.labels[3, 3] == 6 and c.labels[0, 9] == 7 and c.labels[0, 0] == 5 and c.labels[7, 7] == 2
-    r = compose(current, imported, "replace")
-    assert np.array_equal(r.labels, imported) and r.overlapped == 0
-    with pytest.raises(ValueError, match="free cell ids"):
-        compose(np.full((2, 2), 2**31 - 2, np.int64), np.ones((2, 2), np.int32) * 5, "add")
-    wide = compose(np.full((2, 2), 250, np.uint8), np.ones((2, 2), np.int32) * 10, "add")
-    assert wide.labels.dtype == np.int32 and wide.labels[0, 0] == 260
-
-
 def test_import_rois_counts_and_skips(tmp_path):
     z = tmp_path / "my rois.zip"
     with zipfile.ZipFile(z, "w") as zf:
@@ -1071,11 +1053,13 @@ def test_import_stages_replace_and_add(tiny_project, tmp_path):
     assert (body["n_rois"], body["skipped"], body["overlapped"]) == (2, ["l: a straight line, not an area"], 0)
     assert set(np.unique(staged)) == {0, 3, 17}
 
+    # Add: Cell_3 names a cell of the mask (no RoiSet sidecar says CellQuant wrote it so):
+    # it is redrawn under its id; Cell_17 is a new cell and keeps its free id.
     r = post_import(client, sid, z, fp, mode="add")
-    staged = np.load(r.json()["staged_path"])
-    m = make_mask()
-    top = int(m.max())
-    assert set(np.unique(staged)) == {0, 1, 2, 3, top + 3, top + 17}
+    body = r.json()
+    staged = np.load(body["staged_path"])
+    assert set(np.unique(staged)) == {0, 1, 2, 3, 17}
+    assert (body["changed"], body["new"], body["n_removed"]) == (["Cell_3"], ["Cell_17"], 0)
     assert mask_file(out).read_bytes() == before, "nothing is written to the project"
 
 

@@ -27,7 +27,7 @@ from typing import Sequence
 
 import numpy as np
 
-from cellquant.core.io.roi_export import RoiShape, load_roiset
+from cellquant.core.io.roi_export import RoiShape, geometry_digest, iter_roiset, load_roiset
 
 _CELL_NAME = re.compile(r"Cell_(\d+)")
 # Largest label the editor accepts (its journal's limit, i32::MAX).
@@ -37,7 +37,8 @@ MAX_LABEL = 2**31 - 1
 RASTER_BUDGET_FACTOR = 16
 # Crossings of one ROI's edges with pixel rows, at most; and of all ROIs
 # together, at most this many per image pixel (or one ROI's worth).
-MAX_CROSSINGS_PER_ROI = 64_000_000
+# (Each crossing costs about 40 bytes while one ROI is drawn: 4 M is ~160 MB.)
+MAX_CROSSINGS_PER_ROI = 4_000_000
 CROSSINGS_PER_PIXEL = 8
 
 OUTSIDE = "outside the image"
@@ -102,39 +103,10 @@ def rasterize(named_shapes: Sequence[tuple[str, RoiShape]], shape: tuple[int, in
     drawn: list[tuple[str, int]] = []
     budget = RASTER_BUDGET_FACTOR * max(1, h * w)
     crossings = [max(MAX_CROSSINGS_PER_ROI, CROSSINGS_PER_PIXEL * h * w)]
+    work = _Work(budget, crossings)
     for (name, roi), rid in zip(named_shapes, ids):
-        box = _bounds(roi)
-        if box is None:
-            skipped.append(f"{name}: it has no area")
-            continue
-        x0, y0, x1, y1 = box
-        # The pixels whose centre can be inside. Polygons follow ImageJ's PolygonFiller,
-        # where a centre exactly on an edge counts on the right and bottom edges only:
-        # lo < centre <= hi, i.e. [floor(lo + 0.5), floor(hi + 0.5)). Rectangles and ovals
-        # follow ImageJ's own masks for them, which match [ceil(lo - 0.5), ceil(hi - 0.5)).
-        edge = _ceil_half if roi.kind in ("rect", "oval") else _round_half
-        c0, r0 = max(0, edge(x0)), max(0, edge(y0))
-        c1, r1 = min(w, edge(x1)), min(h, edge(y1))
-        if c0 >= c1 or r0 >= r1:
-            skipped.append(f"{name}: {OUTSIDE}")
-            continue
-        area = (c1 - c0) * (r1 - r0)
-        if area > budget:
-            skipped.append(f"{name}: not drawn, the ROIs together cover too much of the image")
-            continue
-        try:
-            inside = _rasterize(roi, r0, r1, c0, c1, crossings)
-        except ValueError as exc:
-            skipped.append(f"{name}: {exc}")
-            continue
-        budget -= area
-        if not inside.any():
-            skipped.append(f"{name}: {OUTSIDE}" if _partly_outside(box, w, h) else f"{name}: it covers no pixel centre")
-            continue
-        if _partly_outside(box, w, h):
-            clipped.append(name)
-        labels[r0:r1, c0:c1][inside] = rid
-        drawn.append((name, rid))
+        if _draw_one(labels, name, roi, rid, work, skipped, clipped):
+            drawn.append((name, rid))
     present = _present_ids(labels, [rid for _n, rid in drawn])
     n_drawn = 0
     for name, rid in drawn:
@@ -143,6 +115,52 @@ def rasterize(named_shapes: Sequence[tuple[str, RoiShape]], shape: tuple[int, in
         else:
             skipped.append(f"{name}: covered entirely by later ROIs")
     return RasterResult(labels, skipped, clipped, n_drawn)
+
+
+@dataclass
+class _Work:
+    # Pixels (clipped bounding boxes) still allowed, and edge crossings ([0]).
+    area: int
+    crossings: list[int]
+
+
+def _draw_one(labels: np.ndarray, name: str, roi: RoiShape, value: int, work: _Work,
+              skipped: list[str], clipped: list[str]) -> bool:
+    """Draw one ROI into ``labels`` as ``value`` (over what is there); False,
+    with the reason in ``skipped``, when it draws nothing."""
+    h, w = labels.shape
+    box = _bounds(roi)
+    if box is None:
+        skipped.append(f"{name}: it has no area")
+        return False
+    x0, y0, x1, y1 = box
+    # The pixels whose centre can be inside. Polygons follow ImageJ's PolygonFiller,
+    # where a centre exactly on an edge counts on the right and bottom edges only:
+    # lo < centre <= hi, i.e. [floor(lo + 0.5), floor(hi + 0.5)). Rectangles and ovals
+    # follow ImageJ's own masks for them, which match [ceil(lo - 0.5), ceil(hi - 0.5)).
+    edge = _ceil_half if roi.kind in ("rect", "oval") else _round_half
+    c0, r0 = max(0, edge(x0)), max(0, edge(y0))
+    c1, r1 = min(w, edge(x1)), min(h, edge(y1))
+    if c0 >= c1 or r0 >= r1:
+        skipped.append(f"{name}: {OUTSIDE}")
+        return False
+    area = (c1 - c0) * (r1 - r0)
+    if area > work.area:
+        skipped.append(f"{name}: not drawn, the ROIs together cover too much of the image")
+        return False
+    try:
+        inside = _rasterize(roi, r0, r1, c0, c1, work.crossings)
+    except ValueError as exc:
+        skipped.append(f"{name}: {exc}")
+        return False
+    work.area -= area
+    if not inside.any():
+        skipped.append(f"{name}: {OUTSIDE}" if _partly_outside(box, w, h) else f"{name}: it covers no pixel centre")
+        return False
+    if _partly_outside(box, w, h):
+        clipped.append(name)
+    labels[r0:r1, c0:c1][inside] = value
+    return True
 
 
 def _present_ids(labels: np.ndarray, ids: list[int]) -> set[int]:
@@ -272,86 +290,231 @@ def _fill_even_odd(polygons: list[np.ndarray], r0: int, r1: int, c0: int, c1: in
     return (np.cumsum(diff).reshape(hh, ww + 1) > 0)[:, :ww]
 
 
-# ── composing an import with the mask ─────────────────────────────────────
-
-
-@dataclass
-class Composed:
-    labels: np.ndarray
-    # Imported ROIs that cover at least one pixel of an existing cell.
-    overlapped: int
-
-
-def compose(current: np.ndarray | None, imported: np.ndarray, mode: str) -> Composed:
-    """The whole mask after an import.
-
-    ``replace``: the imported labels, ids as imported. ``add``: imported ids
-    are offset by the mask's largest id and written over existing pixels
-    (the later ROI wins, as within the import). Raises ``ValueError`` when the
-    ids would pass :data:`MAX_LABEL`.
-    """
-    if mode == "replace" or current is None:
-        return Composed(imported, 0)
-    if mode != "add":
-        raise ValueError(f"unknown import mode {mode!r}")
-    offset = int(current.max()) if current.size else 0
-    top = int(imported.max()) if imported.size else 0
-    if offset + top > MAX_LABEL:
-        raise ValueError("The mask has no free cell ids left for these ROIs")
-    on = imported > 0
-    over = imported[on & (current > 0)]
-    overlapped = int(np.unique(over).size)
-    # The mask's own dtype when it holds the new ids, else int32 (which always does).
-    fits = current.dtype.kind in "iu" and np.iinfo(current.dtype).max >= offset + top
-    out = current.astype(current.dtype if fits else np.int32, copy=True)
-    out[on] = (imported[on].astype(np.int64) + offset).astype(out.dtype)
-    return Composed(out, overlapped)
-
-
 # ── the engine's import endpoint ──────────────────────────────────────────
 
 IMPORT_SUFFIXES = (".roi", ".zip")
 
 
+PLANE_NOTE = "only ROIs on the first plane, or on every plane, are imported"
+
+
+def plane_reason(roi: RoiShape) -> str | None:
+    """Why an ROI tied to another plane of a stack is not imported (the
+    editor edits one plane), or ``None``. ImageJ: ``position`` is the slice of
+    a plain stack, ``c``/``z``/``t`` the channel, slice and frame of a
+    hyperstack; 0 means "every plane", 1 the first."""
+    where = []
+    if roi.position > 1:
+        where.append(f"slice {roi.position}")
+    if roi.c > 1:
+        where.append(f"channel {roi.c}")
+    if roi.z > 1:
+        where.append(f"slice {roi.z}")
+    if roi.t > 1:
+        where.append(f"frame {roi.t}")
+    if not where:
+        return None
+    return f"drawn on {', '.join(dict.fromkeys(where))} of a stack, not on this image ({PLANE_NOTE})"
+
+
 @dataclass
-class StagedImport:
-    staged_path: Path
-    n_rois: int
+class ImportPlan:
+    """What an import does to the mask, before anything is applied.
+
+    ROIs fall in one of: ``unchanged`` (``Cell_<id>`` whose geometry is
+    exactly what CellQuant last wrote for that cell, which is in the mask: the
+    cell is left exactly as it is), ``changed`` (``Cell_<id>`` of a cell in the
+    mask, drawn differently: the cell is redrawn from the ROI under its id),
+    ``new`` (anything else: a cell from the ROI, under its ``Cell_<id>`` when
+    that id is free, else a new id above the mask's largest) and ``skipped``
+    (``"<name>: <reason>"``). ``removed``: cells of the mask with no ROI in
+    the file (``replace`` only). ``losing``: cells of the mask that end with
+    fewer pixels (removed ones included).
+    """
+    labels: np.ndarray
+    unchanged: list[str]
+    changed: list[str]
+    new: list[str]
     skipped: list[str]
     clipped: list[str]
+    removed: list[int]
+    losing: list[int]
+    # New ROIs that cover pixels of existing cells.
     overlapped: int
+    off_plane: int
+
+    @property
+    def n_rois(self) -> int:
+        return len(self.unchanged) + len(self.changed) + len(self.new)
+
+
+def plan_import(path: Path, current: np.ndarray, mode: str,
+                known: dict[int, str] | None = None) -> ImportPlan:
+    """Read the ROI file at ``path`` one ROI at a time and work out the mask
+    after importing it into ``current`` (``replace`` or ``add``).
+
+    ``known``: ``{cell id: geometry digest}`` of what CellQuant last wrote
+    into this image's RoiSet (:func:`cellquant.editor.roiset.cell_geometries`).
+    ``replace``: the mask becomes the unchanged cells as they are plus every
+    drawn ROI; ``add``: the mask keeps its cells, changed cells are redrawn
+    from their ROIs and new ROIs are added (a ROI wins the pixels it covers).
+    Raises ``ValueError`` (not an ROI file; no free ids) or ``OSError``.
+    """
+    if mode not in ("replace", "add"):
+        raise ValueError(f"unknown import mode {mode!r}")
+    known = known or {}
+    h, w = current.shape
+    ids = np.unique(current[current > 0])
+    present = set(int(v) for v in ids)
+    skipped: list[str] = []
+    clipped: list[str] = []
+    unchanged: list[tuple[str, int]] = []
+    drawn: list[tuple[str, int | None]] = []      # (name, Cell_<id> it names) per index 1..k
+    claimed: set[int] = set()
+    # Drawn ROIs by their index (1..k) in the order read; ids are given once all are read.
+    index = np.zeros((h, w), dtype=np.int32)
+    work = _Work(RASTER_BUDGET_FACTOR * max(1, h * w), [max(MAX_CROSSINGS_PER_ROI, CROSSINGS_PER_PIXEL * h * w)])
+    off_plane = 0
+    for name, roi in iter_roiset(path, skipped):
+        why = plane_reason(roi)
+        if why is not None:
+            skipped.append(f"{name}: {why}")
+            off_plane += 1
+            continue
+        m = _CELL_NAME.fullmatch(name)
+        cid = int(m.group(1)) if m else None
+        if cid is not None and not (1 <= cid <= MAX_LABEL):
+            cid = None
+        if cid is not None and cid in claimed:
+            cid = None                             # a second ROI of one name is a new cell
+        if cid is not None and cid in present and known.get(cid) == geometry_digest(roi):
+            unchanged.append((name, cid))
+            claimed.add(cid)
+            continue
+        if len(drawn) >= MAX_LABEL:
+            skipped.append(f"{name}: too many ROIs")
+            continue
+        if _draw_one(index, name, roi, len(drawn) + 1, work, skipped, clipped):
+            drawn.append((name, cid))
+            if cid is not None:
+                claimed.add(cid)
+        del roi
+
+    # Ids: a Cell_<id> keeps its id; every other ROI gets the next id above the
+    # mask's largest and every id the file names.
+    top = max([int(ids[-1]) if len(ids) else 0] + [c for _n, c in drawn if c is not None]
+              + [c for _n, c in unchanged])
+    lut = np.zeros(len(drawn) + 1, dtype=np.int64)
+    nxt = top
+    for k, (_name, cid) in enumerate(drawn, start=1):
+        if cid is None:
+            nxt += 1
+            lut[k] = nxt
+        else:
+            lut[k] = cid
+    if nxt > MAX_LABEL:
+        raise ValueError("The mask has no free cell ids left for these ROIs")
+
+    on = index > 0
+    shown = set(int(v) for v in np.unique(index[on]))
+    changed, new = [], []
+    for k, (name, cid) in enumerate(drawn, start=1):
+        if k not in shown:
+            skipped.append(f"{name}: covered entirely by later ROIs")
+        elif cid is not None and cid in present:
+            changed.append(name)
+        else:
+            new.append(name)
+    keep_ids = np.array(sorted(c for _n, c in unchanged), dtype=np.int64)
+    redrawn = np.array(sorted(int(lut[k]) for k, (_n, c) in enumerate(drawn, start=1)
+                              if c is not None and c in present), dtype=np.int64)
+    width_needed = max(nxt, int(ids[-1]) if len(ids) else 0)
+    fits = current.dtype.kind in "iu" and np.iinfo(current.dtype).max >= width_needed
+    out_dtype = current.dtype if fits else np.int32
+    if mode == "replace":
+        out = np.zeros((h, w), dtype=out_dtype)
+        if len(keep_ids):
+            keep = np.isin(current, keep_ids)
+            out[keep] = current[keep]
+            del keep
+    else:
+        out = current.astype(out_dtype, copy=True)
+        if len(redrawn):
+            out[np.isin(current, redrawn)] = 0
+    # New ROIs drawn over pixels of another existing cell.
+    both = on & (current > 0)
+    k_both = index[both]
+    over_k = set(np.unique(k_both[current[both] != lut[k_both]]).tolist())
+    del both, k_both
+    overlapped = sum(1 for k, (_n, c) in enumerate(drawn, start=1) if k in over_k and (c is None or c not in present))
+    out[on] = lut[index[on]].astype(out_dtype)
+    del index, on
+
+    # Cells of the mask that give up any of their pixels (moved, shrunk, covered or removed).
+    lost = current != out
+    lost &= current > 0
+    losing = [int(i) for i in np.unique(current[lost])]
+    del lost
+    after = set(int(v) for v in np.unique(out[out > 0]))
+    removed = [int(i) for i in ids.tolist() if int(i) not in after] if mode == "replace" else []
+    return ImportPlan(out, [n for n, _c in unchanged], changed, new, skipped, clipped,
+                      removed, losing, overlapped, off_plane)
+
+
+@dataclass
+class StagedImport:
+    # None for a preview (nothing staged).
+    staged_path: Path | None
+    plan: ImportPlan
+    # sha256 of the ROI file the plan was made from: an apply names it, so it
+    # applies exactly the file the person saw the summary of.
+    source_sha256: str
 
 
 # Largest mask an import may start from when the image has none yet (pixels).
 MAX_NEW_MASK_PIXELS = 1 << 31
 
 
-def stage_import(session, condition: str, base_name: str, kind: str, path: str, mode: str,
-                 fingerprint, shape: tuple[int, int] | None = None) -> StagedImport:
-    """Read the ROI file ``path``, draw it onto the committed mask's size,
-    combine it with the mask (``mode``, see :func:`compose`) and stage the
-    whole result for the editor, exactly as a Mask-menu operation is staged.
+def _sha256_of(path: Path) -> str:
+    import hashlib
 
-    400: the file is missing, unreadable or not ROIs, or no ROI in it can be
-    imported; tracked masks are refused like every edit. 409 (``Conflict``)
-    when the mask is not the file ``fingerprint`` names. ``fingerprint`` None
-    means the image has no mask file yet: the import starts from an empty
-    mask of ``shape`` (and a mask file that appeared meanwhile is a conflict).
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def stage_import(session, condition: str, base_name: str, kind: str, path: str, mode: str,
+                 fingerprint, shape: tuple[int, int] | None = None, *, dry_run: bool = False,
+                 expect_sha256: str | None = None) -> StagedImport:
+    """Read the ROI file ``path``, plan the import into the committed mask
+    (:func:`plan_import`, using what CellQuant last wrote into this image's
+    RoiSet to recognise unchanged cells) and, unless ``dry_run``, stage the
+    whole result for the editor exactly as a Mask-menu operation is staged.
+
+    400: the file is missing, unreadable or not ROIs, or nothing in it can be
+    imported, or (``expect_sha256``) it is not the file the preview was made
+    from; tracked masks are refused like every edit. 409 (``Conflict``) when
+    the mask is not the file ``fingerprint`` names. ``fingerprint`` None means
+    the image has no mask file yet: the import starts from an empty mask of
+    ``shape`` (and a mask file that appeared meanwhile is a conflict).
     Nothing is written to the project.
     """
     from fastapi import HTTPException
 
-    from cellquant.editor import commit, ops
+    from cellquant.editor import commit, ops, roiset
 
     src = Path(path)
     if not src.is_absolute() or src.suffix.lower() not in IMPORT_SUFFIXES:
         raise HTTPException(400, "Choose an ImageJ .roi file or a RoiSet .zip")
     if not src.is_file():
         raise HTTPException(400, f"{src.name} was not found")
+    if kind == "tracked":
+        raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
+    target = commit.target_path(session, condition, base_name, kind)
     if fingerprint is None:
-        if kind == "tracked":
-            raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
-        current = commit.fingerprint(commit.target_path(session, condition, base_name, kind))
+        current = commit.fingerprint(target)
         if current is not None:
             raise commit.Conflict(current)
         if shape is None or shape[0] < 1 or shape[1] < 1 or shape[0] * shape[1] > MAX_NEW_MASK_PIXELS:
@@ -360,20 +523,23 @@ def stage_import(session, condition: str, base_name: str, kind: str, path: str, 
     else:
         masks, _fp = ops.read_committed(session, condition, base_name, kind, fingerprint)
     try:
-        result = import_rois(src, masks.shape)
+        digest = _sha256_of(src)
+        if expect_sha256 is not None and digest != expect_sha256:
+            raise HTTPException(400, f"{src.name} changed since its summary was shown: import it again")
+        known = roiset.cell_geometries(roiset.roiset_path_for(target))
+        plan = plan_import(src, masks, mode, known)
     except OSError as exc:
         raise HTTPException(400, f"{src.name} cannot be read: {exc.strerror or exc}")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    if result.n_rois == 0:
-        why = "; ".join(result.skipped[:5]) or "the file holds no ROIs"
+    if plan.n_rois == 0:
+        why = "; ".join(plan.skipped[:5]) or "the file holds no ROIs"
         raise HTTPException(400, f"No ROI in {src.name} could be imported ({why})")
-    try:
-        composed = compose(masks, result.labels, mode)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    out = ops._editor_dtype(np.ascontiguousarray(composed.labels), masks.dtype)
-    overlapped = composed.overlapped
-    del masks, composed
+    if dry_run:
+        plan.labels = np.zeros((0, 0), np.int32)          # the preview needs only the summary
+        return StagedImport(None, plan, digest)
+    out = ops._editor_dtype(np.ascontiguousarray(plan.labels), masks.dtype)
+    del masks
+    plan.labels = np.zeros((0, 0), np.int32)
     staged = ops.write_staged(out)
-    return StagedImport(staged, result.n_rois, result.skipped, result.clipped, overlapped)
+    return StagedImport(staged, plan, digest)

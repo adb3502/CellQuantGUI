@@ -16,7 +16,8 @@ from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
 from cellquant.api.schemas.editor import CellFlagsResponse
-from cellquant.api.schemas.editor import ImportRoisRequest, ImportRoisResponse, RoisetRequest, RoisetResponse
+from cellquant.api.schemas.editor import (IMPORT_LIST_MAX, ImportRoisRequest, ImportRoisResponse, RoisetRequest,
+                                          RoisetResponse)
 from cellquant.auth.current import get_current_login
 from cellquant.auth.database import get_user_by_username, log_activity
 from cellquant.editor import commit as commit_mod
@@ -184,10 +185,19 @@ def import_rois(session_id: str, body: ImportRoisRequest):
     try:
         staged = roi_import.stage_import(session, body.condition, body.base_name, body.kind,
                                          body.path, body.mode, body.fingerprint,
-                                         shape=(body.height, body.width) if body.height and body.width else None)
+                                         shape=(body.height, body.width) if body.height and body.width else None,
+                                         dry_run=body.dry_run, expect_sha256=body.expect_sha256)
     except commit_mod.Conflict as exc:
         current = exc.current.model_dump() if exc.current is not None else None
         return JSONResponse(status_code=409, content={"detail": str(exc), "current": current})
-    return ImportRoisResponse(staged_path=str(staged.staged_path), n_rois=staged.n_rois,
-                              skipped=staged.skipped, clipped=staged.clipped,
-                              overlapped=staged.overlapped)
+    p, cap = staged.plan, IMPORT_LIST_MAX
+    return ImportRoisResponse(
+        staged_path=str(staged.staged_path) if staged.staged_path is not None else None,
+        source_sha256=staged.source_sha256, n_rois=p.n_rois,
+        n_unchanged=len(p.unchanged), unchanged=p.unchanged[:cap],
+        n_changed=len(p.changed), changed=p.changed[:cap],
+        n_new=len(p.new), new=p.new[:cap],
+        n_removed=len(p.removed), removed=p.removed[:cap],
+        n_losing=len(p.losing), losing=p.losing[:cap],
+        n_skipped=len(p.skipped), skipped=p.skipped[:cap], off_plane=p.off_plane,
+        clipped=p.clipped[:cap], overlapped=p.overlapped)

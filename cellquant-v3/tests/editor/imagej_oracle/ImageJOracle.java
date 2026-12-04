@@ -49,6 +49,14 @@ public class ImageJOracle {
             try (PrintWriter out = writer(args[2])) {
                 for (File f : files) readFile(f, out);
             }
+        } else if (args.length == 3 && args[0].equals("attributes")) {
+            File dir = new File(args[1]);
+            dir.mkdirs();
+            File zip = new File(dir, "attributes RoiSet.zip");
+            writeZip(zip, attributes());
+            try (PrintWriter out = writer(args[2])) {
+                readFile(zip, out);
+            }
         } else if (args.length == 5 && args[0].equals("fuzz")) {
             File dir = new File(args[1]);
             dir.mkdirs();
@@ -58,7 +66,7 @@ public class ImageJOracle {
                 readFile(zip, out);
             }
         } else {
-            System.err.println("usage: read <out.jsonl> <files...> | write <dir> <out.jsonl> | fuzz <dir> <out.jsonl> <seed> <n>");
+            System.err.println("usage: read <out.jsonl> <files...> | write <dir> <out.jsonl> | attributes <dir> <out.jsonl> | fuzz <dir> <out.jsonl> <seed> <n>");
             System.exit(2);
         }
     }
@@ -154,6 +162,43 @@ public class ImageJOracle {
             else s.append(c);
         }
         return s.append('"').toString();
+    }
+
+    /**
+     * ROIs whose outline or plane depends on attributes beyond their points: a
+     * spline-fitted polygon, a rounded rectangle, a rotated rectangle, and ROIs
+     * tied to a stack slice or a hyperstack channel / slice / frame (and to the
+     * first plane). Saved only as <dir>/attributes RoiSet.zip.
+     */
+    static List<Roi> attributes() {
+        List<Roi> r = new ArrayList<>();
+        PolygonRoi spline = new PolygonRoi(new int[]{10, 40, 52, 20}, new int[]{10, 6, 40, 46}, 4, Roi.POLYGON);
+        spline.fitSpline();
+        r.add(named(spline, "spline fitted"));
+        Roi rounded = new Roi(60, 10, 30, 20);
+        rounded.setCornerDiameter(10);
+        r.add(named(rounded, "rounded rectangle"));
+        r.add(named(new RotatedRectRoi(100, 20, 140, 50, 15), "rotated rectangle"));
+        Roi slice3 = new PolygonRoi(new int[]{10, 30, 20}, new int[]{60, 60, 80}, 3, Roi.POLYGON);
+        slice3.setPosition(3);
+        r.add(named(slice3, "on slice 3"));
+        Roi slice1 = new Roi(40, 60, 10, 10);
+        slice1.setPosition(1);
+        r.add(named(slice1, "on slice 1"));
+        Roi c2 = new Roi(60, 60, 10, 10);
+        c2.setPosition(2, 1, 1);
+        r.add(named(c2, "on channel 2"));
+        Roi z2 = new Roi(80, 60, 10, 10);
+        z2.setPosition(1, 2, 1);
+        r.add(named(z2, "on z 2"));
+        Roi t5 = new Roi(100, 60, 10, 10);
+        t5.setPosition(1, 1, 5);
+        r.add(named(t5, "on frame 5"));
+        Roi first = new Roi(120, 60, 10, 10);
+        first.setPosition(1, 1, 1);
+        r.add(named(first, "on the first plane"));
+        r.add(named(new Roi(140, 60, 10, 10), "on every plane"));
+        return r;
     }
 
     /** The ROI kinds, made with ImageJ's classes. Every name is unique. */
