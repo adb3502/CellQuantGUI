@@ -28,6 +28,7 @@
 	import { apiErrorMessage, getCellFlags } from '$api/client';
 	import { showToast } from '$stores/toast';
 	import CellList from '$components/editor/CellList.svelte';
+	import StaleBanner from '$components/editor/StaleBanner.svelte';
 	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
 	import {
 		cellOrder, deepLinkStep, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
@@ -294,6 +295,14 @@
 		});
 	});
 
+	/** The stale banner's Update finished: the open image's flags describe the new results. */
+	function afterResultsUpdate() {
+		const h = get(editor).handle;
+		if (h !== null && $sessionId && $selectedCondition && selectedImage) {
+			void loadFlags(h, $sessionId, $selectedCondition, selectedImage);
+		}
+	}
+
 	async function loadFlags(h: number, sid: string, cond: string, base: string) {
 		try {
 			const r = await getCellFlags(sid, cond, base);
@@ -556,6 +565,14 @@
 			<div class="editor-main">
 				{#if selectedImage && $sessionId && $selectedCondition}
 					<KindSwitcher bind:this={switcherRef} {kind} onSwitch={switchKind} />
+				{/if}
+				{#if $sessionId}
+					<!-- Results out of date after edits (Task 10): Update measures just those images again. -->
+					<StaleBanner
+						kind={kind === 'video' || kind === 'tracked' ? 'video' : 'ctcf'}
+						sessionId={$sessionId}
+						onupdated={afterResultsUpdate}
+					/>
 				{/if}
 				<EditorToolbar
 					onAction={(a) => canvasRef?.runAction(a)}
