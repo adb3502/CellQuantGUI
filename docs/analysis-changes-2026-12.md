@@ -317,11 +317,17 @@ made a set of masks.
 
 - the mask files are named after your model, for example
   `..._masks_senescent_v2.tif` (the name of the model you picked);
-- the run log has a line like "pretrained model senescent_v2 not found, using
-  default model", or (since section 5) "model: Cellpose-SAM (was:
-  senescent_v2)";
+- the run log has a Cellpose warning "pretrained model ...\models\cpsam not
+  found, using default model" (Cellpose prints the Cellpose-SAM path there, not
+  your model's name, so look for it next to a run where you picked a fine-tuned
+  model), or (since section 5) "model: Cellpose-SAM (was: senescent_v2)";
 - in `results/analysis_runs.json`, the segmentation entry says
-  `"used": "cpsam"` and `"substituted": true` for the fine-tuned model's name.
+  `"used": "cpsam"` and `"substituted": true` for the fine-tuned model's name
+  (only output folders made with a test build from December 2026 have this
+  file; for older folders the mask file name above is the sign to look for).
+
+So: if a mask file carries the name of one of the lab's fine-tuned models and
+was made before this version, it was made by Cellpose-SAM.
 
 **Re-run?** Yes, if the run was meant to use a fine-tuned model: segment again
 with this version, then quantify again. Masks you edited by hand afterwards
