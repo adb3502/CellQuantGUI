@@ -521,12 +521,14 @@ def stage_import(session, condition: str, base_name: str, kind: str, path: str, 
             raise HTTPException(400, "The image's size is needed to import ROIs into an image without a mask")
         masks = np.zeros(shape, np.int32)
     else:
-        masks, _fp = ops.read_committed(session, condition, base_name, kind, fingerprint)
+        masks, read_fp = ops.read_committed(session, condition, base_name, kind, fingerprint)
     try:
         digest = _sha256_of(src)
         if expect_sha256 is not None and digest != expect_sha256:
             raise HTTPException(400, f"{src.name} changed since its summary was shown: import it again")
-        known = roiset.cell_geometries(roiset.roiset_path_for(target))
+        # Only a RoiSet written from this very mask says which ROIs are unchanged.
+        known = ({} if fingerprint is None else
+                 roiset.cell_geometries(roiset.roiset_path_for(target), read_fp.model_dump()))
         plan = plan_import(src, masks, mode, known)
     except OSError as exc:
         raise HTTPException(400, f"{src.name} cannot be read: {exc.strerror or exc}")

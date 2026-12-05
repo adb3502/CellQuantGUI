@@ -12,9 +12,13 @@ changed (a new size/mtime) and report a conflict instead of mixing old and new.
   was, unless the caller has the person's explicit, per-run permission.
 * :func:`write_hand_edit` (the legacy web mask tools, napari): a hand edit, so
   it is marked edited and stale like a commit.
+
+Both retire the ImageJ RoiSet beside the mask (:func:`cellquant.editor.roiset.retire_for_mask`):
+it describes cells that are gone.
 """
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -24,6 +28,8 @@ import numpy as np
 from cellquant.editor import state
 from cellquant.editor.commit import _target_lock
 from cellquant.editor.stale import is_edited, mask_path_of
+
+logger = logging.getLogger(__name__)
 
 # How long a write waits for another program's handle on the mask to close.
 WRITE_RETRY_SECONDS = 10.0
@@ -47,6 +53,18 @@ def _replace_with(path: Path, array) -> None:
         raise
 
 
+def _retire_roiset(path: Path) -> None:
+    """The RoiSet beside a mask this module just replaced describes the old
+    cells: remove it, or set it aside when someone changed it (M-IJ6). A
+    failure here is logged, never undoes the write: the import also refuses
+    to take a RoiSet written from another mask for current."""
+    from cellquant.editor import roiset
+    try:
+        roiset.retire_for_mask(path)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not retire the RoiSet beside %s", path.name, exc_info=True)
+
+
 def write_generated(session, kind: str, condition: str, base_name: str, array,
                     allow_edited: bool = False):
     """Replace the ``kind`` mask of this image with ``array``, unless it was
@@ -61,7 +79,9 @@ def write_generated(session, kind: str, condition: str, base_name: str, array,
         if not allow_edited and is_edited(session, [kind], condition, base_name):
             return None
         _replace_with(path, array)
-        return file_fp(path) or {"size": -1, "mtime_ns": -1}
+        fp = file_fp(path) or {"size": -1, "mtime_ns": -1}
+        _retire_roiset(path)
+        return fp
 
 
 def write_hand_edit(session, condition: str, base_name: str, array, login: str | None) -> None:
@@ -81,6 +101,7 @@ def write_hand_edit(session, condition: str, base_name: str, array, login: str |
             except Exception:  # noqa: BLE001 - the pending mark stays: edited and stale either way
                 pass
             raise
+        _retire_roiset(path)
     try:
         state.settle_save(session, "cell", condition, base_name, who)
     except Exception:  # noqa: BLE001 - the pending mark stays: edited and stale either way

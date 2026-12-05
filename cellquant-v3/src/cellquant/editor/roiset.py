@@ -274,11 +274,18 @@ def _set_aside(path: Path) -> None:
         pass
 
 
-def cell_geometries(roiset_path: Path) -> dict[int, str]:
+def cell_geometries(roiset_path: Path, fingerprint) -> dict[int, str]:
     """``{cell id: geometry digest}`` of the ROIs CellQuant last wrote into
-    the RoiSet at ``roiset_path`` (from its sidecar; ``{}`` when there is none
-    or it cannot be used). Read only."""
-    cells = _load_index(Path(roiset_path)).get("cells", {})
+    the RoiSet at ``roiset_path``, from its sidecar, only when that write was
+    made from the mask as it is now (the sidecar recorded this
+    ``fingerprint``). ``{}`` when there is no usable sidecar or it describes
+    another mask: after a re-segmentation the same ``Cell_<id>`` names other
+    cells, so an old ROI must never be taken for an unchanged current cell.
+    Read only."""
+    index = _load_index(Path(roiset_path))
+    if not index or index.get("fingerprint") != fingerprint:
+        return {}
+    cells = index.get("cells", {})
     out: dict[int, str] = {}
     for key, entry in cells.items():
         if isinstance(entry, dict) and isinstance(entry.get("geom"), str) and str(key).isdigit():
@@ -475,6 +482,42 @@ def _write_exclusive_then_replace(path: Path, data) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def retire_for_mask(mask_path: Path) -> Optional[Path]:
+    """The mask at ``mask_path`` was just replaced by something other than the
+    editor's commit (a re-segmentation, a video ROI pass, a hand edit made
+    outside the editor): the RoiSet beside it describes cells that no longer
+    exist, so it must never be opened or imported as current.
+
+    The sidecar is removed. The zip is removed when it is the very file
+    CellQuant wrote (its sha256 is the sidecar's: nothing of the person's is
+    in it); any other file at that name (saved over in Fiji, a link, a
+    folder) is renamed to ``<name>.outdated-<hex>`` beside it, which is not a
+    ``.zip`` (the import refuses it) and never follows a link. Returns where
+    it was set aside, or None. Called under the mask's write lock."""
+    roiset_path = roiset_path_for(Path(mask_path))
+    idx = index_path(roiset_path)
+    with _lock_for(roiset_path):
+        index = _load_index(roiset_path)
+        ours = bool(index) and _current_zip(roiset_path, index) is not None
+        if _plain_file(idx) is not None:
+            idx.unlink(missing_ok=True)
+        else:
+            _set_aside(idx)
+        try:
+            os.lstat(roiset_path)
+        except OSError:
+            return None
+        if ours and _plain_file(roiset_path) is not None:
+            roiset_path.unlink(missing_ok=True)
+            return None
+        aside = roiset_path.with_name(f"{roiset_path.name}.outdated-{secrets.token_hex(6)}")
+        try:
+            os.rename(roiset_path, aside)
+        except OSError:
+            return None
+        return aside
 
 
 def roiset_path_for(mask_path: Path) -> Path:

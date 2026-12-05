@@ -67,7 +67,7 @@ def test_own_roiset_back_unchanged_changes_nothing(tmp_path, mode):
     mask = lossy_mask()
     _mp, zp, report = write_own_roiset(tmp_path, mask)
     assert sorted(report.lossy_ids) == [7, 9]
-    plan = plan_import(zp, mask, mode, cell_geometries(zp))
+    plan = plan_import(zp, mask, mode, cell_geometries(zp, None))
     assert np.array_equal(plan.labels, mask), "the hole and the second piece stay, no new ids"
     assert plan.labels.dtype == mask.dtype
     assert sorted(plan.unchanged) == ["Cell_12", "Cell_3", "Cell_7", "Cell_9"]
@@ -97,7 +97,7 @@ def test_only_changed_and_new_rois_alter_the_mask(tmp_path):
     _mp, zp, _ = write_own_roiset(tmp_path, mask)
     square = roifile.ImagejRoi.frompoints(np.array([[100, 5], [115, 5], [115, 20], [100, 20]]), name="new one")
     back = _resaved_by_fiji(zp, tmp_path / "from fiji" / "RoiSet.zip", edit=("Cell_12", (0, 5)), add=[square])
-    plan = plan_import(back, mask, "replace", cell_geometries(zp))
+    plan = plan_import(back, mask, "replace", cell_geometries(zp, None))
     assert sorted(plan.unchanged) == ["Cell_3", "Cell_7", "Cell_9"]
     assert plan.changed == ["Cell_12"] and plan.new == ["new one"]
     out = plan.labels
@@ -112,9 +112,9 @@ def test_replace_reports_removed_and_losing_cells_add_keeps_them(tmp_path):
     mask = lossy_mask()
     _mp, zp, _ = write_own_roiset(tmp_path, mask)
     back = _resaved_by_fiji(zp, tmp_path / "from fiji" / "RoiSet.zip", drop=("Cell_3",))
-    plan = plan_import(back, mask, "replace", cell_geometries(zp))
+    plan = plan_import(back, mask, "replace", cell_geometries(zp, None))
     assert plan.removed == [3] and plan.losing == [3] and not (plan.labels == 3).any()
-    add = plan_import(back, mask, "add", cell_geometries(zp))
+    add = plan_import(back, mask, "add", cell_geometries(zp, None))
     assert np.array_equal(add.labels, mask) and add.removed == [] and add.losing == []
 
 
@@ -142,7 +142,7 @@ def test_sidecar_records_geometry_and_old_sidecars_still_reuse(tmp_path):
     np.save(mp, m2)
     report = write_roiset(mp, zp)
     assert report.reused == 3
-    assert set(cell_geometries(zp)) == {7, 9, 12}
+    assert set(cell_geometries(zp, None)) == {7, 9, 12}
 
 
 # ── I-IJ1: attributes ImageJ draws from, and planes ───────────────────────
