@@ -365,7 +365,7 @@
 		font-size: var(--cq-fs-md);
 	}
 	.field-input::placeholder {
-		color: var(--cq-faint);
+		color: var(--cq-faint-aa);
 	}
 	.field-input:focus-visible {
 		border-color: var(--cq-sel);

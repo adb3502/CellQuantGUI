@@ -77,7 +77,6 @@
 	.word {
 		font-size: 26px;
 		font-weight: 600;
-		letter-spacing: -0.01em;
 		color: var(--cq-ink);
 	}
 	.body {
