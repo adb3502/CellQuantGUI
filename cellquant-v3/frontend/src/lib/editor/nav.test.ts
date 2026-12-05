@@ -15,6 +15,8 @@ import {
 	carryDisplay,
 	cellNavAllowed,
 	cellOrder,
+	countPresent,
+	inOrder,
 	centreOnCell,
 	deepLinkStep,
 	deepLinkTarget,
@@ -90,6 +92,13 @@ describe('cells', () => {
 		const flags = new Set([3, 1]);
 		expect(cellOrder([cell(1, 9), cell(2), cell(3, 2)], 'area', flags, true).map((c) => c.id)).toEqual([3, 1]);
 		expect(cellOrder([cell(1), cell(2)], 'id', flags, false)).toHaveLength(2);
+	});
+
+	it('the id order of cells already in id order is the list itself: no copy, no sort', () => {
+		const cells = [cell(1), cell(4), cell(9)];
+		expect(cellOrder(cells, 'id', new Set(), false)).toBe(cells);
+		expect(countPresent(cells, [4, 5, 9])).toBe(2);
+		expect(countPresent([], [1])).toBe(0);
 	});
 
 	it('nextCell wraps both ways', () => {
@@ -467,5 +476,28 @@ describe('deepLinkStep: the page applies a link once per link and project, not w
 		expect(bad).toMatchObject({ do: 'message', message: 'Condition "cond A" has no image "nope".' });
 		const key = bad.do === 'message' ? bad.key : null;
 		expect(deepLinkStep(url('?condition=cond+A&base=nope'), project, 's1', key)).toEqual({ do: 'nothing' });
+	});
+});
+
+describe('inOrder', () => {
+	it('settles in the order handed in, whichever answers first', async () => {
+		const seq = inOrder();
+		let release!: (v: number) => void;
+		const slow = new Promise<number>((r) => (release = r));
+		const seen: number[] = [];
+		const a = seq(slow).then((v) => seen.push(v));
+		const b = seq(Promise.resolve(2)).then((v) => seen.push(v));
+		await Promise.resolve();
+		expect(seen).toEqual([]);
+		release(1);
+		await Promise.all([a, b]);
+		expect(seen).toEqual([1, 2]);
+	});
+
+	it('a failure does not hold up the next', async () => {
+		const seq = inOrder();
+		const a = seq(Promise.reject(new Error('x')));
+		await expect(a).rejects.toThrow('x');
+		await expect(seq(Promise.resolve(3))).resolves.toBe(3);
 	});
 });

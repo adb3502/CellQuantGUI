@@ -5,7 +5,7 @@ const { pickExactMock } = vi.hoisted(() => ({ pickExactMock: vi.fn() }));
 vi.mock('./core', () => ({ pickExact: pickExactMock }));
 
 import type { EditResult, LabelPatch, OpenInfo, Tile } from './protocol';
-import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
+import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_HIDDEN, FLAG_SELECTED } from './renderer';
 import { hashColor } from './display';
 import {
 	addIndexPairs,
@@ -13,7 +13,9 @@ import {
 	clearSelection,
 	editBlockedReason,
 	editor,
+	hideOptimistically,
 	idToIndex,
+	isHidden,
 	indexToId,
 	pickAt,
 	pickCoarse,
@@ -23,7 +25,9 @@ import {
 	setCells,
 	setIndexSink,
 	setOpened,
-	tileCache
+	tileCache,
+	unhide,
+	updateCells
 } from './state';
 import { tileKey } from './tilecache';
 
@@ -113,6 +117,31 @@ describe('editor state', () => {
 		const [indices, rgba] = last as [Uint32Array, Uint8Array];
 		expect([...indices].sort()).toEqual([1, 2, 3]);
 		for (let k = 0; k < indices.length; k++) expect(rgba[k * 4 + 3] & FLAG_SELECTED).toBe(0);
+	});
+
+	it('a delete hides its cells at once and unhide shows what the tiles say', () => {
+		const sink = { setIndexState: vi.fn() };
+		setIndexSink(sink);
+		addIndexPairs([
+			[1, 11],
+			[2, 22]
+		]);
+		select(11, false);
+		hideOptimistically([11, 99]); // 99 has no index: nothing to draw
+		let [indices, rgba] = sink.setIndexState.mock.calls.at(-1)! as [Uint32Array, Uint8Array];
+		expect([...indices]).toEqual([1]);
+		expect(rgba[3] & FLAG_HIDDEN).toBe(FLAG_HIDDEN);
+		expect(rgba[3] & FLAG_SELECTED).toBe(FLAG_SELECTED);
+		expect(isHidden(11)).toBe(true);
+		// Every later push (a selection change, a full refresh) keeps it hidden.
+		const all = refreshIndexState();
+		expect(all.rgba[[...all.indices].indexOf(1) * 4 + 3] & FLAG_HIDDEN).toBe(FLAG_HIDDEN);
+		expect(all.rgba[[...all.indices].indexOf(2) * 4 + 3] & FLAG_HIDDEN).toBe(0);
+		unhide([11, 22]); // 22 was never hidden: not pushed
+		[indices, rgba] = sink.setIndexState.mock.calls.at(-1)! as [Uint32Array, Uint8Array];
+		expect([...indices]).toEqual([1]);
+		expect(rgba[3] & FLAG_HIDDEN).toBe(0);
+		expect(isHidden(11)).toBe(false);
 	});
 
 	it('pickAt reads a cached level-0 label tile without asking Rust', async () => {
@@ -241,7 +270,8 @@ describe('applyEditResult', () => {
 		setIndexSink(sink);
 		select(3, false);
 		select(9, true);
-		tileCache.put(tileKey(0, 1, 0, 0), labelTile(1, 0, 0, 300, 175, 2));
+		const coarse = labelTile(1, 0, 0, 512, 350, 2);
+		tileCache.put(tileKey(0, 1, 0, 0), coarse);
 		tileCache.put(tileKey(0, 0, 0, 0), labelTile(0, 0, 0, 512, 512, 2));
 		const patched: LabelPatch[] = [];
 
@@ -253,7 +283,10 @@ describe('applyEditResult', () => {
 			[0, 0],
 			[1, 0]
 		]);
-		expect(tileCache.has(tileKey(0, 1, 0, 0))).toBe(false); // the coarse tile is dropped, to be refetched
+		// The coarse tile is kept and patched from the level-0 patch (no refetch): level-1 pixels
+		// (1, 0) and (2, 0) sample level-0 (2, 0) and (4, 0), both now index 1; (3, 0) samples (6, 0).
+		expect(tileCache.has(tileKey(0, 1, 0, 0))).toBe(true);
+		expect([...coarse.data.subarray(1 * 514 + 2, 1 * 514 + 5)]).toEqual([1, 1, 2]);
 		expect(tileCache.has(tileKey(0, 0, 0, 0))).toBe(true);
 		const s = get(editor);
 		expect(s.cells?.max_id).toBe(70_000);
@@ -292,6 +325,51 @@ describe('applyEditResult', () => {
 		);
 		expect(get(editor).cells).toBe(before);
 		expect([...get(editor).selection]).toEqual([3]);
+	});
+});
+
+describe('updateCells', () => {
+	const cell = (id: number, area = id) => ({ id, index: id, area, bbox: [0, 0, 1, 1] as [number, number, number, number] });
+
+	it('gives what a rebuild and sort by id gives, for random edits', () => {
+		let seed = 3;
+		const rand = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;
+		for (let trial = 0; trial < 200; trial++) {
+			const ids = [...new Set(Array.from({ length: rand(40) }, () => 1 + rand(80)))].sort((a, b) => a - b);
+			const cells = ids.map((id) => cell(id));
+			const removed = new Set(Array.from({ length: rand(4) }, () => 1 + rand(80)));
+			const changed = Array.from({ length: rand(5) }, () => cell(1 + rand(90), 1000 + rand(50))).filter((c) => !removed.has(c.id));
+			const byId = new Map(cells.map((c) => [c.id, c]));
+			for (const id of removed) byId.delete(id);
+			for (const c of changed) byId.set(c.id, c);
+			const want = [...byId.values()].sort((a, b) => a.id - b.id);
+			expect(updateCells(cells, removed, changed), `trial ${trial}`).toEqual(want);
+		}
+	});
+
+	it('keeps the untouched cells as they were (the same objects)', () => {
+		const cells = [cell(1), cell(2), cell(3)];
+		const out = updateCells(cells, new Set([2]), [cell(5, 9)]);
+		expect(out.map((c) => c.id)).toEqual([1, 3, 5]);
+		expect(out[0]).toBe(cells[0]);
+	});
+
+	it('a whole-image edit (hundreds of touched cells) gives the same list as a rebuild', () => {
+		const cells = Array.from({ length: 2000 }, (_, i) => cell(2 * i + 1));
+		const removed = new Set(Array.from({ length: 300 }, (_, i) => 6 * i + 1));
+		const changed = Array.from({ length: 300 }, (_, i) => cell(4 * i + 2, 7));
+		const byId = new Map(cells.map((c) => [c.id, c]));
+		for (const id of removed) byId.delete(id);
+		for (const c of changed) byId.set(c.id, c);
+		expect(updateCells(cells, removed, changed)).toEqual([...byId.values()].sort((a, b) => a.id - b.id));
+	});
+
+	it('updates a 100k-cell list in well under a frame', () => {
+		const cells = Array.from({ length: 100_000 }, (_, i) => cell(i + 1));
+		updateCells(cells, new Set([500]), [cell(100_001)]); // warm
+		const t0 = performance.now();
+		for (let k = 0; k < 20; k++) updateCells(cells, new Set([1000 + k]), [cell(2000 + k, 5), cell(200_000 + k)]);
+		expect((performance.now() - t0) / 20).toBeLessThan(4);
 	});
 });
 

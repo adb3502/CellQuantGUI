@@ -272,6 +272,20 @@ describe('ImageJMenu', () => {
 		expect(button('Open in Fiji')!.disabled).toBe(true);
 	});
 
+	it('closes on a press outside it (on the image), as the Mask menu does, and stays open for a press inside', () => {
+		mountMenu();
+		openMenu();
+		target.querySelector('#imagej-menu-panel')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		flushSync();
+		expect(target.querySelector('#imagej-menu-panel')).not.toBeNull();
+		const canvas = document.createElement('canvas');
+		document.body.appendChild(canvas);
+		canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		flushSync();
+		expect(target.querySelector('#imagej-menu-panel')).toBeNull();
+		canvas.remove();
+	});
+
 	it('closes on Escape and returns focus to its button', () => {
 		mountMenu();
 		openMenu();

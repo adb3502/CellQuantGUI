@@ -89,18 +89,55 @@ def _downsample(a: np.ndarray, dtype: str) -> np.ndarray:
     return (p + q + r + s) / np.float32(4)
 
 
-def _tile_bytes(a: np.ndarray, np_dtype: str) -> tuple[bytes, int, int]:
-    """The level's tiles as one row-major run of 512x512 slots."""
+def _write_level(path: Path, a: np.ndarray, np_dtype: str) -> tuple[int, int]:
+    """Write the level's tiles as one row-major run of 512x512 slots, one row of tiles at a time
+    (no copy of the whole level). Returns (cols, rows)."""
     h, w = a.shape
     rows, cols = -(-h // TILE), -(-w // TILE)
-    padded = np.zeros((rows * TILE, cols * TILE), dtype=np_dtype)
-    padded[:h, :w] = a
-    tiles = padded.reshape(rows, TILE, cols, TILE).transpose(0, 2, 1, 3)
-    return np.ascontiguousarray(tiles).tobytes(), cols, rows
+    strip = np.zeros((TILE, cols * TILE), dtype=np_dtype)
+    with open(path, "wb") as f:
+        for r in range(rows):
+            part = a[r * TILE:(r + 1) * TILE]
+            strip[:] = 0
+            strip[: part.shape[0], :w] = part
+            f.write(np.ascontiguousarray(strip.reshape(TILE, cols, TILE).transpose(1, 0, 2)).data)
+    return cols, rows
+
+
+def _u16_auto_limits(img: np.ndarray) -> tuple[float, float]:
+    """`imagej_auto_limits` of a uint16 plane from its histogram: the same numbers (numpy's linear
+    percentile, from the order statistics the cumulative histogram gives) without a float64 copy and
+    a sort of every pixel (5 s and 2 GB for a 16k plane; this is about 0.5 s)."""
+    flat = img.reshape(-1)
+    n = flat.size
+    cdf = np.cumsum(np.bincount(flat, minlength=1 << 16))
+
+    def order_stat(k: int) -> float:  # the k-th smallest pixel (0-based)
+        return float(np.searchsorted(cdf, k, side="right"))
+
+    def percentile(q: float) -> float:
+        pos = q / 100.0 * (n - 1)
+        lo = int(np.floor(pos))
+        a = order_stat(lo)
+        if lo + 1 >= n:
+            return a
+        b = order_stat(lo + 1)
+        # numpy's linear interpolation (its _lerp): a + (b - a) * t, from the other end when t >= 0.5.
+        t = pos - lo
+        d = b - a
+        return float(b - d * (1 - t)) if t >= 0.5 else float(a + d * t)
+
+    p_low, p_high = percentile(0.35), percentile(99.65)
+    if p_high <= p_low:
+        nz = np.flatnonzero(cdf)
+        p_low, p_high = float(nz[0]), float(np.searchsorted(cdf, n - 1, side="right"))
+    return p_low, p_high
 
 
 def _display_limits(img: np.ndarray) -> tuple[float, float]:
     """ImageJ auto limits over the finite pixels (NaN/inf would poison meta.json)."""
+    if img.dtype == np.uint16 and img.size:
+        return _u16_auto_limits(img)
     if img.dtype.kind == "f":
         finite = img[np.isfinite(img)]
         if finite.size == 0:
@@ -138,8 +175,7 @@ def write_pyramid(img: np.ndarray, dest: Path, source: str) -> dict:
     levels = []
     n = 0
     while True:
-        data, cols, rows = _tile_bytes(level, np_dtype)
-        (dest / f"L{n}.bin").write_bytes(data)
+        cols, rows = _write_level(dest / f"L{n}.bin", level, np_dtype)
         h, w = level.shape
         levels.append({"width": w, "height": h, "cols": cols, "rows": rows})
         if max(h, w) <= TILE:

@@ -136,6 +136,40 @@ export function tilesForView(v: Viewport, grid: ImageGrid, layers: number[], mar
 }
 
 /**
+ * The tiles of `needed` to fetch now: those not held (`held`), and while the
+ * zoom is still changing (`settling`) only the coarsest level's, so a zoom
+ * does not stream every level it passes through.
+ */
+export function tilesToFetch(needed: readonly TileReq[], held: (r: TileReq, i: number) => boolean, settling: boolean, coarsest: number): TileReq[] {
+	return needed.filter((r, i) => !held(r, i) && (!settling || r.level === coarsest));
+}
+
+/**
+ * `reqs` in batches of at most `maxBytes` (by `bytesOf`; a request larger than
+ * that is a batch of its own), at most `slots` batches (the rest wait for a
+ * batch in flight to land).
+ */
+export function takeBatches<T>(reqs: readonly T[], bytesOf: (r: T) => number, maxBytes: number, slots: number): T[][] {
+	const out: T[][] = [];
+	let batch: T[] = [];
+	let bytes = 0;
+	for (const r of reqs) {
+		if (out.length >= slots) break;
+		const b = bytesOf(r);
+		if (batch.length && bytes + b > maxBytes) {
+			out.push(batch);
+			batch = [];
+			bytes = 0;
+			if (out.length >= slots) break;
+		}
+		batch.push(r);
+		bytes += b;
+	}
+	if (batch.length && out.length < slots) out.push(batch);
+	return out;
+}
+
+/**
  * A pointer position in canvas device pixels. The scale is the canvas's own
  * backing size over its on-screen size, not `devicePixelRatio`, which can
  * change (another monitor) before the backing store is resized.

@@ -108,6 +108,8 @@ export interface SaveEvent {
 	message: string | null;
 	/** When the store last saved (ISO 8601). */
 	saved_at: string | null;
+	/** While saving: the percentage of the file written (100: written, being committed). */
+	progress?: number;
 }
 
 export interface MaskFingerprint {
@@ -355,6 +357,58 @@ export function decodeEditResult(buf: ArrayBuffer): EditResult {
 		off = start + bytes;
 	}
 	return { meta, patches };
+}
+
+/**
+ * What an edit's level-0 patches change in the coarser label tile
+ * `(level, ctx, cty)` (`level` ≥ 1), as patches of that tile in its apron
+ * coordinates. Level n's pixel (x, y) is level 0's pixel (x·2ⁿ, y·2ⁿ)
+ * (`labels.rs`), so the new values are in the patches already and the tile
+ * needs no refetch. Only each patch's own-tile pixels are read: its apron
+ * part repeats a neighbour's own pixels, which that neighbour's patch has.
+ */
+export function coarsePatches(
+	patches: readonly LabelPatch[],
+	level: number,
+	ctx: number,
+	cty: number,
+	imgW: number,
+	imgH: number,
+	tile: number
+): LabelPatch[] {
+	const s = 2 ** level;
+	const lw = Math.ceil(imgW / s);
+	const lh = Math.ceil(imgH / s);
+	const [cw, ch] = [Math.min(tile, lw - ctx * tile), Math.min(tile, lh - cty * tile)];
+	if (cw <= 0 || ch <= 0) return [];
+	// The coarse tile's apron grid, in level-n pixels, within the level.
+	const [ex0, ex1] = [Math.max(ctx * tile - 1, 0), Math.min(ctx * tile + cw + 1, lw)];
+	const [ey0, ey1] = [Math.max(cty * tile - 1, 0), Math.min(cty * tile + ch + 1, lh)];
+	const out: LabelPatch[] = [];
+	for (const p of patches) {
+		const [w0, h0] = [Math.min(tile, imgW - p.tx * tile), Math.min(tile, imgH - p.ty * tile)];
+		// The patch's own-tile part, in level-0 image pixels [gx0, gx1) × [gy0, gy1).
+		const [ox, oy] = [p.tx * tile - 1, p.ty * tile - 1]; // image pixel of apron (0, 0)
+		const gx0 = ox + Math.max(p.x, 1);
+		const gx1 = ox + Math.min(p.x + p.w, w0 + 1);
+		const gy0 = oy + Math.max(p.y, 1);
+		const gy1 = oy + Math.min(p.y + p.h, h0 + 1);
+		if (gx0 >= gx1 || gy0 >= gy1) continue;
+		// Level-n pixels sampling inside it, within the coarse tile's apron grid.
+		const x0 = Math.max(Math.ceil(gx0 / s), ex0);
+		const x1 = Math.min(Math.ceil(gx1 / s), ex1);
+		const y0 = Math.max(Math.ceil(gy0 / s), ey0);
+		const y1 = Math.min(Math.ceil(gy1 / s), ey1);
+		if (x0 >= x1 || y0 >= y1) continue;
+		const data = new Uint32Array((x1 - x0) * (y1 - y0));
+		let k = 0;
+		for (let y = y0; y < y1; y++) {
+			const row = (y * s - oy - p.y) * p.w - ox - p.x;
+			for (let x = x0; x < x1; x++) data[k++] = p.data[row + x * s];
+		}
+		out.push({ tx: ctx, ty: cty, x: x0 - ctx * tile + 1, y: y0 - cty * tile + 1, w: x1 - x0, h: y1 - y0, data });
+	}
+	return out;
 }
 
 /** Write a patch into a cached level-0 label tile (which has a 1-pixel apron). */

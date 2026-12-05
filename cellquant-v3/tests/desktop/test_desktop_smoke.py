@@ -1,316 +1,42 @@
-"""End-to-end smoke test of the desktop app: the real Tauri shell, its Python engine, the real UI.
+r"""End-to-end smoke test of the desktop app: the real Tauri shell, its Python engine, the real UI.
 
-Slow (`pytest -m slow tests/desktop/test_desktop_smoke.py`). It launches the *debug build* of the shell,
-so build that first (this embeds the frontend, which a plain `cargo build` does not):
+Slow (`pytest -m slow tests/desktop/test_desktop_smoke.py`). It launches the *debug build* of the shell
+(or CELLQUANT_APP_EXE), so build that first (this embeds the frontend, which a plain `cargo build` does not):
 
-    cd desktop && npm run tauri build -- --debug --no-bundle      # -> src-tauri\\target\\debug\\CellQuant.exe
+    cd desktop && npm run tauri build -- --debug --no-bundle      # -> src-tauri\target\debug\CellQuant.exe
 
-and it needs no other CellQuant window open (the app is single-instance).
+and it needs no other CellQuant window open (the app is single-instance; CELLQUANT_WAIT_FOR_SLOT=<seconds>
+waits for one to close).
 
-Everything the app writes goes to a temp directory: the shell is pointed at it through CELLQUANT_DATA_DIR,
-CELLQUANT_LOG_DIR and CELLQUANT_CACHE_DIR, the WebView2 profile through WEBVIEW2_USER_DATA_FOLDER, and the
-engine is the development interpreter (CELLQUANT_DEV_PYTHON / CELLQUANT_DEV_SRC), so nothing under
-%ProgramData%\\CellQuant or %LOCALAPPDATA%\\CellQuant is touched. The UI is driven over the Chrome DevTools
-Protocol that WebView2 exposes with --remote-debugging-port (a minimal client on `websockets`, no Playwright).
-The datasets the tests analyse are always copies in the temp directory.
+The harness (launching, the DevTools client, input helpers) is `harness.py`; the fixtures (`app`,
+`project`, `dataset`, `fresh_app`) are in `conftest.py`. Everything the app writes goes to a temp
+directory, and the datasets the tests analyse are always copies in the temp directory.
 """
 import ctypes
 import importlib.util
-import itertools
 import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
-import urllib.request
 from ctypes import wintypes
 from pathlib import Path
 
 import pytest
 
-PROJECT = Path(__file__).resolve().parents[2]
-EXE = PROJECT / "desktop" / "src-tauri" / "target" / "debug" / "CellQuant.exe"
-MODELS = PROJECT / "dist" / "models"
-BUILD = r"cd desktop && npm run tauri build -- --debug --no-bundle  (builds the frontend and src-tauri\target\debug\CellQuant.exe)"
-
-try:
-    import psutil
-    from websockets.sync.client import connect as ws_connect
-except ImportError as missing:  # the reference venv has both
-    psutil = ws_connect = None
-    DRIVER_MISSING = f"needs {missing.name} (pip install psutil websockets)"
-else:
-    DRIVER_MISSING = None
-
-
-def _stale() -> str | None:
-    """Why the debug exe is older than what it is built from (every shell source, its manifest and
-    config, and the frontend build it embeds), or None."""
-    tauri = PROJECT / "desktop" / "src-tauri"
-    inputs = [*(tauri / "src").rglob("*.rs"), tauri / "Cargo.toml", tauri / "tauri.conf.json", tauri / "build.rs",
-              *(PROJECT / "frontend" / "build").rglob("*")]
-    newest = max(p.stat().st_mtime for p in inputs if p.is_file())
-    return f"{EXE.name} is older than the shell sources: rebuild: {BUILD}" if EXE.stat().st_mtime < newest else None
-
+from tests.desktop.harness import (
+    ADMIN, BUILD, CHANNEL_SUFFIX, DRIVER_MISSING, EXE, PROJECT, SAVE_STATE, App, _capture, _click_image, _create_admin,
+    _client_point, _dismiss_tour, _drag_image, _key, _press, _rust_pick, _screen_point, _sign_in, _window_titles, copy_subset, psutil,
+)
 
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(sys.platform != "win32", reason="the desktop app is Windows-only"),
     pytest.mark.skipif(DRIVER_MISSING is not None, reason=DRIVER_MISSING or ""),
-    pytest.mark.skipif(not EXE.exists(), reason=f"build the debug app first: {BUILD}"),
+    pytest.mark.skipif(not EXE.exists(), reason=f"build the app first: {BUILD}"),
 ]
-
-ADMIN = {"username": "smoke-admin", "email": "smoke@example.com", "password": "smoke-pass-123"}
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _window_titles(pid: int) -> list[str]:
-    """Titles of the visible top-level windows of a process."""
-    user32 = ctypes.windll.user32
-    titles = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def visit(hwnd, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(hwnd):
-            buf = ctypes.create_unicode_buffer(256)
-            user32.GetWindowTextW(hwnd, buf, 256)
-            titles.append(buf.value)
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return titles
-
-
-class Page:
-    """A page in the app's webview, driven over the DevTools protocol."""
-
-    def __init__(self, ws_url: str):
-        # max_queue=None: the client must keep reading while a test does other work for minutes (the
-        # baseline capture). With the default bound (16 messages) it stops reading once the app's own
-        # traffic (the status poll, ~1 CDP event a second) fills the queue, so it never sees the
-        # keepalive pong and drops the connection ("keepalive ping timeout") under the next test.
-        self.ws = ws_connect(ws_url, max_size=None, max_queue=None)
-        self._ids = itertools.count(1)
-        self.events: list[dict] = []
-        for domain in ("Runtime.enable", "Page.enable", "Log.enable", "Network.enable"):
-            self.call(domain)
-
-    def call(self, method: str, **params):
-        ident = next(self._ids)
-        self.ws.send(json.dumps({"id": ident, "method": method, "params": params}))
-        while True:
-            message = json.loads(self.ws.recv(timeout=60))
-            if message.get("id") == ident:
-                if "error" in message:
-                    raise RuntimeError(f"{method}: {message['error']}")
-                return message["result"]
-            self.events.append(message)
-
-    def pump(self, seconds: float):
-        """Collect events for a while."""
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            try:
-                self.events.append(json.loads(self.ws.recv(timeout=max(0.05, end - time.monotonic()))))
-            except TimeoutError:
-                return
-
-    def eval(self, expression: str):
-        # Not Python's eval(): sends a JS expression, written in this test file, to the app's own
-        # webview (Runtime.evaluate) to read or drive the UI under test.
-        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
-        if "exceptionDetails" in result:
-            raise RuntimeError(f"{expression[:80]}: {result['exceptionDetails'].get('exception', {}).get('description')}")
-        return result["result"].get("value")
-
-    def wait_for(self, expression: str, what: str, timeout: float = 60):
-        """Poll a JS expression until it is truthy; returns its value."""
-        end = time.monotonic() + timeout
-        value = None
-        while time.monotonic() < end:
-            try:
-                value = self.eval(expression)
-            except RuntimeError:
-                value = None  # the page is between documents
-            if value:
-                return value
-            time.sleep(0.25)
-        raise AssertionError(f"timed out after {timeout:.0f} s waiting for {what}; page text: {self.text()[:300]!r}")
-
-    def text(self) -> str:
-        try:
-            return self.eval("document.body ? document.body.innerText : ''") or ""
-        except RuntimeError:
-            return ""
-
-    def fill(self, selector: str, value: str):
-        """Type into an input the way Svelte's bind:value hears it."""
-        self.eval(
-            "(() => { const el = document.querySelector(%s); if (!el) throw new Error('no ' + %s);"
-            " Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, %s);"
-            " el.dispatchEvent(new Event('input', {bubbles: true})); })()"
-            % (json.dumps(selector), json.dumps(selector), json.dumps(value))
-        )
-
-    def click_text(self, selector: str, text: str):
-        """Click the first enabled element matching `selector` whose text starts with `text`."""
-        self.eval(
-            "(() => { const el = [...document.querySelectorAll(%s)].find(e => e.innerText.trim().startsWith(%s) && !e.disabled);"
-            " if (!el) throw new Error('no enabled ' + %s + ' with ' + %s); el.click(); })()"
-            % tuple(json.dumps(x) for x in (selector, text, selector, text))
-        )
-
-    def responses(self, pattern: str) -> list[tuple[int, str]]:
-        """(status, url) of every response seen so far whose URL matches the regular expression. CORS
-        preflights (OPTIONS, 200) are not the request's answer: they come and go with the browser's
-        preflight cache, so they are left out."""
-        return [(e["params"]["response"]["status"], e["params"]["response"]["url"])
-                for e in self.events
-                if e.get("method") == "Network.responseReceived" and e["params"].get("type") != "Preflight"
-                and re.search(pattern, e["params"]["response"]["url"])]
-
-    def wait_for_responses(self, pattern: str, what: str, timeout: float = 60) -> list[tuple[int, str]]:
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            self.pump(0.5)
-            found = self.responses(pattern)
-            if found:
-                return found
-            if time.monotonic() > end:
-                break
-        raise AssertionError(f"no engine response for {what} (/{pattern}/) within {timeout:.0f} s")
-
-    def console_errors(self) -> list[str]:
-        """console.error calls, uncaught exceptions and error-level log entries seen so far."""
-        errors = []
-        for event in self.events:
-            kind, params = event.get("method"), event.get("params", {})
-            if kind == "Runtime.consoleAPICalled" and params.get("type") == "error":
-                errors.append(" ".join(str(a.get("value", a.get("description", ""))) for a in params["args"]))
-            elif kind == "Runtime.exceptionThrown":
-                errors.append(params["exceptionDetails"].get("exception", {}).get("description", "exception"))
-            elif kind == "Log.entryAdded" and params["entry"].get("level") == "error":
-                errors.append(f"{params['entry'].get('url', '')}: {params['entry'].get('text', '')}")
-        return errors
-
-
-class App:
-    """A launched debug CellQuant with everything it writes under `root`."""
-
-    def __init__(self, root: Path):
-        self.root = root
-        self.data, self.logs, self.cache = root / "data", root / "logs", root / "cache"
-        self.port = _free_port()
-        env = dict(
-            os.environ,
-            CELLQUANT_DATA_DIR=str(self.data),
-            CELLQUANT_LOG_DIR=str(self.logs),
-            CELLQUANT_CACHE_DIR=str(self.cache),
-            # Per-user desktop settings (the chosen Fiji) and where Fiji is looked for: never the real ones.
-            CELLQUANT_SETTINGS_DIR=str(root / "settings"),
-            CELLQUANT_FIJI_SEARCH_ROOTS=str(root / "no fiji here"),
-            CELLQUANT_DEV_PYTHON=sys.executable,
-            CELLQUANT_DEV_SRC=str(PROJECT / "src"),
-            WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),
-            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
-            CELLQUANT_TEST_SAVE_DIR=str(root / "saved files"),  # debug builds only: no Save as dialog
-        )
-        for inherited in ("CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS", "CELLQUANT_LAUNCH_TOKEN", "JWT_SECRET"):
-            env.pop(inherited, None)
-        # No inherited pipes: the webview's helper processes outlive the app for a moment and would
-        # keep a pytest-capturing parent's pipes open.
-        self.proc = subprocess.Popen([str(EXE)], env=env, cwd=root, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self._seen: dict[int, "psutil.Process"] = {}
-        try:
-            self.root_proc = psutil.Process(self.proc.pid)
-            self.page = Page(self._page_url())
-        except BaseException:
-            # The fixture never receives an App whose constructor failed, so nothing else would
-            # kill the shell and its engine and webview processes (and the next run would skip).
-            self.close()
-            raise
-
-    def _page_url(self, timeout: float = 60) -> str:
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            if self.proc.poll() is not None:
-                raise AssertionError(f"CellQuant.exe exited with {self.proc.returncode} while starting")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=1) as resp:
-                    pages = [t for t in json.load(resp) if t["type"] == "page"]
-            except OSError:
-                pages = []
-            if pages:
-                return pages[0]["webSocketDebuggerUrl"]
-            time.sleep(0.3)
-        raise AssertionError("the webview never offered a debugging page")
-
-    def engine_processes(self) -> list:
-        """Everything the app started other than itself (the engine, and its own children)."""
-        try:
-            children = self.root_proc.children(recursive=True)
-        except psutil.NoSuchProcess:
-            return []
-        self._seen.update((c.pid, c) for c in children)
-        return children
-
-    def close(self):
-        """Kill the whole tree, whatever state it is in."""
-        root_proc = getattr(self, "root_proc", None)
-        if root_proc is None:  # failed before psutil saw the process
-            try:
-                root_proc = psutil.Process(self.proc.pid)
-            except psutil.Error:
-                root_proc = None
-        if root_proc is not None:
-            self.root_proc = root_proc
-            self.engine_processes()
-        victims = list(self._seen.values()) + ([root_proc] if root_proc is not None else [])
-        for proc in victims:
-            try:
-                proc.kill()
-            except psutil.Error:
-                pass
-        psutil.wait_procs(victims, timeout=10)
-
-
-@pytest.fixture(scope="module")
-def app(tmp_path_factory):
-    if _stale():
-        pytest.skip(_stale())
-    # tasklist, not psutil.process_iter: enumerating every process through psutil can take minutes on a busy machine
-    listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CellQuant.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=30).stdout
-    running = re.findall(r'"CellQuant\.exe","(\d+)"', listing, re.IGNORECASE)
-    if running:
-        pytest.skip(f"CellQuant.exe is already running (pid {running}); the app is single-instance")
-    root = tmp_path_factory.mktemp("cq smoke")  # a path with a space, as on real machines
-    models = root / "data" / "models"
-    launched = None
-    try:
-        if (MODELS / "cpsam").exists():
-            # The dev engine looks for model weights in <data dir>\models; a junction shares the built ones
-            # without copying 1.2 GB. Removed with os.rmdir, which unlinks a junction and never recurses.
-            models.parent.mkdir(parents=True)
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(models), str(MODELS)], check=True, capture_output=True)
-        launched = App(root)  # cleans up after itself if it fails
-        yield launched
-    finally:
-        if launched is not None:
-            launched.close()
-        if models.exists():
-            os.rmdir(models)
 
 
 # ── first run ──────────────────────────────────────────────────────
@@ -402,30 +128,6 @@ def test_no_external_requests(app):
     assert foreign == [], foreign
 
 
-def _dismiss_tour(page, wait: float = 4.0):
-    """The first-run tour opens once per login after sign-in; close it (Esc) so the test drives the app."""
-    end = time.monotonic() + wait
-    while time.monotonic() < end:
-        if page.eval("!!document.querySelector('[data-testid=tour]')"):
-            page.eval("document.querySelector('[data-testid=tour]').dispatchEvent("
-                      "new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
-            page.wait_for("!document.querySelector('[data-testid=tour]')", "the tour to close")
-            return
-        time.sleep(0.2)
-
-
-def _create_admin(page):
-    """Fill in and submit the first-run administrator form."""
-    page.fill("input#username", ADMIN["username"])
-    page.fill("input#email", ADMIN["email"])
-    page.fill("input#password", ADMIN["password"])
-    page.fill("input#confirm", ADMIN["password"])
-    page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the submit button")
-    page.click_text("button.login-btn[type=submit]", "Create account")
-    page.wait_for("location.pathname !== '/login'", "leaving the login page", timeout=30)
-    _dismiss_tour(page)
-
-
 def test_creating_the_admin_lands_in_the_app(app):
     page = app.page
     _create_admin(page)
@@ -452,93 +154,6 @@ def test_engine_log_is_written_under_the_log_dir(app):
 # Exports use a native Save as dialog (Rust owns the path). A debug build launched with CELLQUANT_TEST_SAVE_DIR
 # skips the dialog and saves there (App passes <root>/saved files), so the test never writes to Downloads.
 
-CHANNEL_SUFFIX = re.compile(r"_w\d+(?=\.tiff?$)", re.IGNORECASE)
-
-
-def _real_dataset() -> Path | None:
-    configured = os.environ.get("CELLQUANT_TEST_DATASET")
-    for candidate in ([Path(configured)] if configured else []) + [PROJECT.parent / "test dataset"]:
-        if candidate.is_dir() and any(d.is_dir() and any(d.glob("*.tif*")) for d in candidate.iterdir()):
-            return candidate
-    return None
-
-
-@pytest.fixture(scope="module")
-def dataset(tmp_path_factory) -> Path:
-    """The dataset the live tests copy from (never used in place)."""
-    real = _real_dataset()
-    if real is not None:
-        return real
-    from tests.desktop.synthetic_dataset import write_synthetic_dataset
-
-    return write_synthetic_dataset(tmp_path_factory.mktemp("cq synthetic dataset"))
-
-
-def _live_skip_reason() -> str | None:
-    if not (MODELS / "cpsam").exists():
-        return "the Cellpose model weights are not built (dist/models; scripts/build-engine.ps1)"
-    probe = subprocess.run([sys.executable, "-c", "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 3)"],
-                           capture_output=True, timeout=120)
-    return None if probe.returncode == 0 else "the analysis needs a CUDA GPU"
-
-
-def copy_subset(source: Path, destination: Path, conditions: int = 2) -> int:
-    """Copy one image set (all its channels) of each of the first `conditions` condition folders."""
-    copied = 0
-    for folder in sorted(d for d in source.iterdir() if d.is_dir() and any(d.glob("*.tif*")))[:conditions]:
-        files = sorted(folder.glob("*.tif*"))
-        first = CHANNEL_SUFFIX.sub("", files[0].name)
-        (destination / folder.name).mkdir(parents=True)
-        for f in files:
-            if CHANNEL_SUFFIX.sub("", f.name) == first:
-                shutil.copy2(f, destination / folder.name / f.name)
-        copied += 1
-    return copied
-
-
-class Project:
-    def __init__(self, folder: Path):
-        self.folder = folder
-        self.output = folder.parent / f"{folder.name}_output"  # where the app puts a scan's output by default
-
-    def exported_csvs(self) -> list[Path]:
-        return sorted((self.output / "exports").glob("ctcf_results_*.csv"))
-
-
-@pytest.fixture(scope="module")
-def project(app, dataset):
-    """Two images copied to the temp dir, scanned and analysed through the UI."""
-    reason = _live_skip_reason()
-    if reason:
-        pytest.skip(reason)
-    page = app.page
-    # Run on its own (-k), nothing has signed in yet: do the first-run setup here.
-    page.wait_for("document.querySelector('a[href=\"/experiment\"]')"
-                  " || document.querySelector('h2.form-title')?.innerText.includes('Create the administrator account')",
-                  "the app or its first-run setup", timeout=90)
-    if not page.eval("!!document.querySelector('a[href=\"/experiment\"]')"):
-        _create_admin(page)
-    folder = app.root / "my data" / "test dataset"  # a copy, in a path with spaces
-    assert copy_subset(dataset, folder) == 2
-
-    page.eval("document.querySelector('a[href=\"/experiment\"]').click()")
-    box = "input[placeholder^='Select experiment folder']"
-    page.wait_for(f"document.querySelector({json.dumps(box)})", "the experiment page")
-    page.fill(box, str(folder))
-    page.eval(f"document.querySelector({json.dumps(box)}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}}))")
-    page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
-
-    page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run analysis') && !b.disabled)",
-                  "the Run analysis button")
-    page.click_text("button", "Run analysis")
-    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run analysis')",
-                  "the confirmation dialog")
-    page.click_text("[role=alertdialog] button", "Run analysis")  # the dialog is portalled to the end of the body
-    page.wait_for("/Quantification complete: \\d+ cells, \\d+ removed by QC, \\d+ flagged as outliers/.test(document.body.innerText)", "segmentation and quantification to finish",
-                  timeout=600)
-    return Project(folder)
-
 
 def test_analysis_runs_on_a_copy_of_the_dataset(app, project):
     assert not re.search(r"failed|traceback", app.page.text(), re.IGNORECASE)
@@ -546,25 +161,6 @@ def test_analysis_runs_on_a_copy_of_the_dataset(app, project):
     assert len(masks) == 2  # one per image set (the nuclear masks beside them are a preview by-product)
     assert (project.output / "results" / "ctcf_results.parquet").is_file()
     assert app.page.console_errors() == []
-
-
-def _press(page, key: str, code: str, alt: bool = False):
-    """A key press as the editor hears it (its shortcuts listen on the window)."""
-    page.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: %s, code: %s, altKey: %s, bubbles: true}))"
-              % (json.dumps(key), json.dumps(code), "true" if alt else "false"))
-
-
-def _capture(page):
-    """The canvas as drawn (window.__cqEditor.capture(): RGBA, row 0 at the top) -> (h, w, 4) uint8."""
-    import base64
-
-    import numpy as np
-
-    raw = json.loads(page.eval(
-        "(() => { const c = window.__cqEditor.capture(); const b = c.rgba; let s = '';"
-        " for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));"
-        " return JSON.stringify({w: c.width, h: c.height, data: btoa(s)}); })()"))
-    return np.frombuffer(base64.b64decode(raw["data"]), np.uint8).reshape(raw["h"], raw["w"], 4)
 
 
 def _image_crop(page, capture):
@@ -713,36 +309,6 @@ def test_editor_canvas_is_upright_after_losing_its_webgl_context(app, project):
     assert page.console_errors() == []
 
 
-def _key(page, key: str, code: str, ctrl: bool = False, shift: bool = False):
-    """A key press with Ctrl / Shift, as the editor hears it (on the window)."""
-    page.eval("window.dispatchEvent(new KeyboardEvent('keydown', {key: %s, code: %s, ctrlKey: %s, shiftKey: %s,"
-              " bubbles: true}))" % (json.dumps(key), json.dumps(code), json.dumps(ctrl), json.dumps(shift)))
-
-
-def _screen_point(page, x: int, y: int) -> tuple[float, float]:
-    """The canvas device pixel at the centre of image pixel (x = column, y = row)."""
-    view = page.eval("window.__cqEditor.viewport()")
-    return ((x + 0.5 - view["cx"]) * view["zoom"] + view["width"] / 2,
-            (y + 0.5 - view["cy"]) * view["zoom"] + view["height"] / 2)
-
-
-def _click_image(page, x: int, y: int, shift: bool = False):
-    """A real left click (CDP mouse input) on image pixel (x, y), then the mouse leaves the canvas."""
-    sx, sy = _screen_point(page, x, y)
-    cx, cy = page.eval("(() => { const c = document.querySelector('.editor-canvas canvas'); const r = c.getBoundingClientRect();"
-                       f" return [r.left + {sx} * r.width / c.width, r.top + {sy} * r.height / c.height]; }})()")
-    modifiers = 8 if shift else 0
-    for kind in ("mousePressed", "mouseReleased"):
-        page.call("Input.dispatchMouseEvent", type=kind, x=cx, y=cy, button="left", clickCount=1, modifiers=modifiers)
-    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)  # off the canvas: no hover highlight
-
-
-def _rust_pick(page, x: int, y: int) -> int:
-    """The label Rust holds at (x, y), asked directly (not the webview's tile copy)."""
-    return page.eval("window.__TAURI_INTERNALS__.invoke('editor_pick',"
-                     f" {{handle: window.__cqEditor.info().handle, x: {x}, y: {y}}})")
-
-
 def _undo_everything(page) -> int:
     """Undo every edit of the open image in Rust (straight through IPC); returns how many there were."""
     return page.eval(
@@ -868,7 +434,6 @@ def _edit_and_undo(page, a, b, a_at, b_at, pick, pixel, wait_ids):
     wait_ids(a, b, "the merge undone again", drawn=edit("undo", "z", "KeyZ", ctrl=True))
 
 
-SAVE_STATE = "document.querySelector('.save-indicator')?.dataset.state"
 CONFLICT_TEXT = "This mask was changed outside the editor (for example re-segmented) since you opened it."
 
 
@@ -1162,27 +727,12 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
         settings.unlink(missing_ok=True)
     assert page.eval("localStorage.getItem('cq.fijiPath')") is None, "no program path in the webview"
     listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq fiji-windows-x64.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, text=True, timeout=180).stdout
     assert "fiji-windows-x64.exe" not in listing.lower(), "nothing was launched"
+    # The menu closed again: its panel lies over the image and would take the next test's drag.
+    page.eval("document.getElementById('imagej-menu-panel') && document.querySelector('.imagej-menu button[aria-haspopup]').click()")
+    page.wait_for("!document.getElementById('imagej-menu-panel')", "the ImageJ menu closed")
     assert page.console_errors() == []
-
-
-def _drag_image(page, points: list[tuple[int, int]], alt: bool = False):
-    """A real left-button drag (CDP mouse input) through image pixels `points`, then the mouse leaves."""
-    def client(x, y):
-        sx, sy = _screen_point(page, x, y)
-        return page.eval("(() => { const c = document.querySelector('.editor-canvas canvas'); const r = c.getBoundingClientRect();"
-                         f" return [r.left + {sx} * r.width / c.width, r.top + {sy} * r.height / c.height]; }})()")
-    modifiers = 1 if alt else 0
-    cx, cy = client(*points[0])
-    page.call("Input.dispatchMouseEvent", type="mousePressed", x=cx, y=cy, button="left", buttons=1, clickCount=1,
-              modifiers=modifiers)
-    for x, y in points[1:]:
-        cx, cy = client(x, y)
-        page.call("Input.dispatchMouseEvent", type="mouseMoved", x=cx, y=cy, button="left", buttons=1, modifiers=modifiers)
-    page.call("Input.dispatchMouseEvent", type="mouseReleased", x=cx, y=cy, button="left", buttons=0, clickCount=1,
-              modifiers=modifiers)
-    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
 
 
 def test_editor_brushes_a_new_cell_across_a_tile_seam_and_saves_it(app, project):
@@ -1794,28 +1344,6 @@ def test_editor_refuses_to_leave_mid_stroke_and_leaves_a_failing_save_to_its_jou
     page.wait_for("!window.__cqEditor", "the editor to close", timeout=20)
 
 
-def _sign_in(page):
-    """Sign the admin in on a freshly launched app (the first-run setup is done). The shell can show for a
-    moment before the app redirects to the sign-in page, so only a signed-in page that stays is taken."""
-    signed_in = ("!!document.querySelector('a[href=\"/experiment\"]') && location.pathname !== '/login'"
-                 " && !document.querySelector('button.login-btn[type=submit]')")
-    end = time.monotonic() + 120
-    while time.monotonic() < end:
-        if page.eval("!!document.querySelector('button.login-btn[type=submit]')") and page.eval(
-                "!document.querySelector('button.login-btn[type=submit]').disabled"):
-            page.fill("input#username", ADMIN["username"])
-            page.fill("input#password", ADMIN["password"])
-            page.click_text("button.login-btn[type=submit]", "Sign in")
-            page.wait_for(signed_in, "the app after signing in", timeout=60)
-        if page.eval(signed_in):
-            time.sleep(1.5)
-            if page.eval(signed_in):
-                _dismiss_tour(page)
-                return
-        time.sleep(0.25)
-    raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")
-
-
 def _open_experiment(page, folder: Path):
     # Polled: a page that has just signed in may still be between documents.
     page.wait_for("(() => { const a = document.querySelector('a[href=\"/experiment\"]'); a?.click(); return !!a; })()",
@@ -1917,6 +1445,392 @@ def test_editor_recovers_unsaved_edits_after_the_app_is_killed(app, project):
     while not np.array_equal(np.load(mask_file), before) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert np.array_equal(np.load(mask_file), before), "the file is as before the kill"
+    assert page.console_errors() == []
+
+
+# ── Task 15: end-to-end round trips, view-only, crash recovery, software rendering ───────────────────────
+
+HOLDER_CHILD = Path(__file__).with_name("project_holder_child.py")
+ROUND_TRIP: dict = {}  # what test_delete_cell_round_trips_to_disk did, for the tests after it
+
+
+def _engine_has_route(router: str, suffix: str) -> bool:
+    """The engine on this branch serves a route ending `suffix` (features merged from other branches)."""
+    module = importlib.import_module(f"cellquant.api.routers.{router}")
+    return any(getattr(r, "path", "").endswith(suffix) for r in module.router.routes)
+
+
+def _feature_skip(router: str, suffix: str, task: str, branch: str):
+    if not _engine_has_route(router, suffix):
+        pytest.skip(f"needs {task} (the engine's {router} route .../{suffix.lstrip('/')}; branch {branch}), not merged here")
+
+
+def _largest_cell(labels) -> tuple[int, int, int]:
+    """The largest cell's id and an image point (x, y) inside it: its centroid when that lies in the cell
+    (the brief's click point), else its innermost pixel."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    cell = int(ids[counts.argmax()])
+    cy, cx = (int(round(v)) for v in ndi.center_of_mass(labels == cell))
+    if labels[cy, cx] != cell:
+        cy, cx = (int(v) for v in np.unravel_index(ndi.distance_transform_edt(labels == cell).argmax(), labels.shape))
+    return cell, cx, cy
+
+
+def _delete_and_save(page, mask_file: Path) -> tuple:
+    """Centre the largest cell (__cqEditor.setViewport), click it, Delete, Ctrl+S, and wait for the file to
+    hold exactly that and the indicator to say Saved. Returns (cell, labels before)."""
+    import numpy as np
+
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    cell, x, y = _largest_cell(before)
+    page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+    page.wait_for("(() => { const v = window.__cqEditor.viewport(); return Math.abs(v.cx - %f) < 1 && Math.abs(v.cy - %f) < 1; })()"
+                  % (x + 0.5, y + 0.5), "the cell centred")
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+    assert _rust_pick(page, x, y) == cell
+    _key(page, "Delete", "Delete")
+    _key(page, "s", "KeyS", ctrl=True)
+    after = _wait_for_mask(page, mask_file, np.where(before == cell, 0, before), "the delete, saved", timeout=60)
+    assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
+    assert after.dtype == before.dtype and cell not in np.unique(after)
+    return cell, before
+
+
+def test_delete_cell_round_trips_to_disk(app, project):
+    """The largest cell deleted and saved: the mask file lacks exactly that id, every other pixel as it was."""
+    page = app.page
+    # No new scan here: the test before left the project open, and a scan right after leaving the editor
+    # replaces the session the left image's RoiSet request still names (a 404 in the console).
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    ROUND_TRIP.update(condition=condition, base=base, cell=cell, before=before, mask_file=mask_file)
+    assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
+    assert page.console_errors() == []
+
+
+def test_undo_round_trips_to_disk(app, project):
+    """Ctrl+Z after the saved delete, saved again: the file equals the original."""
+    import numpy as np
+
+    if not ROUND_TRIP:
+        pytest.skip("needs test_delete_cell_round_trips_to_disk first")
+    page = app.page
+    _key(page, "z", "KeyZ", ctrl=True)
+    _key(page, "s", "KeyS", ctrl=True)
+    after = _wait_for_mask(page, ROUND_TRIP["mask_file"], ROUND_TRIP["before"], "the undo, saved", timeout=60)
+    assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
+    assert after.dtype == ROUND_TRIP["before"].dtype and np.array_equal(after, ROUND_TRIP["before"])
+    assert page.console_errors() == []
+
+
+def _marks(page, name: str) -> int:
+    return page.eval(f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(name)}).length")
+
+
+def _wait_mark(page, name: str, before: int, what: str, timeout: float = 30):
+    """Until the editor has drawn one more `name` edit than `before` (its perf mark: the edit applied and shown)."""
+    page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(name)}).length > {before}", what, timeout=timeout)
+
+
+def _inner_point(labels, cell: int) -> tuple[int, int]:
+    """(x, y) of the cell's pixel farthest from its edge."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    y, x = np.unravel_index(ndi.distance_transform_edt(labels == cell).argmax(), labels.shape)
+    return int(x), int(y)
+
+
+def test_every_edit_tool_undoes_redoes_and_saves(app, project):
+    """Grow, shrink, split, draw a new cell and erase, each one undo entry, on the analysed copy: the saved
+    file holds each edit and nothing outside the cells it touched; undoing all five saves the original;
+    redoing all five saves the edited labels again (then they are undone for the tests after this one)."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    ids, counts = np.unique(before[before > 0], return_counts=True)
+    grown, split, shrunk, erased = (int(v) for v in ids[np.argsort(-counts)][:4])
+    boxes = dict(zip(range(1, int(before.max()) + 1), ndi.find_objects(before)))
+    h, w = before.shape
+    spot = next(((y, x) for y in range(16, h - 40, 6) for x in range(16, w - 40, 6)
+                 if not before[y - 6:y + 30, x - 6:x + 30].any()), None)
+    assert spot is not None, "no empty 36 px square for a new cell"
+    new_id = int(before.max()) + 1  # the split's new part takes this one; the drawn cell the next
+    fit = page.eval("window.__cqEditor.viewport()")
+    edits = 0
+    applied = [0]  # edits in effect now, for the cleanup
+
+    def select(cell):
+        _key(page, "Escape", "Escape")
+        _click_image(page, *_inner_point(before, cell))
+        page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", f"cell {cell} selected")
+
+    try:
+        # Grow one cell and shrink another (keys on the selection).
+        for cell, key, code, name in ((grown, "+", "Equal", "grow"), (shrunk, "-", "Minus", "shrink")):
+            select(cell)
+            n = _marks(page, name)
+            _key(page, key, code)
+            _wait_mark(page, name, n, name)
+            edits += 1
+            applied[0] += 1
+        _key(page, "Escape", "Escape")
+        # Split: a horizontal line through the cell's inner point, from outside it to outside it.
+        x, y = _inner_point(before, split)
+        sl = boxes[split]
+        _key(page, "s", "KeyS")
+        page.wait_for("document.querySelector('[data-tool=\"split\"]')?.classList.contains('active')", "the split tool")
+        n = _marks(page, "split")
+        _drag_image(page, [(xx, y) for xx in range(max(0, sl[1].start - 4), min(w, sl[1].stop + 4))])
+        _wait_mark(page, "split", n, "the split")
+        edits += 1
+        applied[0] += 1
+        _key(page, "s", "KeyS")
+        # Draw: click a hexagon's corners in the empty square (zoomed in: at fit its corners would be a few
+        # screen pixels apart), Enter closes it.
+        y0, x0 = spot
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: 4})" % (x0 + 12, y0 + 12))
+        _key(page, "d", "KeyD")
+        page.wait_for("document.querySelector('[data-tool=\"draw\"]')?.classList.contains('active')", "the draw tool")
+        n = _marks(page, "add_polygon")
+        for a in np.linspace(0, 2 * np.pi, 6, endpoint=False):
+            cx, cy = _client_point(page, x0 + 12 + 10 * np.cos(a), y0 + 12 + 10 * np.sin(a))
+            for kind in ("mousePressed", "mouseReleased"):
+                page.call("Input.dispatchMouseEvent", type=kind, x=cx, y=cy, button="left", buttons=1 if kind == "mousePressed" else 0,
+                          clickCount=1)
+            time.sleep(0.55)  # not a double click
+        _key(page, "Enter", "Enter")
+        _wait_mark(page, "add_polygon", n, "the drawn cell")
+        edits += 1
+        applied[0] += 1
+        _key(page, "d", "KeyD")
+        # Erase: one stroke across a cell through its inner point.
+        x, y = _inner_point(before, erased)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: 2})" % (x + 0.5, y + 0.5))
+        _key(page, "e", "KeyE")
+        page.wait_for("document.querySelector('[data-tool=\"erase\"]')?.classList.contains('active')", "the eraser")
+        _drag_image(page, [(x - 6 + i, y) for i in range(13)])
+        page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                      f" x: {x}, y: {y}}})) === 0)()", "the erase in Rust", timeout=20)
+        edits += 1
+        applied[0] += 1
+        _key(page, "e", "KeyE")
+
+        _key(page, "s", "KeyS", ctrl=True)
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the edits saved", timeout=60)
+        edited = np.load(mask_file)
+        assert edited.dtype == before.dtype and edited.shape == before.shape
+        assert (edited == grown).sum() > (before == grown).sum(), "grown"
+        assert (edited == shrunk).sum() < (before == shrunk).sum(), "shrunk"
+        parts = set(np.unique(edited[before == split]).tolist()) - {0}
+        assert len(parts) >= 2, f"split: the cell's pixels now carry {parts}"
+        drawn = set(np.unique(edited[y0:y0 + 25, x0:x0 + 25]).tolist()) - {0}
+        assert len(drawn) == 1 and drawn.pop() >= new_id, f"the drawn cell, one id above the original largest: {drawn}"
+        assert (edited[y0:y0 + 25, x0:x0 + 25] > 0).sum() > 100, "the drawn cell's area"
+        assert edited[y, x] == 0 and (edited == erased).sum() < (before == erased).sum(), "erased"
+        touched = np.zeros(before.shape, bool)
+        for cell in (grown, shrunk, split, erased):
+            touched |= ndi.binary_dilation(before == cell, iterations=3)
+        touched[y0 - 4:y0 + 30, x0 - 4:x0 + 30] = True
+        assert not (edited != before)[~touched].any(), "nothing changed outside the cells the tools touched"
+
+        for name, key, code, expected, what in (("undo", "z", "KeyZ", before, "every edit undone"),
+                                                ("redo", "y", "KeyY", edited, "every edit redone")):
+            for _ in range(edits):
+                n = _marks(page, name)
+                _key(page, key, code, ctrl=True)
+                _wait_mark(page, name, n, name)
+                applied[0] += -1 if name == "undo" else 1
+            _key(page, "s", "KeyS", ctrl=True)
+            _wait_for_mask(page, mask_file, expected, what, timeout=60)
+    finally:
+        # Every tool put down, and back to the original for the tests after this one, however far this got.
+        for tool, key, code in (("split", "s", "KeyS"), ("draw", "d", "KeyD"), ("erase", "e", "KeyE")):
+            if page.eval(f"!!document.querySelector('[data-tool=\"{tool}\"]')?.classList.contains('active')"):
+                _key(page, "Escape", "Escape")
+                _key(page, key, code)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: %f})" % (fit["cx"], fit["cy"], fit["zoom"]))
+        for _ in range(applied[0]):
+            n = _marks(page, "undo")
+            _key(page, "z", "KeyZ", ctrl=True)
+            _wait_mark(page, "undo", n, "a cleanup undo")
+        _key(page, "s", "KeyS", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the original again", timeout=60)
+    assert page.console_errors() == []
+
+
+def test_leaving_the_image_writes_its_roiset(app, project):
+    """Delete and save, then leave the image (Ctrl+]: each condition of the copy has one image, so `]` has
+    nowhere to go): `<base>_RoiSet.zip` beside the mask has one entry per cell left, none for the deleted id."""
+    import zipfile
+
+    import numpy as np
+
+    _feature_skip("editor", "/roiset", "Task 12 (RoiSet.zip beside the mask)", "origin/desktop/imagej")
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    n_cells = len(np.unique(before[before > 0]))
+    roiset = mask_file.with_name(f"{base}_RoiSet.zip")
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
+    _key(page, "]", "BracketRight", ctrl=True)
+    end = time.monotonic() + 120
+    while time.monotonic() < end and not (roiset.is_file() and zipfile.is_zipfile(roiset)
+                                          and len(zipfile.ZipFile(roiset).namelist()) == n_cells - 1):
+        time.sleep(0.5)
+    assert roiset.is_file(), f"no {roiset.name} after leaving the image"
+    names = zipfile.ZipFile(roiset).namelist()
+    assert len(names) == n_cells - 1, (len(names), n_cells)
+    assert not [n for n in names if Path(n).stem == f"Cell_{cell}"], f"Cell_{cell} is still in the RoiSet"
+    # Back to the first condition, and the delete undone (and saved) for the tests after this one.
+    _key(page, "[", "BracketLeft", ctrl=True)
+    page.wait_for(f"document.querySelector('select.sidebar-select').value === {json.dumps(condition)}", "back")
+    page.wait_for("window.__cqEditor && window.__cqEditor.info()", "the image again", timeout=60)
+    _key(page, "z", "KeyZ", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
+
+
+def test_quantification_reads_the_edited_mask(app, project):
+    """A cell deleted in the quantified copy: the Results page says it is out of date; Update recomputes
+    that image from the edited file (the deleted CellID is gone for that ImageSet, and the manifest holds
+    the saved mask's size and mtime_ns)."""
+    import pandas as pd
+
+    _feature_skip("editor", "/stale", "Task 10 (stale banner and partial update)", "origin/desktop/resegment-guard")
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, _ = _delete_and_save(page, mask_file)
+    page.eval("document.querySelector('a[href=\"/results\"]').click()")
+    banner = "document.querySelector('[data-testid=\"stale-banner\"]')"
+    page.wait_for(f"!!{banner} && /edited since/.test({banner}.innerText)", "the out-of-date banner", timeout=60)
+    page.eval(f"{banner}.querySelector('button.stale-update').click()")
+    page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=600)
+    results = pd.read_parquet(project.output / "results" / "ctcf_results.parquet")
+    rows = results[(results["Condition"] == condition) & (results["ImageSet"] == base)]
+    assert len(rows) > 0 and cell not in set(rows["CellID"].astype(int)), f"CellID {cell} is still in {condition}/{base}"
+    manifest = json.loads((project.output / "results" / "per_image" / "manifest.json").read_text(encoding="utf-8"))
+    fp, st = manifest[condition][base]["mask_fp"], os.stat(mask_file)
+    assert (fp["size"], fp["mtime_ns"]) == (st.st_size, st.st_mtime_ns), "the rows were computed from the edited file"
+    assert page.console_errors() == []
+
+
+def test_view_only_project_refuses_edits(app, project, dataset):
+    """A second copy, locked by another engine (a holder child): opened view-only, with the badge naming the
+    holder; Delete changes nothing, and nothing of the editor's appears in that output folder."""
+    import numpy as np
+
+    page = app.page
+    folder = app.root / "held data" / "test dataset"  # a copy, in a path with spaces
+    assert copy_subset(dataset, folder) == 2
+    output = folder.parent / f"{folder.name}_output"
+    shutil.copytree(project.output / "masks", output / "masks",
+                    ignore=shutil.ignore_patterns(".edits", ".*.tmp", "*_RoiSet.zip"))
+    mask_file = sorted(m for m in (output / "masks").glob("*/*_masks.npy")
+                       if not m.name.endswith(("_nuclear_masks.npy", "_video_masks.npy")))[0]
+    condition, base = mask_file.parent.name, mask_file.name[: -len("_masks.npy")]
+    before_files = {p.relative_to(output) for p in output.rglob("*")}
+    holder = subprocess.Popen([sys.executable, str(HOLDER_CHILD), str(output), "lab-colleague", "900"],
+                              stdout=subprocess.PIPE, text=True,
+                              env=dict(os.environ, PYTHONPATH=str(PROJECT / "src")))
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        assert page.open_project(folder) == 2
+        info = page.open_editor(condition, base)
+        assert info["editable"] is False
+        page.wait_for("/\\d+ cells/.test(document.querySelector('.editor-toolbar').innerText)", "the cell scan")
+        badge = page.wait_for("document.querySelector('.view-only')?.innerText", "the view-only badge")
+        assert badge == "View only — this project is open in another CellQuant window (lab-colleague)"
+        mtime = mask_file.stat().st_mtime_ns
+        labels = np.load(mask_file)
+        cell, x, y = _largest_cell(labels)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+        _click_image(page, x, y)
+        _key(page, "Delete", "Delete")
+        page.wait_for("document.body.innerText.includes('This mask is view-only')", "the refusal toast", timeout=10)
+        time.sleep(4)  # longer than the autosave's idle delay
+        assert mask_file.stat().st_mtime_ns == mtime
+        assert _rust_pick(page, x, y) == cell
+        new = {p.relative_to(output) for p in output.rglob("*")} - before_files
+        written = [p for p in new if p.suffix == ".tmp" or ".edits" in p.parts or p.name.endswith("_RoiSet.zip")
+                   or p.as_posix() == "editor/state.json"]
+        assert written == [], f"the view-only window wrote {written} (all new files: {sorted(map(str, new))})"
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    _open_experiment(page, project.folder)  # the analysed project again, for the tests after this one
+
+
+def test_unsaved_edit_survives_a_crash(app, project, fresh_app):
+    """Delete a cell and kill the app within 0.5 s (before the autosave): a fresh launch opening the same
+    image says it recovered the edit, and after Saved the id is gone on disk."""
+    import numpy as np
+
+    page = app.page
+    _open_experiment(page, project.folder)
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    cell, x, y = _largest_cell(before)
+    page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f})" % (x + 0.5, y + 0.5))
+    _click_image(page, x, y)
+    page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "the cell selected")
+    _key(page, "Delete", "Delete")
+    t = time.monotonic()
+    page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                  f" x: {x}, y: {y}}})) === 0)()", "the delete in Rust", timeout=5)
+    app.kill()
+    assert app.killed_at - t < 0.5, f"killed {app.killed_at - t:.2f} s after the delete"
+    assert np.array_equal(np.load(mask_file), before), "the kill came before any save"
+
+    fresh = fresh_app()
+    page = fresh.page
+    assert page.open_project(project.folder) == 2
+    page.open_editor(condition, base)
+    toast = f"Recovered 1 unsaved edit(s) on {condition}/{base}"
+    page.wait_for(f"document.body.innerText.includes({json.dumps(toast)})", "the recovery toast", timeout=60)
+    _wait_for_mask(page, mask_file, np.where(before == cell, 0, before), "the recovered edit, saved", timeout=60)
+    assert cell not in np.unique(np.load(mask_file))
+    # The recovered delete undone and saved, for the tests after this one.
+    _key(page, "z", "KeyZ", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
+
+
+def test_editor_works_with_software_rendering(app, project, fresh_app):
+    """Review Focus 5: WebView2 without the GPU (as over remote desktop) still draws upright, picks and
+    saves an edit."""
+    fresh = fresh_app(browser_args=["--disable-gpu"])
+    page = fresh.page
+    assert page.open_project(project.folder) == 2
+    page.eval("localStorage.setItem('cq.perf', '1')")
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    renderer = page.eval("window.__cqEditor.rendererName()")
+    assert re.search(r"SwiftShader|WARP|Basic Render", renderer), renderer
+    _check_upright(page, project, condition, base)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    cell, before = _delete_and_save(page, mask_file)
+    _key(page, "z", "KeyZ", ctrl=True)
+    _key(page, "s", "KeyS", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the undo, saved", timeout=60)
     assert page.console_errors() == []
 
 

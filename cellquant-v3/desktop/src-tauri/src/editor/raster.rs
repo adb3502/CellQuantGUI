@@ -819,10 +819,21 @@ pub fn threshold_f64(threshold: f32) -> f64 {
 /// The search window of a wand click: [`FLOOD_BOUND`] square around
 /// `(x, y)`, shifted to fit inside the image (`[x0, y0, x1, y1)`).
 pub fn flood_window(x: u32, y: u32, width: u32, height: u32) -> [u32; 4] {
+    flood_window_sized(x, y, width, height, FLOOD_BOUND)
+}
+
+/// The first window a wand click searches: a cell is far smaller than
+/// [`FLOOD_BOUND`], and reading and searching that whole window cost tens of
+/// ms per click. A flood that reaches this window's edge is searched again in
+/// [`flood_window`].
+pub const FLOOD_FIRST: u32 = 512;
+
+/// A `bound`-pixel square around `(x, y)`, shifted to fit inside the image.
+pub fn flood_window_sized(x: u32, y: u32, width: u32, height: u32, bound: u32) -> [u32; 4] {
     let axis = |c: u32, n: u32| {
-        let a = c.saturating_sub(FLOOD_BOUND / 2);
-        let b = a.saturating_add(FLOOD_BOUND).min(n);
-        (b.saturating_sub(FLOOD_BOUND), b)
+        let a = c.saturating_sub(bound / 2);
+        let b = a.saturating_add(bound).min(n);
+        (b.saturating_sub(bound), b)
     };
     let ((x0, x1), (y0, y1)) = (axis(x, width), axis(y, height));
     [x0, y0, x1, y1]

@@ -23,8 +23,8 @@
 	} from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
-	import { carryDisplay, centreOnCell, takePreloaded } from '$lib/editor/nav';
-	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
+	import { carryDisplay, centreOnCell, inOrder, takePreloaded } from '$lib/editor/nav';
+	import { installEditorHooks, markFrame, markInput, markPhases, markPress, markTileBatch, markTilesComplete, perfEnabled } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -32,7 +32,6 @@
 		type EditResult,
 		type MaskKind,
 		type MenuOp,
-		type TileBatch,
 		type OpenInfo,
 		type TileReq
 	} from '$lib/editor/protocol';
@@ -43,6 +42,7 @@
 		clearSelection,
 		closeEditor,
 		conflictReason,
+		hideOptimistically,
 		editor,
 		idToIndex,
 		pickAt,
@@ -54,7 +54,8 @@
 		setCells,
 		setIndexSink,
 		setOpened,
-		tileCache
+		tileCache,
+		unhide
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
 	import { importRois as importRoisCall, openInFiji as openInFijiCall, previewImport as previewImportCall, type ImportPreview } from '$lib/editor/core';
@@ -68,6 +69,8 @@
 		panBy,
 		screenToImage,
 		tilesForView,
+		takeBatches,
+		tilesToFetch,
 		zoomAt,
 		type Viewport
 	} from '$lib/editor/viewport';
@@ -93,8 +96,31 @@
 		onKindStep?: (dir: 1 | -1) => void;
 	} = $props();
 
-	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
-	const BATCH = 8;
+	/**
+	 * Tile bytes per IPC call. The webview's main thread is held while an
+	 * answer is handed over, about 5 ms per MB (measured: 2 MB 12 ms, 4 MB
+	 * 22 ms), so 8-tile batches of 5 MB dropped frames at 16k, and 1.1 MB
+	 * batches still pushed the pan p95 to 23-24 ms; half a megabyte (two
+	 * label tiles) holds it about 3 ms.
+	 */
+	const BATCH_BYTES = 0.55 * 1024 * 1024;
+	/**
+	 * While the zoom keeps changing, only the coarsest level is fetched: each
+	 * wheel step can show a new pyramid level, and streaming every level the
+	 * zoom passes through (megabytes of tiles over IPC) dropped frames at fit
+	 * on a 16k image. The tiles of the level the zoom settles on are fetched
+	 * this long after its last change; the coarser tiles already held are
+	 * drawn meanwhile.
+	 */
+	const ZOOM_SETTLE_MS = 120;
+	/**
+	 * Tile batches in flight at once. Every batch the view needed used to go
+	 * out together (48 tiles, ~40 MB, after a zoom at fit), and their answers
+	 * landed in a burst. The next batch goes when one lands; three small
+	 * ones keep the IPC busy (each answer takes ~20-50 ms to arrive).
+	 */
+	const MAX_BATCHES_IN_FLIGHT = 3;
+	let flights = { gen: -1, n: 0 };
 	/** A press that moves less than this (CSS pixels) is a click. */
 	const CLICK_SLOP = 4;
 	const ZOOM_STEP = 1.25;
@@ -116,6 +142,8 @@
 	let generation = 0;
 	let needsFit = false;
 	let drawQueued = false;
+	let zoomChangedAt = -Infinity;
+	let settleTimer: ReturnType<typeof setTimeout> | null = null;
 	let tilesMarked = false;
 	/** A tile load failed for this image: stop asking until it is opened again. */
 	let loadFailed = false;
@@ -130,6 +158,8 @@
 	let labelEpoch = 0;
 	/** Edits run one after another, so their results apply in order. */
 	let editQueue: Promise<void> = Promise.resolve();
+	/** Edits queued or in flight: tile fetches wait for them (see `requestTiles`). */
+	let editsPending = 0;
 	/** The view-only toast is shown for the first edit shortcut of an image only. */
 	let viewOnlyToastShown = false;
 
@@ -158,9 +188,12 @@
 		drawQueued = false;
 		// While the context is lost nothing can be drawn; the restore redraws.
 		if (!renderer || renderer.contextLost) return;
+		const start = performance.now();
 		renderer.draw(view);
 		drawOverlay();
-		markFrame();
+		markFrame(start, renderer.lastUploadBytes);
+		// Tiles left for the next frames by the per-frame upload budget.
+		if (renderer.uploadsDeferred) requestDraw();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
 			markTilesComplete();
@@ -170,6 +203,7 @@
 	}
 
 	function setView(v: Viewport) {
+		if (v.zoom !== view.zoom) zoomChangedAt = performance.now();
 		view = v;
 		editor.update((s) => ({ ...s, viewport: v }));
 		requestDraw();
@@ -193,8 +227,26 @@
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
-		const reqs: TileReq[] = needed.filter((_, i) => !tileCache.has(keys[i]) && !inflight.has(keys[i]));
-		for (let i = 0; i < reqs.length; i += BATCH) load(reqs.slice(i, i + BATCH));
+		// A stroke in progress, and any edit, goes first: they share the IPC with the tiles, and tile
+		// batches answered ahead of an edit delayed it by tens of ms. Only the coarsest level then.
+		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS || gesture?.kind === 'tool' || editsPending > 0;
+		if (settling && settleTimer === null) {
+			settleTimer = setTimeout(() => {
+				settleTimer = null;
+				requestTiles();
+				requestDraw();
+			}, ZOOM_SETTLE_MS);
+		}
+		const reqs = tilesToFetch(needed, (_, i) => tileCache.has(keys[i]) || inflight.has(keys[i]), settling, info.levels - 1);
+		const busy = flights.gen === generation ? flights.n : 0;
+		for (const batch of takeBatches(reqs, tileBytes, BATCH_BYTES, MAX_BATCHES_IN_FLIGHT - busy)) load(batch);
+	}
+
+	/** About how many bytes a tile of `r` is: a full 512 tile with its apron (labels u32, channels by dtype). */
+	function tileBytes(r: TileReq): number {
+		const T = (info?.tile ?? 512) + 2;
+		const perPixel = r.layer === 0 ? 4 : info?.channels[r.layer - 1]?.dtype === 'u16' ? 2 : 4;
+		return T * T * perPixel;
 	}
 
 	function load(reqs: TileReq[]) {
@@ -203,16 +255,25 @@
 		const h = handle!;
 		const keys = reqs.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		keys.forEach((k) => inflight.add(k));
+		if (flights.gen !== gen) flights = { gen, n: 0 };
+		flights.n++;
+		const sent = performance.now();
 		fetchTiles(h, reqs)
 			.then((batch) => {
 				if (gen !== generation) return;
+				const landed = performance.now();
 				// Indices first: the tiles below may use them.
 				addIndexPairs(batch.newIndices);
 				for (const t of batch.tiles) {
 					if (t.layer === 0 && epoch !== labelEpoch) continue; // read before an edit: refetched
-					tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-					renderer?.upload(t);
+					const key = tileKey(t.layer, t.level, t.tx, t.ty);
+					tileCache.put(key, t);
+					// A replacement (a refetch after an edit) goes up now; a new tile is uploaded by the
+					// frames that draw it, within their budget, not all in this callback.
+					if (renderer?.has(key)) renderer.upload(t);
 				}
+				const mb = batch.tiles.reduce((n, t) => n + t.data.byteLength, 0) / 1048576;
+				markTileBatch(sent, landed - sent, performance.now() - landed, mb);
 				requestDraw();
 			})
 			.catch((e) => {
@@ -221,7 +282,11 @@
 				report(e, 'Could not load the image');
 			})
 			.finally(() => {
-				if (gen === generation) keys.forEach((k) => inflight.delete(k));
+				if (flights.gen === gen) flights.n--;
+				if (gen === generation) {
+					keys.forEach((k) => inflight.delete(k));
+					requestDraw(); // the next batch, if the view still needs tiles
+				}
 			});
 	}
 
@@ -358,7 +423,18 @@
 					return redo(h).then((r) => ({ r }));
 			}
 		};
-		void queueEdit(run, action, t0);
+		if (action !== 'delete') {
+			void queueEdit(run, action, t0);
+			return;
+		}
+		// Shown gone in this frame; the label tiles Rust patches say the truth once it answers (or fails).
+		hideOptimistically(ids);
+		markInput('delete-shown', t0);
+		requestDraw();
+		void queueEdit(run, action, t0).finally(() => {
+			unhide(ids);
+			requestDraw();
+		});
 	}
 
 	/** A view-only mask: refuse an edit, with a toast the first time (per image) the person asks by key or pointer. */
@@ -416,43 +492,34 @@
 	): Promise<void> {
 		const gen = generation;
 		const h = handle!;
+		const t: Record<string, number> = { input: t0, queued: performance.now() };
+		editsPending++;
 		editQueue = editQueue
-			.then(run)
-			.then(async ({ r, selection }) => {
+			.then(() => {
+				t.sent = performance.now();
+				t.tiles = flights.gen === generation ? flights.n : 0; // perf: tile answers it may wait behind
+				return run();
+			})
+			.then(({ r, selection }) => {
+				t.answered = performance.now();
 				if (gen !== generation) return;
 				if (r.meta.message && !(quiet && r.meta.edit_id === 0)) showToast(r.meta.message, 'info');
 				if (r.meta.edit_id === 0) return;
-				// The coarser tiles the edit made stale that the view holds are
-				// fetched first (Rust already has the edit), so they are swapped in
-				// with the level-0 patches and no frame shows the old labels.
-				const stale = r.meta.coarse_invalid.map(([level, tx, ty]) => ({ layer: 0, level, tx, ty }));
 				// A whole-image result carries no patches: every label tile is fetched again.
 				const resync = r.meta.resync === true;
-				const held = resync ? [] : stale.filter((q) => {
-					const key = tileKey(0, q.level, q.tx, q.ty);
-					return tileCache.has(key) || renderer?.has(key);
-				});
-				const fresh: TileBatch | null = held.length ? await fetchTiles(h, held).catch(() => null) : null;
-				if (gen !== generation) return;
 				labelEpoch++;
 				try {
+					// The level-0 patches, and the coarser tiles patched from them
+					// (no refetch: that cost tens of ms per edit), in this frame.
 					applyEditResult(r, renderer, selection);
-					if (resync) {
-						resyncLabels(h, gen);
-					} else if (fresh) {
-						addIndexPairs(fresh.newIndices);
-						for (const t of fresh.tiles) {
-							tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-							renderer?.upload(t);
-						}
-					} else {
-						for (const q of stale) renderer?.forget(tileKey(0, q.level, q.tx, q.ty));
-					}
+					if (resync) resyncLabels(h, gen);
 				} catch (e) {
 					// Rust has the edit; the webview's copy cannot be trusted now.
 					resyncLabels(h, gen);
 					showToast(describe(toEditorError(e), 'Could not show the edit'), 'error');
 				}
+				t.applied = performance.now();
+				markPhases(mark, t);
 				markInput(mark, t0);
 				requestDraw();
 			})
@@ -460,6 +527,10 @@
 				if (gen !== generation) return;
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, failure), 'error');
+			})
+			.finally(() => {
+				editsPending--;
+				requestDraw(); // the tiles the edit held back
 			});
 		return editQueue;
 	}
@@ -695,6 +766,7 @@
 	let spaceDown = false;
 
 	function onKeydown(e: KeyboardEvent) {
+		markPress({ ev: 'key', key: e.key });
 		if (tool && !isTypingTarget(e.target) && tool.key(e)) {
 			e.preventDefault();
 			return;
@@ -748,6 +820,11 @@
 		if (!info) return;
 		canvas.focus();
 		const [sx, sy] = devicePoint(e);
+		if (perfEnabled()) {
+			const r = canvas.getBoundingClientRect();
+			const [ix, iy] = screenToImage(view, sx, sy);
+			markPress({ ev: 'down', shift: e.shiftKey, busy: gesture?.kind ?? '', x: Math.round(ix), y: Math.round(iy), top: r.top, left: r.left, cx: e.clientX, cy: e.clientY });
+		}
 		if (e.button === 1 || (e.button === 0 && spaceDown)) {
 			e.preventDefault();
 			canvas.setPointerCapture?.(e.pointerId);
@@ -802,6 +879,8 @@
 			}
 		}
 		if (g?.kind === 'tool' || (!g && activeTool !== 'select')) {
+			// Perf mode: the pointer event -> the frame whose overlay shows the stroke reaching it.
+			if (g?.kind === 'tool' && (activeTool === 'brush' || activeTool === 'erase')) markInput('brush-preview', e.timeStamp);
 			for (const c of e.getCoalescedEvents?.() ?? [e]) tool?.move(toolPointer(c));
 			if (!g) hoverAt(...screenToImage(view, sx, sy));
 			return;
@@ -829,6 +908,7 @@
 	 * press is not a click). A brush stroke is closed as it is.
 	 */
 	function onPointerCancel(e: PointerEvent) {
+		markPress({ ev: e.type, id: e.pointerId, busy: gesture?.kind ?? '' });
 		if (gesture?.id !== e.pointerId) return;
 		if (gesture.kind === 'tool') tool?.cancel();
 		gesture = null;
@@ -849,22 +929,29 @@
 		endToolGesture();
 	}
 
+	/** A click and a quick shift-click select in the order they were made, whichever pick answers first. */
+	const pressesInOrder = inOrder();
+
 	async function onPointerUp(e: PointerEvent) {
 		const g = gesture;
+		markPress({ ev: 'up', id: e.pointerId, busy: g?.kind ?? '', dragged: g?.kind === 'press' && g.dragged });
 		if (!g || g.id !== e.pointerId) return;
 		gesture = null;
 		band = null;
 		if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 		if (g.kind === 'tool') {
 			tool?.up(toolPointer(e));
+			requestDraw(); // the tiles the stroke held back
 			return;
 		}
 		if (g.kind !== 'press' || handle === null) return;
 		const gen = generation;
-		const start = await g.exact;
+		const start = await pressesInOrder(g.exact);
 		if (gen !== generation || start < 0) return;
 		if (!g.dragged) {
-			markInput('select');
+			// From the release itself, not from when the exact pick came back.
+			markInput('select', e.timeStamp);
+			markPress({ ev: 'select', cell: start, additive: g.additive });
 			select(start, g.additive);
 			return;
 		}
@@ -1095,6 +1182,7 @@
 
 		uninstallHooks = installEditorHooks({
 			pick: (sx, sy) => pickAt(...screenToImage(view, sx, sy)),
+			selection: () => [...get(editor).selection],
 			capture: () => renderer!.capture(),
 			viewport: () => (info ? view : null),
 			setViewport: (v) => setView({ ...view, ...v }),
@@ -1114,6 +1202,7 @@
 	});
 
 	onDestroy(() => {
+		if (settleTimer !== null) clearTimeout(settleTimer);
 		generation++;
 		const lastKey = openKey;
 		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands

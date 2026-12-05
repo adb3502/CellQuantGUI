@@ -54,5 +54,6 @@ asyncio_mode = "auto"
 markers = [
     "slow: needs the built desktop engine (dist/engine); run with `-m slow`",
     "ai_live: calls a real model (CELLQUANT_AI_LIVE=cli|api); run with `-m ai_live`",
+    "perf: editor performance run against the built app (CELLQUANT_PERF=1)",
 ]
 addopts = "-m 'not slow and not ai_live'"

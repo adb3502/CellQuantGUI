@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-smoke = pytest.importorskip("tests.desktop.test_desktop_smoke")
+smoke = pytest.importorskip("tests.desktop.harness")
 psutil = pytest.importorskip("psutil")
 
 

@@ -599,6 +599,62 @@ fn perf_journal_append_brush_record() {
     assert!(p95 <= Duration::from_micros(500), "p95 {p95:?} (budget 0.5 ms)");
 }
 
+/// 10 000 cells of 16×16 on a 2048² mask (ids 1..=10 000, row by row, pitch 20).
+fn ten_thousand_cells() -> Labels {
+    let mut l = Labels::new(2048, 2048);
+    for id in 1..=10_000u32 {
+        let (gx, gy) = ((id - 1) % 100, (id - 1) / 100);
+        let (x0, y0) = (4 + gx * 20, 4 + gy * 20);
+        l = l.rect((x0, y0, x0 + 16, y0 + 16), id);
+    }
+    l
+}
+
+/// How long opening the image takes after a crash with `n` journalled edits of
+/// one kind (`deletes`: one delete each; else brush segments, 20 per stroke,
+/// each stroke somewhere else), against opening the same mask with no journal.
+fn time_recovery(n: u32, deletes: bool) -> (Duration, Duration) {
+    let model = ten_thousand_cells();
+    let ds = Dataset::new("cq journal replay perf ", &model);
+    let t = Instant::now();
+    drop(ds.launch(false));
+    let clean = t.elapsed();
+    let app = ds.launch(false);
+    for k in 0..n {
+        if deletes {
+            app.delete(k % 10_000 + 1);
+        } else {
+            let stroke = k / 20 + 1;
+            let (gx, gy) = (stroke % 90, (stroke / 90) % 90);
+            let (x, y) = (30.0 + gx as f32 * 22.0 + (k % 20) as f32, 30.0 + gy as f32 * 22.0);
+            app.host.edit(app.handle, &segment(stroke, [x, y], [x + 1.0, y + 0.5])).unwrap();
+            if k % 20 == 19 {
+                app.host.end_stroke(app.handle, stroke).unwrap();
+            }
+        }
+    }
+    drop(app); // the crash
+    let t = Instant::now();
+    let app = ds.launch(false);
+    let replay = t.elapsed();
+    assert!(app.info.recovered_edits > 0, "the edits were replayed");
+    (clean, replay)
+}
+
+/// `cargo test --release --test editor_journal -- --ignored perf_ --nocapture`
+/// Opening an image after a crash replays its journal before the open returns:
+/// at 1 000 edits it must stay under 1 s, at 10 000 under 5 s (2048², 10 000 cells).
+#[test]
+#[ignore = "perf: run with --release -- --ignored perf_"]
+fn perf_recovery_replay_1k_and_10k_edits() {
+    for (n, deletes, budget) in [(1_000, true, 1.0), (10_000, true, 5.0), (1_000, false, 1.0), (10_000, false, 5.0)] {
+        let (clean, replay) = time_recovery(n, deletes);
+        let kind = if deletes { "deletes" } else { "brush segments" };
+        eprintln!("perf_recovery_replay: {n} {kind}: open with replay {replay:?} (open without a journal {clean:?})");
+        assert!(replay.as_secs_f64() <= budget, "{n} {kind}: {replay:?} (budget {budget} s)");
+    }
+}
+
 // ── crash injection ──────────────────────────────────────
 
 /// Twenty deletes journalled, then the app stopped.

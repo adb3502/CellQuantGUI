@@ -37,7 +37,7 @@
 	import StaleBanner from '$components/editor/StaleBanner.svelte';
 	import { actionFor, CELL_NAV_ACTIONS, NAV_ACTIONS } from '$lib/editor/keys';
 	import {
-		cellOrder, deepLinkStep, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
+		cellOrder, countPresent, deepLinkStep, flagMap, flagsNote, neighbours, nextCell, openKey, Preloader,
 		stepCondition, stepImage, type CellSort, type FlagsSummary, type NavTarget
 	} from '$lib/editor/nav';
 	import {
@@ -187,7 +187,7 @@
 	let flags = $derived(flagInfo && flagInfo.handle === currentHandle ? flagInfo.flags : NO_FLAGS);
 	/** The list's order: the one Tab follows. Sorted once per change of cells, sort, flags or filter. */
 	let order = $derived(cellOrder(cells, cellSort, flags, onlyFlagged));
-	let flaggedCount = $derived(cells.reduce((n, c) => (flags.has(c.id) ? n + 1 : n), 0));
+	let flaggedCount = $derived(countPresent(cells, flags.keys()));
 	let listStatus = $derived(
 		$editor.cells?.error
 			? `Could not index the cells: ${$editor.cells.error.message}`
