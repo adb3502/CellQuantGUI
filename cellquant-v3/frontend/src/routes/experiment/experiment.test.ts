@@ -232,6 +232,45 @@ describe('experiment page re-scan', () => {
 		expect(select.value).toBe('nuclear');
 	});
 
+	async function scanThree(saved: unknown[] | null) {
+		const r = {
+			...scanResult(false),
+			detection: {
+				channel_suffixes: ['Actin', 'DNA', 'Mito'],
+				suggested_nuclear: 'DNA',
+				suggested_cyto: 'Actin',
+				suggested_markers: ['Mito']
+			}
+		};
+		scanMock.mockImplementation(async () => {
+			setProjectAccess(r);
+			return r;
+		});
+		const client = await import('$api/client');
+		vi.mocked(client.loadChannelRoles).mockResolvedValueOnce({ roles: saved } as never);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		pendingScanFolder.set('C:\\Saini Lab\\sample');
+		await tick();
+		flushSync();
+		return getControl('experiment.channel.name')!.get!(null);
+	}
+
+	it('a whole-cell channel is named after its file token, not "TL"', async () => {
+		const names = (await scanThree(null)) as Record<string, string>;
+		expect(names.Actin).toBe('Actin');
+		expect(names.Mito).toBe('Mito');
+	});
+
+	it('a saved session keeps the channel names a person typed', async () => {
+		const row = (suffix: string, role: string, name: string) => ({
+			suffix, role, name, color: '#ffffff', useForSegmentation: role === 'whole_cell', quantify: role === 'marker',
+			isMitochondrial: false, isNuclearQuant: role === 'nuclear', isCytoQuant: role === 'whole_cell', excluded: false
+		});
+		const names = await scanThree([row('Actin', 'whole_cell', 'TL'), row('DNA', 'nuclear', 'Hoechst'), row('Mito', 'marker', 'MitoTracker')]);
+		expect(names).toEqual({ Actin: 'TL', DNA: 'Hoechst', Mito: 'MitoTracker' });
+	});
+
 	it('a per-channel column round-trips; an unknown channel or a bad value changes nothing', async () => {
 		await rescan(false);
 		const ok = await roundTrip('experiment.channel.name', { C1: 'Hoechst' });

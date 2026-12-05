@@ -6,6 +6,7 @@
 	import ArtEmpty from '$lib/art/ArtEmpty.svelte';
 	import { PLATES } from '$lib/art/catalog';
 	import { trySampleImages } from '$lib/art/samples';
+	import { wholeCellChannelName } from './channel-name';
 	import type { ChannelRole, ImageMetadata } from '$api/types';
 	import Workspace from '$lib/shell/Workspace.svelte';
 	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
@@ -264,7 +265,7 @@
 					// Name: wavelength-aware
 					let name: string;
 					if (role === 'nuclear') name = 'DAPI/Hoechst';
-					else if (role === 'whole_cell') name = nm !== undefined && nm <= 0 ? 'Brightfield' : 'TL';
+					else if (role === 'whole_cell') name = wholeCellChannelName(suffix, nm);
 					else if (nm && nm > 0) name = `${Math.round(nm)}nm`;
 					else name = suffix;
 
