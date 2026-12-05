@@ -146,7 +146,25 @@ def marks(page, name: str) -> list[float]:
 
 
 def clear_marks(page):
-    page.eval("window.__cqPerf.marks.length = 0")
+    page.eval("window.__cqPerf.marks.length = 0; window.__cqPerf.phases = []")
+
+
+def phase_rows(page, names: list[str], size: int, label: str) -> list[dict]:
+    """Where each edit's time went (perf mode's `__cqPerf.phases`), one reported row per step: waiting behind
+    the edit before it (sent - input), the IPC call with Rust's op (answered - sent), patching tiles and
+    stores in JS (applied - answered), waiting for the next frame (frame - applied), the frame's draw calls
+    (drawn - frame), and the whole (frame - input)."""
+    phases = page.eval("(window.__cqPerf.phases || []).splice(0)")
+    out = []
+    for name in names:
+        ps = [p for p in phases if p["name"] == name]
+        if not ps:
+            continue
+        for step, (a, b) in {"queue": ("input", "sent"), "ipc+rust": ("sent", "answered"), "apply (JS)": ("answered", "applied"),
+                             "wait for frame": ("applied", "frame"), "draw calls": ("frame", "drawn"),
+                             "total input->frame": ("input", "frame")}.items():
+            out.append(row(f"{label}: {name} {step}", [p[b] - p[a] for p in ps], size))
+    return out
 
 
 def idle_raf(page) -> float:
@@ -424,6 +442,7 @@ def test_edit_latency_fast_ops(perf):
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'undo').length > {before}", "undone", timeout=10)
         edits -= 1
     delete, merge, undo = marks(page, "delete"), marks(page, "merge"), marks(page, "undo")
+    phase_rows(page, ["delete", "merge", "undo"], 2048, "2048")
 
     # One long brush stroke over the background between cells: 300 moves.
     _key(page, "1", "Digit1")
@@ -440,9 +459,12 @@ def test_edit_latency_fast_ops(perf):
     page.eval("new Promise(r => setTimeout(r, 500))")
     t1 = now(page)
     brush = marks(page, "brush")
+    preview = marks(page, "brush-preview")
+    phase_rows(page, ["brush"], 2048, "2048")
     stroke_gaps = intervals(frames_in(page, t0, t1))
     _key(page, "b", "KeyB")
     idle = idle_raf(page)
+    row("2048: brush pointer -> frame showing the stroke (overlay)", preview, 2048)
     rows = [row("2048: delete key -> frame", delete, 2048, "p95 < 16 ms", 16),
             row("2048: merge key -> frame", merge, 2048, "p95 < 16 ms", 16),
             row("2048: undo key -> frame", undo, 2048, "p95 < 16 ms", 16),
@@ -661,6 +683,7 @@ def test_large_image_cell_list_and_edits(perf):
         _key(page, "Delete", "Delete")
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'delete').length > {before}", "deleted", timeout=30)
     deletes = marks(page, "delete")
+    phase_rows(page, ["delete"], 16384, "16k 100k cells")
     longest = page.eval("window.__cqLong.length ? Math.max(...window.__cqLong) : 0")
     count_after = page.eval("document.querySelector('[data-testid=\"cell-list-count\"]').innerText")
     rows.append(row("16k 100k cells: delete key -> frame (list re-sorted)", deletes, 16384, "p95 < 16 ms", 16,

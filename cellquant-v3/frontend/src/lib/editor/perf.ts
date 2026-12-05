@@ -14,6 +14,14 @@ import type { Viewport } from './viewport';
 export interface PerfRecord {
 	frames: number[];
 	marks: { name: string; ms: number }[];
+	/**
+	 * Where an edit's time went: `performance.now()` of each step, from the
+	 * input to the frame that shows it (`frame`: that frame's start, `drawn`:
+	 * the end of its WebGL calls). See {@link markPhases}.
+	 */
+	phases?: Record<string, number | string>[];
+	/** How long each frame's draw calls took (ms), parallel to `frames`. */
+	drawMs?: number[];
 }
 
 export interface EditorHooks {
@@ -44,6 +52,17 @@ function record(): PerfRecord | null {
 }
 
 const pending: { name: string; t: number }[] = [];
+const pendingPhases: Record<string, number | string>[] = [];
+
+/**
+ * The steps of one edit (perf mode): `input` (the key or pointer event),
+ * `sent` (the IPC call), `answered` (Rust's result in JS), `applied` (tiles
+ * patched, stores updated). The next drawn frame adds `frame` and `drawn`.
+ */
+export function markPhases(name: string, phases: Record<string, number>): void {
+	if (!record()) return;
+	pendingPhases.push({ name, ...phases });
+}
 
 /**
  * An input happened (at `t`, by default now); the next drawn frame closes the
@@ -55,13 +74,19 @@ export function markInput(name: string, t: number = performance.now()): void {
 	pending.push({ name, t });
 }
 
-/** A frame was drawn. */
-export function markFrame(): void {
+/** A frame was drawn: it started at `start` (default now) and its draw calls ended now. */
+export function markFrame(start?: number): void {
 	const r = record();
 	if (!r) return;
 	const now = performance.now();
-	r.frames.push(now);
-	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: now - p.t });
+	const t = start ?? now;
+	r.frames.push(t);
+	(r.drawMs ??= []).push(now - t);
+	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: t - p.t });
+	if (pendingPhases.length) {
+		r.phases ??= [];
+		for (const p of pendingPhases.splice(0)) r.phases.push({ ...p, frame: t, drawn: now });
+	}
 }
 
 /** Every visible tile at the target level has been drawn for the current image. */

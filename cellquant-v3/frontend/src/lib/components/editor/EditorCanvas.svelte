@@ -24,7 +24,7 @@
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
 	import { carryDisplay, centreOnCell, takePreloaded } from '$lib/editor/nav';
-	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
+	import { installEditorHooks, markFrame, markInput, markPhases, markTilesComplete } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -157,9 +157,10 @@
 		drawQueued = false;
 		// While the context is lost nothing can be drawn; the restore redraws.
 		if (!renderer || renderer.contextLost) return;
+		const start = performance.now();
 		renderer.draw(view);
 		drawOverlay();
-		markFrame();
+		markFrame(start);
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
 			markTilesComplete();
@@ -415,9 +416,14 @@
 	): Promise<void> {
 		const gen = generation;
 		const h = handle!;
+		const t: Record<string, number> = { input: t0, queued: performance.now() };
 		editQueue = editQueue
-			.then(run)
+			.then(() => {
+				t.sent = performance.now();
+				return run();
+			})
 			.then(({ r, selection }) => {
+				t.answered = performance.now();
 				if (gen !== generation) return;
 				if (r.meta.message && !(quiet && r.meta.edit_id === 0)) showToast(r.meta.message, 'info');
 				if (r.meta.edit_id === 0) return;
@@ -434,6 +440,8 @@
 					resyncLabels(h, gen);
 					showToast(describe(toEditorError(e), 'Could not show the edit'), 'error');
 				}
+				t.applied = performance.now();
+				markPhases(mark, t);
 				markInput(mark, t0);
 				requestDraw();
 			})
@@ -762,6 +770,8 @@
 			}
 		}
 		if (g?.kind === 'tool' || (!g && activeTool !== 'select')) {
+			// Perf mode: the pointer event -> the frame whose overlay shows the stroke reaching it.
+			if (g?.kind === 'tool' && (activeTool === 'brush' || activeTool === 'erase')) markInput('brush-preview', e.timeStamp);
 			for (const c of e.getCoalescedEvents?.() ?? [e]) tool?.move(toolPointer(c));
 			if (!g) hoverAt(...screenToImage(view, sx, sy));
 			return;
