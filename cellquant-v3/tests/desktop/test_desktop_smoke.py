@@ -1713,12 +1713,17 @@ def test_quantification_reads_the_edited_mask(app, project):
     condition, base = _open_first_image(page)
     mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
     cell, _ = _delete_and_save(page, mask_file)
+    parquet = project.output / "results" / "ctcf_results.parquet"
+    before = parquet.stat().st_mtime_ns
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
-    banner = "document.querySelector('[data-testid=\"stale-banner\"]')"
+    # The Results page's own banner: the editor's stays in the DOM for a moment after leaving the Edit
+    # workspace, and its going away is not the update finishing.
+    banner = "document.querySelector('[data-workspace=\"results\"] [data-testid=\"stale-banner\"]')"
     page.wait_for(f"!!{banner} && /edited since/.test({banner}.innerText)", "the out-of-date banner", timeout=60)
     page.eval(f"{banner}.querySelector('button.stale-update').click()")
     page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=600)
-    results = pd.read_parquet(project.output / "results" / "ctcf_results.parquet")
+    assert parquet.stat().st_mtime_ns != before, "the update rewrote the results"
+    results = pd.read_parquet(parquet)
     rows = results[(results["Condition"] == condition) & (results["ImageSet"] == base)]
     assert len(rows) > 0 and cell not in set(rows["CellID"].astype(int)), f"CellID {cell} is still in {condition}/{base}"
     manifest = json.loads((project.output / "results" / "per_image" / "manifest.json").read_text(encoding="utf-8"))
