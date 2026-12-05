@@ -200,6 +200,20 @@ fn request(kind: MaskKind) -> OpenRequest {
 }
 
 impl App {
+    /// Wait until the store's background base copy is made and its journal records it. A real crash
+    /// stops every thread with the process; dropping the host does not stop the copier, which would
+    /// append its record to the journal after the "crash". Waiting first makes the journal on disk
+    /// the one a crash at this point leaves (in the app, a store's journal is never written once the
+    /// store is abandoned or closed: `record_copy` checks that under the journal's lock).
+    fn settle_journal(&self, handle: u32) {
+        let journal = self.host.store(handle).unwrap().journal().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while journal.kept_copies().is_empty() {
+            assert!(Instant::now() < until, "no base copy was kept");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn open(&self, kind: MaskKind) -> OpenInfo {
         let info = self.host.open(request(kind)).unwrap();
         self.host.store(info.handle).unwrap().stats.wait_ready().unwrap();
@@ -365,6 +379,7 @@ fn a_journal_of_one_kind_is_never_replayed_into_another() {
     let app = ds.launch(ds.engine(true, None));
     let cell = app.open(MaskKind::Cell).handle;
     app.delete(cell, 5);
+    app.settle_journal(cell);
     drop(app); // the crash: the cell journal holds one edit
     let cell_journal = std::fs::read(ds.journal(MaskKind::Cell)).unwrap();
     std::fs::write(ds.journal(MaskKind::Nuclear), &cell_journal).unwrap();
