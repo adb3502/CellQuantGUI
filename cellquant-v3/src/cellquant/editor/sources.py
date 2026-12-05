@@ -116,6 +116,18 @@ def _view_only_reason(session, kind: str) -> str | None:
     return None
 
 
+def _npy_shape(path: Path) -> tuple[int, ...]:
+    """The array shape a ``.npy`` file's header gives. Read from the header alone: mapping a 1 GB
+    mask (``np.load(mmap_mode="r")``) took 2.5 s on Windows right after the file was written."""
+    from numpy.lib import format as npy_format
+
+    with open(path, "rb") as f:
+        version = npy_format.read_magic(f)
+        read = npy_format.read_array_header_1_0 if version == (1, 0) else npy_format.read_array_header_2_0
+        shape, _fortran, _dtype = read(f, max_header_size=1 << 20)
+    return tuple(shape)
+
+
 def _fingerprint(path: Path) -> MaskFingerprint | None:
     try:
         st = path.stat()
@@ -172,7 +184,7 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
     if any((i.width, i.height) != (width, height) for _n, _s, i in infos):
         raise HTTPException(422, "mask and image sizes differ")
     if mask_exists:
-        mask_shape = np.load(mask_path, mmap_mode="r").shape
+        mask_shape = _npy_shape(mask_path)
         if tuple(mask_shape) != (height, width):
             raise HTTPException(422, "mask and image sizes differ")
 

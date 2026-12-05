@@ -50,7 +50,7 @@ from typing import Callable, Literal
 import numpy as np
 
 from cellquant import paths
-from cellquant.tiles.thumbnail import imagej_auto_limits, u16_auto_limits
+from cellquant.tiles.thumbnail import imagej_auto_limits, u16_auto_limits, u16_histogram
 
 FORMAT_VERSION = 1
 TILE = 512
@@ -155,31 +155,9 @@ def _downsample_par(a: np.ndarray, dtype: str) -> np.ndarray:
     return out
 
 
-def _band_hist(band: np.ndarray) -> np.ndarray:
-    """65536-bin histogram (int64 counts) of a uint16 band of at most 2**23 pixels.
-
-    OpenCV's counter releases the GIL (numpy's bincount holds it, so bands would not run in
-    parallel); its float32 counts are exact up to 2**24, above any band's size.
-    """
-    band = np.ascontiguousarray(band)
-    if _cv2 is not None:
-        return _cv2.calcHist([band], [0], None, [1 << 16], [0, 1 << 16]).reshape(-1).astype(np.int64)
-    return np.bincount(band.reshape(-1), minlength=1 << 16)
-
-
-try:  # shipped with the engine (cellpose needs it); numpy is the fallback
-    import cv2 as _cv2
-except Exception:  # pragma: no cover
-    _cv2 = None
-
-
 def _u16_hist(img: np.ndarray) -> np.ndarray:
-    """65536-bin histogram of a uint16 plane, counted in row bands on the shared pool."""
-    if img.size < 1 << 20:
-        return np.bincount(np.asarray(img).reshape(-1), minlength=1 << 16)
-    rows_per_band = max(1, (1 << 23) // max(1, img.shape[1]))
-    bands = _bands(img.shape[0], -(-img.shape[0] // rows_per_band))
-    return np.sum(list(_workers().map(lambda r: _band_hist(np.asarray(img[r[0]:r[1]])), bands)), axis=0)
+    """65536-bin histogram of a uint16 plane (`u16_histogram`: banded, the GIL released)."""
+    return u16_histogram(img)
 
 
 def _u16_auto_limits(img: np.ndarray, hist: np.ndarray | None = None) -> tuple[float, float]:
@@ -603,6 +581,12 @@ def cancel_builds(dirs: list[str], timeout: float = 30.0) -> int:
     return len(builds)
 
 
+def wait_foreground_idle(timeout: float) -> bool:
+    """Wait until no pyramid of an image being opened is building (background work defers to it)."""
+    with _builds_changed:
+        return _builds_changed.wait_for(lambda: not any(b.foreground for b in _builds.values()), timeout)
+
+
 # ── background warming ───────────────────────────────────
 
 _jobs: "queue.Queue[tuple[tuple[str, str], Path, Path, str, Loader]]" = queue.Queue()
@@ -617,8 +601,7 @@ def _work() -> None:
         marker, root, source, variant, load = _jobs.get()
         try:
             # The open image's own build goes first: warming waits for it to finish.
-            with _builds_changed:
-                _builds_changed.wait_for(lambda: not any(b.foreground for b in _builds.values()), 60)
+            wait_foreground_idle(60)
             started = _start(root, source, variant, load, foreground=False)
             if isinstance(started, _Build):
                 started.done.wait()

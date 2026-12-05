@@ -9,6 +9,62 @@ import numpy as np
 from PIL import Image
 
 
+try:  # shipped with the engine (cellpose needs it); numpy is the fallback
+    import cv2 as _cv2
+except Exception:  # pragma: no cover
+    _cv2 = None
+
+_band_pool: ThreadPoolExecutor | None = None
+_band_pool_guard = threading.Lock()
+
+
+def _bands_of(n_rows: int, row_pixels: int, max_pixels: int = 1 << 22) -> list[tuple[int, int]]:
+    rows = max(1, max_pixels // max(1, row_pixels))
+    return [(a, min(n_rows, a + rows)) for a in range(0, n_rows, rows)]
+
+
+def _in_bands(fn, n_rows: int, row_pixels: int) -> list:
+    """``fn((start, stop))`` over row bands of a plane, on a small shared pool for a large one
+    (the numpy and OpenCV work in each releases the GIL)."""
+    global _band_pool
+    bands = _bands_of(n_rows, row_pixels)
+    if len(bands) < 4:
+        return [fn(b) for b in bands]
+    with _band_pool_guard:
+        if _band_pool is None:
+            _band_pool = ThreadPoolExecutor(max_workers=max(2, min(8, os.cpu_count() or 2)),
+                                            thread_name_prefix="render-band")
+    return list(_band_pool.map(fn, bands))
+
+
+def u16_histogram(img: np.ndarray) -> np.ndarray:
+    """``np.bincount(img.ravel(), minlength=65536)`` of a uint16 plane, counted in row bands of at
+    most 2**22 pixels (OpenCV's float32 counts are exact far beyond that)."""
+    if img.ndim != 2 or img.size < 1 << 22:
+        return np.bincount(np.asarray(img).reshape(-1), minlength=1 << 16)
+
+    def count(r: tuple[int, int]) -> np.ndarray:
+        band = np.ascontiguousarray(img[r[0]:r[1]])
+        if _cv2 is not None:
+            return _cv2.calcHist([band], [0], None, [1 << 16], [0, 1 << 16]).reshape(-1).astype(np.int64)
+        return np.bincount(band.reshape(-1), minlength=1 << 16)
+
+    return np.sum(_in_bands(count, img.shape[0], img.shape[1]), axis=0)
+
+
+def _lookup(table: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """``table[idx]`` for a 2D index plane, in row bands."""
+    if idx.ndim != 2 or idx.size < 1 << 22:
+        return table[idx]
+    out = np.empty(idx.shape + table.shape[1:], dtype=table.dtype)
+
+    def fill(r: tuple[int, int]) -> None:
+        out[r[0]:r[1]] = table[idx[r[0]:r[1]]]
+
+    _in_bands(fill, idx.shape[0], idx.shape[1])
+    return out
+
+
 def u16_auto_limits(img: np.ndarray, hist: np.ndarray | None = None) -> tuple[float, float]:
     """`imagej_auto_limits` of a uint16 plane from its histogram: the same numbers (numpy's linear
     percentile, from the order statistics the cumulative histogram gives) without a float64 copy and
@@ -17,7 +73,7 @@ def u16_auto_limits(img: np.ndarray, hist: np.ndarray | None = None) -> tuple[fl
     ``hist``, when given, is the plane's 65536-bin histogram (``np.bincount``), already counted."""
     n = img.size
     if hist is None:
-        hist = np.bincount(img.reshape(-1), minlength=1 << 16)
+        hist = u16_histogram(img)
     cdf = np.cumsum(hist)
 
     def order_stat(k: int) -> float:  # the k-th smallest pixel (0-based)
@@ -75,7 +131,7 @@ def imagej_auto_contrast(img: np.ndarray) -> np.ndarray:
         # The same arithmetic on each of the 65 536 values once, then a lookup: no float64 copy of
         # the plane (2 GB for a 16k image).
         values = (np.arange(1 << 16, dtype=np.float64) - p_low) / (p_high - p_low)
-        return (np.clip(values, 0.0, 1.0) * 255).astype(np.uint8)[img]
+        return _lookup((np.clip(values, 0.0, 1.0) * 255).astype(np.uint8), img)
 
     normalized = (img.astype(np.float64) - p_low) / (p_high - p_low)
     return (np.clip(normalized, 0.0, 1.0) * 255).astype(np.uint8)
@@ -95,7 +151,7 @@ def _apply_lut(gray_uint8: np.ndarray, hex_color: str) -> np.ndarray:
     # float32 planes of a 16k image were 3 GB).
     f = np.arange(256, dtype=np.uint8).astype(np.float32) / 255.0
     table = np.stack([(f * r).astype(np.uint8), (f * g).astype(np.uint8), (f * b).astype(np.uint8)], axis=-1)
-    return table[gray_uint8]
+    return _lookup(table, gray_uint8)
 
 
 def save_atomically(pil_img: Image.Image, path: Path, fmt: str, **kwargs) -> None:
@@ -237,6 +293,9 @@ def prerender_all(
     def _job(src, dst):
         try:
             if cancelled is None or not cancelled.is_set():
+                # An image opening in the editor goes first: its pyramid is what the person waits for.
+                from cellquant.editor.pyramid import wait_foreground_idle
+                wait_foreground_idle(60)
                 _render_one(src, dst, max_size, quality)
         finally:
             _finished()

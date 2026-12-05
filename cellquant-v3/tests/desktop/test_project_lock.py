@@ -750,6 +750,8 @@ NO_SESSION_ROUTES = {
     ("DELETE", "/api/v1/projects/{project_id}"),
     ("POST", "/api/v1/experiments/scan"),
     ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
+    # Stops a pyramid build in the per-user cache: writes nothing in any project.
+    ("POST", "/api/v1/editor/pyramids/cancel"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {
