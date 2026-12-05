@@ -17,7 +17,6 @@ from cellquant.api.routers import (
     export,
     images,
     masks,
-    napari,
     nellie,
     quantification,
     segmentation,
@@ -115,7 +114,6 @@ def create_app() -> FastAPI:
     app.include_router(nellie.router, prefix=prefix)
     app.include_router(quantification.router, prefix=prefix)
     app.include_router(export.router, prefix=prefix)
-    app.include_router(napari.router, prefix=prefix)
     app.include_router(ws.router, prefix=prefix)
     app.include_router(training.router, prefix=prefix)
     app.include_router(system.router, prefix=prefix)

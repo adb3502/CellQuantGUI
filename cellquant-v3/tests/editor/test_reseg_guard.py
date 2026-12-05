@@ -234,7 +234,9 @@ def test_segmentation_writes_each_mask_in_one_step(tiny_project, stub_cellpose, 
 # ── hand edits outside the desktop editor ─────────────────────────
 
 
-def test_legacy_mask_tools_take_the_lock_and_mark_the_edit(tiny_project, monkeypatch):
+def test_a_hand_edit_takes_the_lock_and_marks_the_edit(tiny_project, monkeypatch):
+    """A mask written by hand outside the editor's commit (the web mask tools did
+    this until they were removed with the old editor paths)."""
     client, sid, out = tiny_project
     taken = []
     real_lock = mask_writer._target_lock
@@ -245,8 +247,7 @@ def test_legacy_mask_tools_take_the_lock_and_mark_the_edit(tiny_project, monkeyp
 
     monkeypatch.setattr(mask_writer, "_target_lock", spy)
     fp0 = fingerprint(mask_file(out, "c1", "A1"))
-    r = client.put(f"{API}/masks/{sid}/c1/A1/fill-holes", json={"max_hole_size": 10})
-    assert r.status_code == 200, r.text
+    mask_writer.write_hand_edit(session_of(sid), "c1", "A1", make_mask(), "bob")
     assert taken == [mask_file(out, "c1", "A1")]
     st = state.load_state(session_of(sid))
     assert "A1" in st.edited["cell"]["c1"] and "A1" in st.stale["cell"]["c1"]

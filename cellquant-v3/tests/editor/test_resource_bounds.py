@@ -73,17 +73,6 @@ def test_op_endpoint_rejects_bad_numbers_with_422(tiny_project, field, value):
     assert r.status_code == 422, (field, value, r.text)
 
 
-def test_legacy_endpoints_bound_the_same_numbers(tiny_project):
-    client, sid, _ = tiny_project
-    url = f"{API}/masks/{sid}/c1/A1"
-    assert client.put(f"{url}/smooth", json={"sigma": 1e9}).status_code == 422
-    assert client.put(f"{url}/smooth", content='{"sigma": NaN}', headers={"content-type": "application/json"}).status_code == 422
-    assert client.put(f"{url}/dilate", json={"cell_ids": [], "iterations": 10**9}).status_code == 422
-    assert client.put(f"{url}/clean-small", json={"min_size": -1}).status_code == 422
-    assert client.put(f"{url}/fill-holes", json={"max_hole_size": -1}).status_code == 422
-    assert client.put(f"{url}/smooth", json={"sigma": 2.0}).status_code == 200
-
-
 # ── labels ───────────────────────────────────────────────
 
 @pytest.mark.parametrize("dtype,big", [

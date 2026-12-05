@@ -47,9 +47,6 @@ class Session:
     dark_master: Optional[np.ndarray] = None
     flat_norm: Optional[np.ndarray] = None
 
-    # Edit history (undo system) — initialized lazily
-    _edit_history: Optional[any] = field(default=None, repr=False)
-
     # Training data collector — initialized lazily
     _training_collector: Optional[any] = field(default=None, repr=False)
 
@@ -69,14 +66,6 @@ class Session:
 
     # SA-beta-gal analytics
     sabetagal_df: Optional[pd.DataFrame] = None
-
-    @property
-    def edit_history(self):
-        """Lazy-init edit history."""
-        if self._edit_history is None:
-            from cellquant.core.segmentation.edit_history import EditHistory
-            self._edit_history = EditHistory(self.directory)
-        return self._edit_history
 
     @property
     def training_collector(self):
@@ -110,11 +99,6 @@ class Session:
 
     def get_render_dir(self, condition: str, base_name: str) -> Path:
         p = self.cache_root / "renders" / condition / base_name
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-
-    def get_tile_dir(self, condition: str, base_name: str, channel: str) -> Path:
-        p = self.cache_root / "tiles" / condition / base_name / channel
         p.mkdir(parents=True, exist_ok=True)
         return p
 

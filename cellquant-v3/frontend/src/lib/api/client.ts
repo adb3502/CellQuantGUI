@@ -385,28 +385,7 @@ export async function openResultFolder(
 	});
 }
 
-// ── Images / Tiles ───────────────────────────────────────
-
-export function tileUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string,
-	level: number,
-	col: number,
-	row: number
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/${level}/${col}_${row}.png`);
-}
-
-export function tileUrlTemplate(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/{z}/{x}_{y}.png`);
-}
+// ── Images ───────────────────────────────────────────────
 
 export function thumbnailUrl(
 	sessionId: string,
@@ -428,40 +407,6 @@ export function renderUrl(
 		return apiUrl(`${base}?color=${encodeURIComponent(color)}`);
 	}
 	return apiUrl(base);
-}
-
-export function rawTiffUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/raw`);
-}
-
-export function imagePngUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/png`);
-}
-
-export function maskTiffUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tiff`);
-}
-
-export function maskPngUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/png`);
 }
 
 export async function getImageMetadata(
@@ -589,179 +534,12 @@ export function maskRenderUrl(
 	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/render?size=${size}&style=${style}&bg=${encodeURIComponent(bg)}&nuclear=${nuclear}`);
 }
 
-export function maskTileUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	z: number,
-	x: number,
-	y: number
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/${z}/${x}_${y}.png`);
-}
-
-export function maskTileUrlTemplate(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/{z}/{x}_{y}.png`);
-}
-
-export async function getCellAt(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	row: number,
-	col: number
-): Promise<{ cell_id: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/cell-at/${row}/${col}`);
-}
-
-export async function deleteCell(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellId: number
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/delete-cell`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_id: cellId })
-	});
-}
-
-export async function mergeCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[]
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/merge-cells`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds })
-	});
-}
-
 export async function getMaskStats(
 	sessionId: string,
 	condition: string,
 	baseName: string
 ): Promise<{ n_cells: number; min_area: number; max_area: number; mean_area: number }> {
 	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/stats`);
-}
-
-export async function addCellPolygon(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	polygonCoords: number[][],
-	overwrite: boolean = false
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/add-cell`, {
-		method: 'PUT',
-		body: JSON.stringify({ polygon_coords: polygonCoords, overwrite })
-	});
-}
-
-export async function addCellFlood(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	row: number,
-	col: number,
-	threshold: number = 0.3
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/add-cell-flood`, {
-		method: 'PUT',
-		body: JSON.stringify({ row, col, threshold })
-	});
-}
-
-export async function dilateCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[],
-	iterations: number = 1
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/dilate`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds, iterations })
-	});
-}
-
-export async function erodeCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[],
-	iterations: number = 1
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/erode`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds, iterations })
-	});
-}
-
-export async function smoothMasks(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds?: number[],
-	sigma: number = 1.0
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/smooth`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds ?? null, sigma })
-	});
-}
-
-export async function fillHoles(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	maxHoleSize?: number
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/fill-holes`, {
-		method: 'PUT',
-		body: JSON.stringify({ max_hole_size: maxHoleSize ?? null })
-	});
-}
-
-export async function cleanSmall(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	minSize: number = 50
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/clean-small`, {
-		method: 'PUT',
-		body: JSON.stringify({ min_size: minSize })
-	});
-}
-
-export async function undoMaskEdit(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/undo`, {
-		method: 'POST'
-	});
-}
-
-export async function getUndoDepth(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<{ depth: number; can_undo: boolean }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/undo-depth`);
-}
-
-export async function getEditStatus(
-	sessionId: string
-): Promise<{ edited_images: { condition: string; base_name: string }[] }> {
-	return request(`/masks/${sessionId}/edit-status`);
 }
 
 // ── ImageJ RoiSet (editor, Task 12) ──────────────────────
@@ -1013,19 +791,6 @@ export async function exportRois(sessionId: string, condition: string, baseName:
 		filters: FILTERS.zip,
 		defaultDir: get(outputPath),
 		bytes: () => fetchExportBytes(`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`)
-	});
-}
-
-// ── Napari ───────────────────────────────────────────────
-
-export async function launchNapari(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<void> {
-	await request('/napari/launch', {
-		method: 'POST',
-		body: JSON.stringify({ session_id: sessionId, condition, base_name: baseName })
 	});
 }
 

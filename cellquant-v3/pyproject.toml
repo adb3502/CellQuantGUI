@@ -32,7 +32,6 @@ dependencies = [
 [project.optional-dependencies]
 gpu = ["cellpose>=3.0", "torch>=2.1"]
 tracking = ["trackastra>=0.1"]
-napari = ["napari>=0.4.19", "pyqt5>=5.15"]
 nellie = ["nellie>=1.0"]
 # The AI assistant's production provider (imported only when an API key is configured).
 ai = ["anthropic>=2.16,<3"]
@@ -41,7 +40,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "httpx>=0.26",
 ]
-all = ["cellquant[gpu,tracking,napari,nellie,ai]"]
+all = ["cellquant[gpu,tracking,nellie,ai]"]
 
 [project.scripts]
 cellquant = "cellquant.cli:main"

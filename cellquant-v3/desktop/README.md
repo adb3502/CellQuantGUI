@@ -32,8 +32,8 @@ automatically. `cargo` lives in `%USERPROFILE%\.cargo\bin`; open a new shell aft
 - `src-tauri/src/lib.rs` - application builder; plugins and (later) commands are registered here
 - `src-tauri/icons/` - generated from `../frontend/static/favicon.svg` with `npm run tauri icon <png>`
 
-The CSP is `null` for now because the legacy ImageJ.JS iframe needs `https://ij.imjoy.io`;
-a strict CSP is planned for a later phase.
+The CSP is still `null`. The ImageJ.JS iframe that needed `https://ij.imjoy.io` was removed with the
+old editor paths; a strict CSP is planned for a later phase.
 
 ## Window checklist (manual, Studio Panels)
 

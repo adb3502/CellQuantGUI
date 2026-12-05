@@ -10,8 +10,8 @@ changed (a new size/mtime) and report a conflict instead of mixing old and new.
 * :func:`write_generated` (segmentation, video ROIs): re-checks under the
   lock that the mask was not edited in the editor, and writes nothing when it
   was, unless the caller has the person's explicit, per-run permission.
-* :func:`write_hand_edit` (the legacy web mask tools, napari): a hand edit, so
-  it is marked edited and stale like a commit.
+* :func:`write_hand_edit` (a mask written by hand outside the editor's
+  commit): a hand edit, so it is marked edited and stale like a commit.
 
 Both retire the ImageJ RoiSet beside the mask (:func:`cellquant.editor.roiset.retire_for_mask`):
 it describes cells that are gone.

@@ -5,9 +5,6 @@ import { noNetwork } from './vite-plugin-no-network';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit(), noNetwork()],
-	optimizeDeps: {
-		include: ['imjoy-core']
-	},
 	server: {
 		port: 5173,
 		proxy: {

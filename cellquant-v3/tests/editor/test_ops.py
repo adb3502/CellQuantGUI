@@ -4,7 +4,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cellquant.api.dependencies import get_session_manager
 from cellquant.editor.ops import apply_op
 
 # mask_utils uses skimage's deprecated binary_dilation/erosion; that code is moved, not changed.
@@ -14,7 +13,6 @@ pytestmark = [
 ]
 
 REF = np.load(Path(__file__).parent / "fixtures" / "menu_ops_reference.npz")
-API = "/api/v1"
 SEL = [2, 3]
 
 # case name in the reference -> apply_op arguments (captured from the legacy endpoints)
@@ -40,33 +38,6 @@ def test_apply_op_matches_captured_reference(case):
     assert np.array_equal(got, REF[case])
     assert np.array_equal(src, before), "input must not be modified"
     assert not np.array_equal(got, before), "reference case must actually change something"
-
-
-def test_legacy_endpoints_now_call_apply_op(tiny_project):
-    client, sid, _ = tiny_project
-    session = get_session_manager().find_session(sid)
-    src = REF["input"]
-    calls = [
-        ("dilate", {"cell_ids": SEL, "iterations": 2}, "dilate", SEL, dict(iterations=2)),
-        ("erode", {"cell_ids": [], "iterations": 1}, "erode", [], dict(iterations=1)),
-        ("fill-holes", {}, "fill_holes", [], dict()),
-        ("clean-small", {"min_size": 20}, "clean_small", [], dict(min_size=20)),
-    ]
-    for endpoint, body, op, ids, kw in calls:
-        session.masks.setdefault("c1", {})["A1"] = src.copy()
-        r = client.put(f"{API}/masks/{sid}/c1/A1/{endpoint}", json=body)
-        assert r.status_code == 200, r.text
-        assert np.array_equal(session.masks["c1"]["A1"], apply_op(src, op, ids, **kw)), endpoint
-
-
-def test_smooth_endpoint_runs_and_matches_apply_op(tiny_project):
-    client, sid, _ = tiny_project
-    session = get_session_manager().find_session(sid)
-    src = REF["input"]
-    session.masks.setdefault("c1", {})["A1"] = src.copy()
-    r = client.put(f"{API}/masks/{sid}/c1/A1/smooth", json={"cell_ids": [], "sigma": 2.0})
-    assert r.status_code == 200, r.text
-    assert np.array_equal(session.masks["c1"]["A1"], apply_op(src, "smooth", [], sigma=2.0))
 
 
 def _holed_cells():

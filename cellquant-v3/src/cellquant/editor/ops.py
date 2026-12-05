@@ -1,12 +1,11 @@
 """Whole-image mask operations of the editor's Mask menu.
 
-``apply_op`` is the one implementation. The legacy ``api/routers/masks.py``
-endpoints (dilate, erode, smooth, fill-holes, clean-small) and the editor's
-staged ``/op`` endpoint both call it. It is pure: a label array in, a new
+``apply_op`` is the one implementation; the editor's staged ``/op`` endpoint
+calls it. It is pure: a label array in, a new
 label array out; nothing is read from or written to disk.
 
-``dilate``, ``erode`` and ``smooth`` are the code that lived in ``masks.py``,
-moved unchanged. ``fill_holes`` and ``clean_small`` without a selection are
+``dilate``, ``erode`` and ``smooth`` are the code that lived in the old web
+mask endpoints, moved unchanged. ``fill_holes`` and ``clean_small`` without a selection are
 also unchanged; with a selection they act on the selected cells only.
 """
 
