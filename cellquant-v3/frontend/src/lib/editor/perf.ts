@@ -27,11 +27,15 @@ export interface PerfRecord {
 	uploadBytes?: number[];
 	/** Tile batches: `t` sent, `ms` until the answer, `handle` ms in JS, `mb` received. */
 	tileBatches?: { t: number; ms: number; handle: number; mb: number }[];
+	/** Pointer presses and the selections they made, in order (the last 200). */
+	presses?: Record<string, number | string | boolean>[];
 }
 
 export interface EditorHooks {
 	/** The label id at screen point (device pixels), exact. */
 	pick(sx: number, sy: number): Promise<number>;
+	/** The selected cell ids. */
+	selection(): number[];
 	capture(): { width: number; height: number; rgba: Uint8Array };
 	viewport(): Viewport | null;
 	setViewport(v: Partial<Viewport>): void;
@@ -99,6 +103,14 @@ export function markFrame(start?: number, uploadedBytes = 0): void {
 export function markTileBatch(t: number, ms: number, handle: number, mb: number): void {
 	const r = record();
 	if (r) (r.tileBatches ??= []).push({ t, ms, handle, mb });
+}
+
+/** A pointer press event or the selection it made (perf mode). */
+export function markPress(e: Record<string, number | string | boolean>): void {
+	const r = record();
+	if (!r) return;
+	(r.presses ??= []).push({ t: performance.now(), ...e });
+	if (r.presses.length > 200) r.presses.shift();
 }
 
 /** Every visible tile at the target level has been drawn for the current image. */

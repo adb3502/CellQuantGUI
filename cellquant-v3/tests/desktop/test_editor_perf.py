@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from tests.desktop.harness import (
-    BUILD, DRIVER_MISSING, EXE, PROJECT, SAVE_STATE, _click_image, _client_point, _drag_image, _key, _press, mem_stats,
+    BUILD, DRIVER_MISSING, EXE, PROJECT, SAVE_STATE, _click_image, _client_point, _drag_image, _screen_point, _key, _press, mem_stats,
     sign_in_or_set_up,
 )
 
@@ -470,11 +470,28 @@ def test_edit_latency_fast_ops(perf):
         _key(page, "Delete", "Delete")
         page.wait_for(f"{len(marks(page, 'delete'))} < window.__cqPerf.marks.filter(m => m.name === 'delete').length", "deleted", timeout=10)
         edits += 1
+    canvas_top = "document.querySelector('.editor-canvas canvas').getBoundingClientRect().top"
+    top = page.eval(canvas_top)
     for k in range(0, 20, 2):
         a, b = ids[20 + k], ids[21 + k]
+        # The image never moves under the pointer when the selection or the save state changes
+        # (the toolbar status once wrapped the toolbar: a click landed 20 px off its cell).
+        assert page.eval(canvas_top) == top, "the image moved when the toolbar status changed"
         _click_image(page, *centres[a])
         _click_image(page, *centres[b], shift=True)
-        page.wait_for("/2 selected/.test(document.querySelector('.editor-toolbar').innerText)", "two selected", timeout=10)
+        try:
+            page.wait_for("/2 selected/.test(document.querySelector('.editor-toolbar').innerText)", "two selected", timeout=10)
+        except AssertionError:
+            got = page.eval("document.querySelector('.editor-toolbar').innerText")
+            toasts = page.eval("[...document.querySelectorAll('.toast-message')].map(e => e.textContent)")
+            sel = page.eval("window.__cqEditor.selection()")
+            picks = [page.eval("window.__cqEditor.pick(%f, %f)" % _screen_point(page, *centres[c]))
+                     for c in (a, b)]
+            selects = page.eval("(window.__cqPerf.presses || []).slice(-14).map(p => JSON.stringify(p))")
+            raise AssertionError(f"merge pair {a}, {b}: selection {sel}, picks now {picks}, presses {selects}; "
+                                 f"at {centres[a]}, {centres[b]}: toolbar says {got!r}; "
+                                 f"labels there: {int(labels[centres[a][1], centres[a][0]])}, {int(labels[centres[b][1], centres[b][0]])}; "
+                                 f"viewport {page.eval('window.__cqEditor.viewport()')}; toasts {toasts}") from None
         before = len(marks(page, "merge"))
         _key(page, "m", "KeyM")
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'merge').length > {before}", "merged", timeout=10)

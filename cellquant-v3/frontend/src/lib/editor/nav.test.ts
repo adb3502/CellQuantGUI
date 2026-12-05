@@ -16,6 +16,7 @@ import {
 	cellNavAllowed,
 	cellOrder,
 	countPresent,
+	inOrder,
 	centreOnCell,
 	deepLinkStep,
 	deepLinkTarget,
@@ -475,5 +476,28 @@ describe('deepLinkStep: the page applies a link once per link and project, not w
 		expect(bad).toMatchObject({ do: 'message', message: 'Condition "cond A" has no image "nope".' });
 		const key = bad.do === 'message' ? bad.key : null;
 		expect(deepLinkStep(url('?condition=cond+A&base=nope'), project, 's1', key)).toEqual({ do: 'nothing' });
+	});
+});
+
+describe('inOrder', () => {
+	it('settles in the order handed in, whichever answers first', async () => {
+		const seq = inOrder();
+		let release!: (v: number) => void;
+		const slow = new Promise<number>((r) => (release = r));
+		const seen: number[] = [];
+		const a = seq(slow).then((v) => seen.push(v));
+		const b = seq(Promise.resolve(2)).then((v) => seen.push(v));
+		await Promise.resolve();
+		expect(seen).toEqual([]);
+		release(1);
+		await Promise.all([a, b]);
+		expect(seen).toEqual([1, 2]);
+	});
+
+	it('a failure does not hold up the next', async () => {
+		const seq = inOrder();
+		const a = seq(Promise.reject(new Error('x')));
+		await expect(a).rejects.toThrow('x');
+		await expect(seq(Promise.resolve(3))).resolves.toBe(3);
 	});
 });

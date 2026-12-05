@@ -23,8 +23,8 @@
 	} from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
-	import { carryDisplay, centreOnCell, takePreloaded } from '$lib/editor/nav';
-	import { installEditorHooks, markFrame, markInput, markPhases, markTileBatch, markTilesComplete } from '$lib/editor/perf';
+	import { carryDisplay, centreOnCell, inOrder, takePreloaded } from '$lib/editor/nav';
+	import { installEditorHooks, markFrame, markInput, markPhases, markPress, markTileBatch, markTilesComplete, perfEnabled } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -98,11 +98,12 @@
 
 	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
 	/**
-	 * Tiles per IPC call. A large binary answer stalls the webview while it
-	 * is handed over (about 40 ms for 5 MB at 16k, outside JS, so frames were
-	 * dropped); two tiles (about 1.5 MB) pass within a frame.
+	 * Tile bytes per IPC call. The webview's main thread is held while an
+	 * answer is handed over, about 5 ms per MB (measured: 2 MB 12 ms, 4 MB
+	 * 22 ms), so 8-tile batches of 5 MB dropped frames at 16k; about 1 MB
+	 * passes within a frame.
 	 */
-	const BATCH = 2;
+	const BATCH_BYTES = 1.1 * 1024 * 1024;
 	/**
 	 * While the zoom keeps changing, only the coarsest level is fetched: each
 	 * wheel step can show a new pyramid level, and streaming every level the
@@ -223,7 +224,9 @@
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
-		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS;
+		// A stroke in progress goes first: its segments share the IPC with the tiles, and a tile batch
+		// landing between two segments delays the stroke's pixels by frames. Only the coarsest level then.
+		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS || gesture?.kind === 'tool';
 		if (settling && settleTimer === null) {
 			settleTimer = setTimeout(() => {
 				settleTimer = null;
@@ -233,7 +236,14 @@
 		}
 		const reqs = tilesToFetch(needed, (_, i) => tileCache.has(keys[i]) || inflight.has(keys[i]), settling, info.levels - 1);
 		const busy = flights.gen === generation ? flights.n : 0;
-		for (const batch of takeBatches(reqs, BATCH, MAX_BATCHES_IN_FLIGHT - busy)) load(batch);
+		for (const batch of takeBatches(reqs, tileBytes, BATCH_BYTES, MAX_BATCHES_IN_FLIGHT - busy)) load(batch);
+	}
+
+	/** About how many bytes a tile of `r` is: a full 512 tile with its apron (labels u32, channels by dtype). */
+	function tileBytes(r: TileReq): number {
+		const T = (info?.tile ?? 512) + 2;
+		const perPixel = r.layer === 0 ? 4 : info?.channels[r.layer - 1]?.dtype === 'u16' ? 2 : 4;
+		return T * T * perPixel;
 	}
 
 	function load(reqs: TileReq[]) {
@@ -726,6 +736,7 @@
 	let spaceDown = false;
 
 	function onKeydown(e: KeyboardEvent) {
+		markPress({ ev: 'key', key: e.key });
 		if (tool && !isTypingTarget(e.target) && tool.key(e)) {
 			e.preventDefault();
 			return;
@@ -779,6 +790,11 @@
 		if (!info) return;
 		canvas.focus();
 		const [sx, sy] = devicePoint(e);
+		if (perfEnabled()) {
+			const r = canvas.getBoundingClientRect();
+			const [ix, iy] = screenToImage(view, sx, sy);
+			markPress({ ev: 'down', shift: e.shiftKey, busy: gesture?.kind ?? '', x: Math.round(ix), y: Math.round(iy), top: r.top, left: r.left, cx: e.clientX, cy: e.clientY });
+		}
 		if (e.button === 1 || (e.button === 0 && spaceDown)) {
 			e.preventDefault();
 			canvas.setPointerCapture?.(e.pointerId);
@@ -862,6 +878,7 @@
 	 * press is not a click). A brush stroke is closed as it is.
 	 */
 	function onPointerCancel(e: PointerEvent) {
+		markPress({ ev: e.type, id: e.pointerId, busy: gesture?.kind ?? '' });
 		if (gesture?.id !== e.pointerId) return;
 		if (gesture.kind === 'tool') tool?.cancel();
 		gesture = null;
@@ -882,23 +899,29 @@
 		endToolGesture();
 	}
 
+	/** A click and a quick shift-click select in the order they were made, whichever pick answers first. */
+	const pressesInOrder = inOrder();
+
 	async function onPointerUp(e: PointerEvent) {
 		const g = gesture;
+		markPress({ ev: 'up', id: e.pointerId, busy: g?.kind ?? '', dragged: g?.kind === 'press' && g.dragged });
 		if (!g || g.id !== e.pointerId) return;
 		gesture = null;
 		band = null;
 		if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 		if (g.kind === 'tool') {
 			tool?.up(toolPointer(e));
+			requestDraw(); // the tiles the stroke held back
 			return;
 		}
 		if (g.kind !== 'press' || handle === null) return;
 		const gen = generation;
-		const start = await g.exact;
+		const start = await pressesInOrder(g.exact);
 		if (gen !== generation || start < 0) return;
 		if (!g.dragged) {
 			// From the release itself, not from when the exact pick came back.
 			markInput('select', e.timeStamp);
+			markPress({ ev: 'select', cell: start, additive: g.additive });
 			select(start, g.additive);
 			return;
 		}
@@ -1129,6 +1152,7 @@
 
 		uninstallHooks = installEditorHooks({
 			pick: (sx, sy) => pickAt(...screenToImage(view, sx, sy)),
+			selection: () => [...get(editor).selection],
 			capture: () => renderer!.capture(),
 			viewport: () => (info ? view : null),
 			setViewport: (v) => setView({ ...view, ...v }),

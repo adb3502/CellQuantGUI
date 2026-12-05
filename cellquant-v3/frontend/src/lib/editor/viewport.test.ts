@@ -165,11 +165,16 @@ describe('tilesToFetch', () => {
 });
 
 describe('takeBatches', () => {
-	it('batches of the size, no more than the free slots', () => {
-		const r = [1, 2, 3, 4, 5, 6, 7];
-		expect(takeBatches(r, 3, 1)).toEqual([[1, 2, 3]]);
-		expect(takeBatches(r, 3, 5)).toEqual([[1, 2, 3], [4, 5, 6], [7]]);
-		expect(takeBatches(r, 3, 0)).toEqual([]);
-		expect(takeBatches([], 3, 2)).toEqual([]);
+	const size = (n: number) => n;
+	it('batches up to the bytes, no more than the free slots', () => {
+		const r = [1, 1, 1, 2, 2, 3];
+		expect(takeBatches(r, size, 3, 1)).toEqual([[1, 1, 1]]);
+		expect(takeBatches(r, size, 3, 9)).toEqual([[1, 1, 1], [2], [2], [3]]);
+		expect(takeBatches(r, size, 3, 0)).toEqual([]);
+		expect(takeBatches([], size, 3, 2)).toEqual([]);
+	});
+
+	it('a request larger than the limit goes alone', () => {
+		expect(takeBatches([5, 1, 1], size, 3, 9)).toEqual([[5], [1, 1]]);
 	});
 });

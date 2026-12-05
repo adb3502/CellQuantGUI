@@ -510,3 +510,19 @@ function fitTiles(info: OpenInfo, ctx: PreloadContext): TileReq[] {
 	display.channels.forEach((c, i) => c.visible && layers.push(1 + i));
 	return tilesForView(v, info, layers, 0);
 }
+
+/**
+ * Settle promises in the order they were handed in: each result waits for
+ * every earlier one. Clicks pick their cell asynchronously (from Rust when the
+ * tile is not loaded yet), so a click and a shift-click made quickly must still
+ * select in the order they were made.
+ */
+export function inOrder(): <T>(p: Promise<T>) => Promise<T> {
+	let last: Promise<unknown> = Promise.resolve();
+	return <T>(p: Promise<T>): Promise<T> => {
+		const prev = last;
+		const mine = prev.then(() => p);
+		last = mine.catch(() => undefined);
+		return mine;
+	};
+}

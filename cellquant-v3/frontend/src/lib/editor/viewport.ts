@@ -144,10 +144,28 @@ export function tilesToFetch(needed: readonly TileReq[], held: (r: TileReq, i: n
 	return needed.filter((r, i) => !held(r, i) && (!settling || r.level === coarsest));
 }
 
-/** `reqs` in batches of `size`, at most `slots` of them (the rest wait for a batch in flight to land). */
-export function takeBatches<T>(reqs: readonly T[], size: number, slots: number): T[][] {
+/**
+ * `reqs` in batches of at most `maxBytes` (by `bytesOf`; a request larger than
+ * that is a batch of its own), at most `slots` batches (the rest wait for a
+ * batch in flight to land).
+ */
+export function takeBatches<T>(reqs: readonly T[], bytesOf: (r: T) => number, maxBytes: number, slots: number): T[][] {
 	const out: T[][] = [];
-	for (let i = 0; i < reqs.length && out.length < slots; i += size) out.push(reqs.slice(i, i + size));
+	let batch: T[] = [];
+	let bytes = 0;
+	for (const r of reqs) {
+		if (out.length >= slots) break;
+		const b = bytesOf(r);
+		if (batch.length && bytes + b > maxBytes) {
+			out.push(batch);
+			batch = [];
+			bytes = 0;
+			if (out.length >= slots) break;
+		}
+		batch.push(r);
+		bytes += b;
+	}
+	if (batch.length && out.length < slots) out.push(batch);
 	return out;
 }
 

@@ -248,13 +248,29 @@
 		margin: 0 4px;
 	}
 
+	/*
+	 * The status takes the rest of the row and clips, never wraps the toolbar:
+	 * its text changes with the selection and the save state, and a wrap moved
+	 * the image 20 px under the pointer between a click and the next.
+	 */
 	.status {
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		gap: 10px;
-		margin-left: auto;
+		flex: 1 1 0;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
 		font-size: 11px;
 		color: var(--text-muted);
+	}
+	.status > :global(*) {
+		flex-shrink: 0;
+	}
+	.status > :global(.save-indicator) {
+		flex-shrink: 1;
+		min-width: 0;
 	}
 
 	.scan-error {
