@@ -215,3 +215,24 @@ def test_imagej_auto_contrast_output_unchanged():
     assert np.array_equal(imagej_auto_contrast(img), np.load(FIXTURES / "autocontrast_ref.npy"))
     flat = np.full((4, 4), 9, np.uint16)
     assert not imagej_auto_contrast(flat).any()
+
+
+def test_u16_display_limits_from_the_histogram_equal_imagej_auto_limits():
+    """The fast uint16 path gives exactly `imagej_auto_limits` (numpy's linear percentile), flat planes too."""
+    from cellquant.editor.pyramid import _display_limits
+    from cellquant.tiles.thumbnail import imagej_auto_limits
+
+    rng = np.random.default_rng(7)
+    planes = [
+        rng.integers(0, 65536, (37, 53), dtype=np.uint16),
+        rng.integers(100, 104, (64, 64), dtype=np.uint16),
+        np.full((9, 9), 4321, dtype=np.uint16),
+        np.zeros((1, 1), dtype=np.uint16),
+    ]
+    skewed = rng.poisson(30, (128, 128)).astype(np.uint16)
+    skewed[:2] = 60000
+    planes.append(skewed)
+    for _ in range(50):
+        planes.append(rng.integers(0, int(rng.integers(1, 65536)), (int(rng.integers(1, 40)), 31), dtype=np.uint16))
+    for p in planes:
+        assert _display_limits(p) == imagej_auto_limits(p), p.shape

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -133,9 +134,12 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
 
             infos.append(("projection", str(proj), ensure_pyramid(proj, "projection", load_projection)))
         else:
-            for name, file in plane_files.items():
-                path = Path(file)
-                infos.append((name, str(path), ensure_pyramid(path, "plane", _plane_loader(path))))
+            # Each channel's pyramid on its own thread: a first open of a large image waits for the
+            # slowest channel, not their sum (numpy releases the GIL for the reading, sums and writes).
+            items = [(name, Path(file)) for name, file in plane_files.items()]
+            with ThreadPoolExecutor(max_workers=min(len(items), 4)) as pool:
+                built = list(pool.map(lambda it: ensure_pyramid(it[1], "plane", _plane_loader(it[1])), items))
+            infos.extend((name, str(path), info) for (name, path), info in zip(items, built))
     except TimelapseInputError as exc:
         raise HTTPException(422, str(exc))
     except FileNotFoundError as exc:
