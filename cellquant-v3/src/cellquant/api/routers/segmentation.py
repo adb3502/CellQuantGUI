@@ -51,20 +51,12 @@ async def start_segmentation(req: SegmentationRequest):
 
     # Masks edited in the editor are never overwritten without a choice made
     # for this run: list them, and say how many, before anything is queued.
+    # The page asks first (GET /edited), so this 409 is only the guard against a
+    # mask edited between that question and this run.
     edited = _edited_images_in_run(session, req.skip_existing)
     if edited:
         if req.edited is None:
-            body = {
-                "detail": "edited_masks",
-                "edited_count": len(edited),
-                "edited": [{"condition": c, "base_name": b} for c, b in edited],
-            }
-            # Which masks were edited is unknown (a corrupt state file was set
-            # aside): every image with a mask is listed, and the body says why.
-            unknown = edit_state.edits_unknown(session)
-            if unknown is not None:
-                body["edits_unknown"] = unknown
-            return JSONResponse(status_code=409, content=body)
+            return JSONResponse(status_code=409, content=_edited_body(session, edited))
         seg_params["edited"] = req.edited
         # Only the images listed to the person may be overwritten; an image
         # edited after this point is kept (the worker re-checks each one).
@@ -99,6 +91,32 @@ def _model_files(req: SegmentationRequest) -> dict:
     except ModelRefused as exc:
         raise HTTPException(400, str(exc))
     return files
+
+
+def _edited_body(session, edited: list[tuple[str, str]]) -> dict:
+    body = {
+        "detail": "edited_masks",
+        "edited_count": len(edited),
+        "edited": [{"condition": c, "base_name": b} for c, b in edited],
+    }
+    # Which masks were edited is unknown (a corrupt state file was set
+    # aside): every image with a mask is listed, and the body says why.
+    unknown = edit_state.edits_unknown(session)
+    if unknown is not None:
+        body["edits_unknown"] = unknown
+    return body
+
+
+@router.get("/edited/{session_id}")
+async def get_edited_in_run(session_id: str, skip_existing: bool = False):
+    """The images a run (with ``skip_existing``) would re-segment whose masks were
+    edited by hand, asked before the run so the normal path never meets the
+    run's 409. Same body as that 409; ``edited_count`` 0 when there are none."""
+    session = get_session(session_id)
+    edited = _edited_images_in_run(session, skip_existing)
+    if not edited:
+        return {"detail": "edited_masks", "edited_count": 0, "edited": []}
+    return _edited_body(session, edited)
 
 
 def _edited_images_in_run(session, skip_existing: bool) -> list[tuple[str, str]]:

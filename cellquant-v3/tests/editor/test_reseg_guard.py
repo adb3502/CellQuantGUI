@@ -254,3 +254,19 @@ def test_a_hand_edit_takes_the_lock_and_marks_the_edit(tiny_project, monkeypatch
     assert "pending" not in st.edited["cell"]["c1"]["A1"]
     assert fingerprint(mask_file(out, "c1", "A1")) != fp0          # an open editor finds out
     assert np.array_equal(np.load(mask_file(out, "c1", "A1")), make_mask())
+
+
+def test_the_page_can_ask_first_with_a_get(tiny_project):
+    """GET /segmentation/edited answers what the run's 409 would, with 200, so the page's usual path
+    never logs an error; with skip_existing every image keeps its mask and nothing is listed."""
+    client, sid, out = tiny_project
+    assert client.get(f"{API}/segmentation/edited/{sid}").json() == {
+        "detail": "edited_masks", "edited_count": 0, "edited": []}
+    edit_c1_a1(client, sid, out)
+    before = n_tasks()
+    r = client.get(f"{API}/segmentation/edited/{sid}")
+    assert r.status_code == 200
+    assert r.json() == run_seg(client, sid).json() == {
+        "detail": "edited_masks", "edited_count": 1, "edited": [{"condition": "c1", "base_name": "A1"}]}
+    assert client.get(f"{API}/segmentation/edited/{sid}", params={"skip_existing": True}).json()["edited_count"] == 0
+    assert n_tasks() == before

@@ -913,14 +913,10 @@ def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project)
     assert "1 video ROI set edited since the traces were computed" in banner
     assert "Run the video analysis once from this page" in banner
     assert not page.eval("!!document.querySelector('[data-workspace=\"video\"] button.stale-update')")
-    # Not this task's (reported): the Video page asks for results of a video analysis this project never ran
-    # (404). (The frame preload's CORS failure from a cached <img> copy is fixed: every engine answer varies
-    # on Origin, so it is no longer exempt.)
-    def expected(e: str) -> bool:
-        return "404" in e and ("/api/v1/video/summary/" in e or "/api/v1/video/trace-matrix/" in e)
-
-    errors = [e for e in page.console_errors() if not expected(e)]
-    assert errors == [], " | ".join(errors)
+    # The Video page asks for nothing a project without a video run does not have (no 404s): the summary
+    # answers an empty list, and the traces are asked for only when the video info says there are some.
+    assert not [r for r in page.responses(r"/api/v1/video/") if r[0] == 404]
+    assert page.console_errors() == []
 
 
 def test_results_export_saves_to_the_chosen_file(app, project):
@@ -993,11 +989,11 @@ def test_resegmenting_asks_before_touching_edited_masks(app, project):
     page.wait_for(f"!{edited}", "the dialog to close")
     page.pump(2)
     assert not page.responses(r"/segmentation/status/")
-    assert [s for s, _ in page.responses(r"/segmentation/run$")] == [409]   # asked, nothing queued
+    # Asked first (a GET answered 200), so the run was never posted: no 409, nothing in the console.
+    assert [s for s, _ in page.responses(r"/segmentation/edited/")] == [200]
+    assert not page.responses(r"/segmentation/run$")
     assert {m: m.read_bytes() for m in masks} == before
-    # The webview logs every 4xx answer; the 409 asking the question is the designed one.
-    assert [e for e in page.console_errors()
-            if not re.search(r"/segmentation/run: Failed to load resource: .*409", e)] == []
+    assert page.console_errors() == []
 
 
 def test_baseline_capture_runs_against_the_desktop_engine(app, project, dataset, tmp_path, capsys):

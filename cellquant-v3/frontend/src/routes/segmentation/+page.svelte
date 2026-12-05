@@ -29,7 +29,7 @@
 	import { DEFAULT_QC_SETTINGS, qcFilterRequest, quantRunChoices } from '../quantification/request';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import EditedMasksDialog from '$lib/components/editor/EditedMasksDialog.svelte';
-	import { EditedMasksError, type EditedImage, type EditsUnknown } from '$api/client';
+	import { EditedMasksError, getEditedInRun, type EditedImage, type EditsUnknown } from '$api/client';
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, conditions, excludedConditions, activeImageCount, projectAccess } from '$stores/experiment';
 	import {
@@ -376,6 +376,19 @@
 
 	async function doRun(skipExisting: boolean, edited?: 'skip' | 'overwrite') {
 		if (!$sessionId) return;
+		if (!edited) {
+			// Ask first whether this run would touch masks edited by hand, so the usual path never
+			// meets the run's 409 (which stays as the guard for an edit made in between).
+			try {
+				const found = await getEditedInRun($sessionId, skipExisting);
+				if (found.edited_count > 0) {
+					editedPrompt = { count: found.edited_count, edited: found.edited, skipExisting, unknown: found.edits_unknown };
+					return;
+				}
+			} catch {
+				// Not answered: the run's own guard asks instead.
+			}
+		}
 		$segRunning = true;
 		$segProgress = 0;
 		$segMessage = 'Submitting...';
