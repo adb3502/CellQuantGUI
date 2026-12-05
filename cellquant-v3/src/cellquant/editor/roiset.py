@@ -293,6 +293,25 @@ def cell_geometries(roiset_path: Path, fingerprint) -> dict[int, str]:
     return out
 
 
+def sidecar_state(roiset_path: Path, fingerprint, zip_sha256: str) -> str:
+    """What the image's RoiSet sidecar says about an ROI file being imported.
+
+    ``"current"``: the sidecar describes the mask as it is now, so a
+    ``Cell_<id>`` ROI drawn differently from what CellQuant wrote was changed
+    after CellQuant wrote it. ``"earlier"``: the file is the very RoiSet
+    CellQuant wrote (its sha256 is the sidecar's) but from an earlier version
+    of the mask. ``"unknown"``: no usable sidecar, or the file is not the one
+    it describes. Read only."""
+    index = _load_index(Path(roiset_path))
+    if not index:
+        return "unknown"
+    if index.get("fingerprint") == fingerprint:
+        return "current"
+    if index.get("zip_sha256") == zip_sha256:
+        return "earlier"
+    return "unknown"
+
+
 _TEMP_NAME = r"(\.index\.json)?\.tmp-\d+-[0-9a-f]{16}"
 # Temp files older than this are left over from a write that was cut off.
 STALE_TEMP_SECONDS = 60.0

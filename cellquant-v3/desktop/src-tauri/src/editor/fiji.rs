@@ -126,6 +126,11 @@ fn ids(list: &[u64], total: u32) -> String {
     s
 }
 
+/// "1 cell", "3 cells".
+fn cells(n: u32) -> String {
+    if n == 1 { "1 cell".to_string() } else { format!("{n} cells") }
+}
+
 fn names(list: &[String], total: u32) -> String {
     let mut s = list.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
     if total as usize > list.len().min(5) {
@@ -141,8 +146,45 @@ pub fn summary_lines(s: &StagedImport, mode: ImportMode) -> Vec<String> {
     if s.n_unchanged > 0 {
         out.push(format!("{} cells come back exactly as CellQuant wrote them and stay as they are", s.n_unchanged));
     }
+    // Only what is known: where the file was edited is never known, and
+    // whether a Cell_<id> ROI was edited at all is known only from a sidecar
+    // that describes the mask as it is now.
+    if s.sidecar == "earlier" {
+        // Cells the ROI set and the mask disagree on: redrawn ones that change,
+        // ROIs that become cells and (Replace) cells without an ROI.
+        let removed = if mode == ImportMode::Replace { s.n_removed } else { 0 };
+        let differ = s.changed_differ + s.n_new + removed;
+        let verb = if differ == 1 { "differs" } else { "differ" };
+        out.push(format!(
+            "This ROI set was saved from an earlier version of the mask; {} {verb} from the current mask",
+            cells(differ)
+        ));
+    }
     if s.n_changed > 0 {
-        out.push(format!("{} cells were changed in Fiji and are redrawn from their ROIs ({})", s.n_changed, names(&s.changed, s.n_changed)));
+        let which = names(&s.changed, s.n_changed);
+        let one = s.n_changed == 1;
+        let same = s.n_changed.saturating_sub(s.changed_differ);
+        let same_note = if same > 0 && s.changed_differ > 0 {
+            format!("; {same} of them already {} the current mask", if same == 1 { "matches" } else { "match" })
+        } else if same > 0 {
+            format!("; {} the current mask", if one { "it already matches" } else { "they already match" })
+        } else {
+            String::new()
+        };
+        let (are, their_rois, has) = if one { ("is", "its ROI", "has") } else { ("are", "their ROIs", "have") };
+        match s.sidecar.as_str() {
+            "current" => out.push(format!(
+                "{} {} from what CellQuant wrote into this ROI set and {are} redrawn from {their_rois} ({which})",
+                cells(s.n_changed),
+                if one { "differs" } else { "differ" }
+            )),
+            "earlier" => out.push(format!("{} {are} redrawn from {their_rois} ({which}){same_note}", cells(s.n_changed))),
+            _ => out.push(format!(
+                "{} of the mask {has} an ROI of {} name and {are} redrawn from it ({which}){same_note}",
+                cells(s.n_changed),
+                if one { "its" } else { "their" }
+            )),
+        }
     }
     if s.n_new > 0 {
         out.push(format!("{} ROIs become new cells ({})", s.n_new, names(&s.new, s.n_new)));

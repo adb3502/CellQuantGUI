@@ -173,6 +173,12 @@ class ImportRoisResponse(BaseModel):
     clipped: List[str]
     # New ROIs that cover pixels of existing cells.
     overlapped: int
+    # Of the changed cells, how many end up different from the current mask.
+    changed_differ: int = 0
+    # Where the ROI file came from, as far as the image's RoiSet sidecar tells:
+    # "current" (written from this mask), "earlier" (CellQuant's own RoiSet of an
+    # earlier version of the mask) or "unknown".
+    sidecar: str = "unknown"
 
 
 class StaleImage(BaseModel):

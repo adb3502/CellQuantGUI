@@ -267,4 +267,5 @@ def import_rois(session_id: str, body: ImportRoisRequest):
         n_removed=len(p.removed), removed=p.removed[:cap],
         n_losing=len(p.losing), losing=p.losing[:cap],
         n_skipped=len(p.skipped), skipped=p.skipped[:cap], off_plane=p.off_plane,
-        clipped=p.clipped[:cap], overlapped=p.overlapped)
+        clipped=p.clipped[:cap], overlapped=p.overlapped,
+        changed_differ=p.changed_differ, sidecar=p.sidecar)

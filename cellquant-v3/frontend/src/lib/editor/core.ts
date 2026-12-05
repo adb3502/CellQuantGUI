@@ -124,6 +124,10 @@ export interface ImportPreview {
 		n_skipped: number;
 		off_plane: number;
 		overlapped: number;
+		/** Of the redrawn cells, how many end up different from the current mask. */
+		changed_differ?: number;
+		/** Where the file came from, as far as the image's RoiSet sidecar tells. */
+		sidecar?: 'current' | 'earlier' | 'unknown' | '';
 	};
 }
 

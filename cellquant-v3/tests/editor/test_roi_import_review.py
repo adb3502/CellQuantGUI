@@ -397,3 +397,48 @@ def test_preview_summarises_without_staging_and_apply_needs_the_same_file(tiny_p
     m = make_mask()
     m[m == 2] = 0
     assert np.array_equal(staged, m)
+
+
+# ── what the summary may claim: where the ROI file came from ──────────────
+
+
+def test_sidecar_state_tells_current_earlier_and_unknown_apart(tmp_path):
+    import hashlib
+
+    mask = lossy_mask()
+    mp, zp, _ = write_own_roiset(tmp_path, mask)
+    sha = hashlib.sha256(zp.read_bytes()).hexdigest()
+    assert roiset.sidecar_state(zp, None, sha) == "current"
+    assert roiset.sidecar_state(zp, {"size": 1}, sha) == "earlier", "CellQuant's own zip, from another mask"
+    assert roiset.sidecar_state(zp, {"size": 1}, "0" * 64) == "unknown", "another file: nothing is known"
+    assert roiset.sidecar_state(tmp_path / "none.zip", None, sha) == "unknown", "no sidecar"
+
+
+def test_changed_differ_counts_only_redrawn_cells_that_end_up_different(tmp_path):
+    mask = lossy_mask()
+    _mp, zp, _ = write_own_roiset(tmp_path, mask)
+    plan = plan_import(zp, mask, "add", {})          # no sidecar: every Cell_<id> ROI is redrawn
+    differ = {int(n.split("_")[1]) for n in plan.changed
+              if not np.array_equal(plan.labels == int(n.split("_")[1]), mask == int(n.split("_")[1]))}
+    assert plan.changed_differ == len(differ)
+    assert 3 not in differ and 12 not in differ, "plain rectangles come back exactly"
+    assert 9 in differ, "the cell in two pieces loses one"
+
+
+def test_an_earlier_roiset_of_this_image_is_reported_as_earlier(tiny_project):
+    client, sid, out = tiny_project
+    assert client.post(f"{API}/editor/{sid}/roiset",
+                       json={"condition": "c1", "base_name": "A1", "kind": "cell"}).status_code == 200
+    own = out / "masks" / "c1" / "A1_RoiSet.zip"
+    fp = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    s = post_import(client, sid, own, fp, dry_run=True).json()
+    assert s["sidecar"] == "current" and s["n_unchanged"] == 3 and s["changed_differ"] == 0
+    # Cell 2 deleted after the RoiSet was written: the same zip is now of an earlier mask.
+    mask_path = out / "masks" / "c1" / "A1_masks.npy"
+    m = np.load(mask_path)
+    m[m == 2] = 0
+    np.save(mask_path, m)
+    fp = get_prepare(client, sid, "c1", "A1")["mask_fingerprint"]
+    s = post_import(client, sid, own, fp, dry_run=True).json()
+    assert s["sidecar"] == "earlier", s
+    assert (s["n_unchanged"], s["n_changed"], s["changed_differ"], s["new"]) == (0, 2, 0, ["Cell_2"])

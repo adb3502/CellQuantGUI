@@ -999,3 +999,63 @@ fn real_path(p: &Path) -> PathBuf {
     let r = std::fs::canonicalize(p).unwrap();
     PathBuf::from(r.to_string_lossy().trim_start_matches(r"\\?\").to_string())
 }
+
+// ── the import summary says only what is known ──────────────────────────────
+
+fn changed_import(sidecar: &str, n_changed: u32, changed_differ: u32) -> StagedImport {
+    StagedImport {
+        n_rois: n_changed,
+        n_changed,
+        changed: (1..=n_changed).map(|i| format!("Cell_{i}")).collect(),
+        changed_differ,
+        sidecar: sidecar.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_roiset_of_an_earlier_mask_says_so_and_counts_the_cells_that_differ() {
+    let lines = fiji::summary_lines(&changed_import("earlier", 43, 2), ImportMode::Replace);
+    assert_eq!(lines[0], "This ROI set was saved from an earlier version of the mask; 2 cells differ from the current mask");
+    assert!(lines[1].starts_with("43 cells are redrawn from their ROIs (Cell_1, Cell_2"), "{lines:?}");
+    assert!(lines[1].ends_with("; 41 of them already match the current mask"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("Fiji")), "where the file was edited is not known: {lines:?}");
+}
+
+#[test]
+fn a_deleted_cell_coming_back_from_an_earlier_roiset_counts_as_differing() {
+    // Written, then cell 23 deleted, then the same RoiSet imported: the other
+    // cells are redrawn exactly as they are, Cell_23 becomes a cell again.
+    let mut s = changed_import("earlier", 43, 0);
+    s.n_new = 1;
+    s.new = vec!["Cell_23".into()];
+    let lines = fiji::summary_lines(&s, ImportMode::Replace);
+    assert_eq!(lines[0], "This ROI set was saved from an earlier version of the mask; 1 cell differs from the current mask");
+    assert!(lines[1].ends_with("; they already match the current mask"), "{lines:?}");
+    assert_eq!(lines[2], "1 ROIs become new cells (Cell_23)");
+}
+
+#[test]
+fn one_differing_cell_is_singular() {
+    let lines = fiji::summary_lines(&changed_import("earlier", 1, 1), ImportMode::Add);
+    assert_eq!(lines[0], "This ROI set was saved from an earlier version of the mask; 1 cell differs from the current mask");
+    assert_eq!(lines[1], "1 cell is redrawn from its ROI (Cell_1)");
+}
+
+#[test]
+fn a_current_sidecar_says_the_rois_differ_from_what_cellquant_wrote() {
+    let lines = fiji::summary_lines(&changed_import("current", 2, 2), ImportMode::Add);
+    assert_eq!(lines, vec!["2 cells differ from what CellQuant wrote into this ROI set and are redrawn from their ROIs (Cell_1, Cell_2)"]);
+}
+
+#[test]
+fn without_a_sidecar_nothing_is_claimed_about_edits() {
+    for sidecar in ["unknown", ""] {
+        let lines = fiji::summary_lines(&changed_import(sidecar, 3, 0), ImportMode::Add);
+        assert_eq!(
+            lines,
+            vec!["3 cells of the mask have an ROI of their name and are redrawn from it (Cell_1, Cell_2, Cell_3); they already match the current mask"],
+            "sidecar {sidecar:?}"
+        );
+    }
+}

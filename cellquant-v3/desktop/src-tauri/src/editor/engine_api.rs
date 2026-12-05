@@ -113,6 +113,13 @@ pub struct StagedImport {
     pub clipped: Vec<String>,
     /// New ROIs that cover pixels of existing cells.
     pub overlapped: u32,
+    /// Of the changed cells, how many end up different from the current mask.
+    pub changed_differ: u32,
+    /// Where the ROI file came from, as far as the image's RoiSet sidecar
+    /// tells: `"current"` (written from this very mask), `"earlier"`
+    /// (CellQuant's own RoiSet of an earlier version of the mask) or
+    /// `"unknown"` (empty from an older engine).
+    pub sidecar: String,
 }
 
 /// What a RoiSet write asks the engine.

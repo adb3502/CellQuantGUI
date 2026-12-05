@@ -342,6 +342,12 @@ class ImportPlan:
     # New ROIs that cover pixels of existing cells.
     overlapped: int
     off_plane: int
+    # Of the ``changed`` cells, how many end up different from the current mask (a
+    # ``Cell_<id>`` ROI drawn exactly like the cell is redrawn but changes nothing).
+    changed_differ: int = 0
+    # What is known about where the ROI file came from (:func:`roiset.sidecar_state`):
+    # "current", "earlier" or "unknown". Set by :func:`stage_import`.
+    sidecar: str = "unknown"
 
     @property
     def n_rois(self) -> int:
@@ -418,11 +424,13 @@ def plan_import(path: Path, current: np.ndarray, mode: str,
     on = index > 0
     shown = set(int(v) for v in np.unique(index[on]))
     changed, new = [], []
+    changed_ids: list[int] = []
     for k, (name, cid) in enumerate(drawn, start=1):
         if k not in shown:
             skipped.append(f"{name}: covered entirely by later ROIs")
         elif cid is not None and cid in present:
             changed.append(name)
+            changed_ids.append(cid)
         else:
             new.append(name)
     keep_ids = np.array(sorted(c for _n, c in unchanged), dtype=np.int64)
@@ -452,13 +460,17 @@ def plan_import(path: Path, current: np.ndarray, mode: str,
 
     # Cells of the mask that give up any of their pixels (moved, shrunk, covered or removed).
     lost = current != out
+    # A redrawn cell differs from the current mask when any pixel it had or has changed.
+    touched = set(np.unique(current[lost]).tolist()) | set(np.unique(out[lost]).tolist())
+    changed_differ = sum(1 for c in changed_ids if c in touched)
+    del touched
     lost &= current > 0
     losing = [int(i) for i in np.unique(current[lost])]
     del lost
     after = set(int(v) for v in np.unique(out[out > 0]))
     removed = [int(i) for i in ids.tolist() if int(i) not in after] if mode == "replace" else []
     return ImportPlan(out, [n for n, _c in unchanged], changed, new, skipped, clipped,
-                      removed, losing, overlapped, off_plane)
+                      removed, losing, overlapped, off_plane, changed_differ=changed_differ)
 
 
 @dataclass
@@ -530,6 +542,8 @@ def stage_import(session, condition: str, base_name: str, kind: str, path: str, 
         known = ({} if fingerprint is None else
                  roiset.cell_geometries(roiset.roiset_path_for(target), read_fp.model_dump()))
         plan = plan_import(src, masks, mode, known)
+        plan.sidecar = ("unknown" if fingerprint is None else
+                        roiset.sidecar_state(roiset.roiset_path_for(target), read_fp.model_dump(), digest))
     except OSError as exc:
         raise HTTPException(400, f"{src.name} cannot be read: {exc.strerror or exc}")
     except ValueError as exc:
