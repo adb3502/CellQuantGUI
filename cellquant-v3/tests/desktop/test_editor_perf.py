@@ -445,7 +445,7 @@ def test_hover_and_select_latency(perf):
     rows = [row("2048: hover -> frame", hover, 2048, "p95 < 16 ms", 16),
             # Ruling (as for delete): a click is not aligned to frames, so "< 16 ms" at an 18 ms display
             # interval includes up to a whole frame of waiting; the budget held is "shown in the next frame".
-            row("2048: click select -> frame", select, 2048, "p95 < 16 ms (spec)", spec_met=bool(select) and float(np.percentile(select, 95)) < 16),
+            row("2048: click select -> frame", select, 2048, "p95 < 16 ms (spec)", spec_met=bool(select) and _q(select, 0.95) < 16),
             row("2048: click select -> frames late", select_late, 2048, "p95 0 frames late", 0)]
     row("2048: exact pick round trip (Rust, IPC)", pick, 2048, **memory(app))
     assert_rows(rows)
