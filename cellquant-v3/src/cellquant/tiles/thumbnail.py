@@ -9,13 +9,16 @@ import numpy as np
 from PIL import Image
 
 
-def u16_auto_limits(img: np.ndarray) -> tuple[float, float]:
+def u16_auto_limits(img: np.ndarray, hist: np.ndarray | None = None) -> tuple[float, float]:
     """`imagej_auto_limits` of a uint16 plane from its histogram: the same numbers (numpy's linear
     percentile, from the order statistics the cumulative histogram gives) without a float64 copy and
-    a sort of every pixel (5 s and 2 GB for a 16k plane; this is about 0.5 s)."""
-    flat = img.reshape(-1)
-    n = flat.size
-    cdf = np.cumsum(np.bincount(flat, minlength=1 << 16))
+    a sort of every pixel (5 s and 2 GB for a 16k plane; this is about 0.5 s).
+
+    ``hist``, when given, is the plane's 65536-bin histogram (``np.bincount``), already counted."""
+    n = img.size
+    if hist is None:
+        hist = np.bincount(img.reshape(-1), minlength=1 << 16)
+    cdf = np.cumsum(hist)
 
     def order_stat(k: int) -> float:  # the k-th smallest pixel (0-based)
         return float(np.searchsorted(cdf, k, side="right"))
