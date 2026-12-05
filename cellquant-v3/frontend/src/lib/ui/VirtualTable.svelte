@@ -53,6 +53,7 @@
 		empty,
 		onerror,
 		onexport,
+		reveal = null,
 		class: klass = '',
 		'data-testid': testid
 	}: {
@@ -76,6 +77,8 @@
 		onerror?: (message: string) => void;
 		/** Offered when a copy is too big for the clipboard. */
 		onexport?: () => void;
+		/** Select row `index` and scroll it into view, once per new `seq` (a click on a chart point). */
+		reveal?: { index: number; seq: number } | null;
 		class?: string;
 		'data-testid'?: string;
 	} = $props();
@@ -346,6 +349,14 @@
 		}
 		scrollTop = scrollRowIntoView(grid, i, rowHeight, viewport, headerHeight);
 	}
+
+	let revealed = -1;
+	$effect(() => {
+		const r = reveal;
+		if (!r || r.seq === revealed || count === 0) return;
+		revealed = r.seq;
+		untrack(() => moveTo(r.index, false));
+	});
 
 	// Spreadsheet formula injection: text whose first character after any leading whitespace
 	// (space, tab, CR, LF, NBSP, zero-width characters) is = + - @ or " gets a leading apostrophe,

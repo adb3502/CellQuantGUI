@@ -1,41 +1,43 @@
 <script lang="ts">
 	/**
-	 * Copy figure / Save SVG / Save PNG, at a journal column width, white page by default. The
-	 * size and background are remembered per login. "Copy legend text" copies the caption (what
-	 * was tested, n, what was not drawn) for the figure legend.
+	 * Copy figure / Save SVG / Save PNG at a journal column width, white page by default. Size
+	 * and page are part of the figure style (remembered per login) and the panel shows the
+	 * figure at that size on that page, so the export is what is on screen. "Copy legend text"
+	 * copies the caption (what was tested, n, what was not drawn) for the figure legend.
 	 */
 	import { ImageDown } from 'lucide-svelte';
 	import Popover from '$lib/ui/Popover.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import { persisted } from '$lib/shell/persist';
-	import { EXPORT_SIZES, type FigureMode } from './theme';
-	import { copyFigure, copyText, saveFigure, type FigureBuilder } from './export';
+	import { SIZES, sizeById, ptToMm } from './style';
+	import { figureStyle } from './prefs';
+	import { copyFigure, copyText, saveFigure, type FigureSource } from './export';
 
 	let {
-		build,
+		source,
 		title,
 		caption = '',
 		disabled = false
 	}: {
-		build: FigureBuilder | null;
+		source: FigureSource | null;
 		/** File name stem: "Mito CTCF by condition". */
 		title: string;
 		caption?: string;
 		disabled?: boolean;
 	} = $props();
 
-	type Prefs = { size: string; mode: FigureMode };
-	const isPrefs = (v: unknown): v is Prefs =>
-		typeof v === 'object' && v !== null && EXPORT_SIZES.some((s) => s.id === (v as Prefs).size) && ['light', 'dark'].includes((v as Prefs).mode);
-	const prefs = persisted<Prefs>('figure.export', { size: 'single', mode: 'light' }, { validate: isPrefs });
-
 	let open = $state(false);
 	let busy = $state(false);
-	const size = $derived(EXPORT_SIZES.find((s) => s.id === $prefs.size) ?? EXPORT_SIZES[0]);
-	const choice = $derived({ size, mode: $prefs.mode });
+	const size = $derived(sizeById($figureStyle.size));
+	const choice = $derived({ size, mode: $figureStyle.page });
+	// The figure's own size at this column width (column graphs are only as wide as they need).
+	const actual = $derived.by(() => {
+		if (!source || source.kind !== 'scene' || !open) return null;
+		const sc = source.build(choice.mode, size);
+		return `${Math.round(ptToMm(sc.width))} × ${Math.round(ptToMm(sc.height))} mm`;
+	});
 
 	async function run(f: () => Promise<unknown>) {
-		if (!build || busy) return;
+		if (!source || busy) return;
 		busy = true;
 		try {
 			await f();
@@ -53,29 +55,30 @@
 	<div class="export cq-chrome">
 		<fieldset>
 			<legend>Size</legend>
-			{#each EXPORT_SIZES as s (s.id)}
+			{#each SIZES as s (s.id)}
 				<label class="row">
-					<input type="radio" name="figure-size" value={s.id} checked={$prefs.size === s.id} onchange={() => prefs.update((p) => ({ ...p, size: s.id }))} />
-					<span>{s.label}</span><span class="dim">{s.widthMm} × {s.heightMm} mm</span>
+					<input type="radio" name="figure-size" value={s.id} checked={$figureStyle.size === s.id} onchange={() => figureStyle.update((p) => ({ ...p, size: s.id }))} />
+					<span>{s.label}</span>
 				</label>
 			{/each}
+			{#if actual}<p class="note">This figure: {actual}</p>{/if}
 		</fieldset>
 		<fieldset>
 			<legend>Background</legend>
 			<label class="row">
-				<input type="radio" name="figure-mode" checked={$prefs.mode === 'light'} onchange={() => prefs.update((p) => ({ ...p, mode: 'light' }))} />
+				<input type="radio" name="figure-mode" checked={$figureStyle.page === 'light'} onchange={() => figureStyle.update((p) => ({ ...p, page: 'light' }))} />
 				<span>White, dark text</span><span class="dim">journals, slides</span>
 			</label>
 			<label class="row">
-				<input type="radio" name="figure-mode" checked={$prefs.mode === 'dark'} onchange={() => prefs.update((p) => ({ ...p, mode: 'dark' }))} />
-				<span>Dark, as on screen</span><span class="dim">dark slides</span>
+				<input type="radio" name="figure-mode" checked={$figureStyle.page === 'dark'} onchange={() => figureStyle.update((p) => ({ ...p, page: 'dark' }))} />
+				<span>Dark</span><span class="dim">dark slides</span>
 			</label>
 		</fieldset>
-		<p class="note">SVG keeps text editable (Arial). PNG is 300 dpi at the size above.</p>
+		<p class="note">The panel shows the figure at this size on this page. SVG keeps text editable (Arial); PNG is 300 dpi.</p>
 		<div class="actions">
-			<Button variant="primary" disabled={disabled || busy || !build} onclick={() => run(() => copyFigure(build!, choice))} data-testid="figure-copy">Copy figure</Button>
-			<Button disabled={disabled || busy || !build} onclick={() => run(() => saveFigure(build!, choice, title, 'svg'))} data-testid="figure-save-svg">Save SVG…</Button>
-			<Button disabled={disabled || busy || !build} onclick={() => run(() => saveFigure(build!, choice, title, 'png'))} data-testid="figure-save-png">Save PNG…</Button>
+			<Button variant="primary" disabled={disabled || busy || !source} onclick={() => run(() => copyFigure(source!, choice))} data-testid="figure-copy">Copy figure</Button>
+			<Button disabled={disabled || busy || !source} onclick={() => run(() => saveFigure(source!, choice, title, 'svg'))} data-testid="figure-save-svg">Save SVG…</Button>
+			<Button disabled={disabled || busy || !source} onclick={() => run(() => saveFigure(source!, choice, title, 'png'))} data-testid="figure-save-png">Save PNG…</Button>
 		</div>
 		{#if caption}
 			<div class="actions">

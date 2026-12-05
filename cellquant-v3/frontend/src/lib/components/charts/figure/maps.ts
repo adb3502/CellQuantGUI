@@ -5,7 +5,35 @@
  */
 import { colorscale, figureAxis, figureColors, figureLayout, yTitleAnnotation, type FigureMetrics, type FigureMode } from './theme';
 import { formatSig, formatTicks, niceTicks } from './format';
-import { pointOpacity, sampleIndices, MAX_POINTS } from './distribution';
+
+/** Most cells drawn per condition in the scatter, above which a fixed sample is drawn. */
+const MAX_POINTS = 2000;
+
+/** A stable pseudo-random number in [0, 1) from two integers (no Math.random: same figure every time). */
+function hash01(a: number, b: number): number {
+	let h = (Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35)) >>> 0;
+	h ^= h >>> 16;
+	h = Math.imul(h, 0x7feb352d) >>> 0;
+	h ^= h >>> 15;
+	return (h >>> 0) / 4294967296;
+}
+
+/** Point opacity falls as n grows so dense clouds still show their shape. */
+function pointOpacity(n: number): number {
+	return Math.min(0.6, Math.max(0.18, 0.78 - 0.16 * Math.log10(Math.max(1, n))));
+}
+
+/** Indices of at most `max` items, a fixed random sample (stable between redraws). */
+function sampleIndices(n: number, max: number, seed: number): number[] {
+	const idx = Array.from({ length: n }, (_, i) => i);
+	if (n <= max) return idx;
+	return idx
+		.map((i) => [hash01(i, seed), i] as const)
+		.sort((a, b) => a[0] - b[0])
+		.slice(0, max)
+		.map(([, i]) => i)
+		.sort((a, b) => a - b);
+}
 
 interface Base {
 	mode: FigureMode;

@@ -1,15 +1,20 @@
 /**
- * Figure export: the same figure the panel shows, rebuilt at a journal column width with print
- * metrics, on a white page by default, as SVG (vector, physical size in mm) or PNG (300 dpi,
- * with the resolution written into the file so Word and Illustrator place it at its real size).
- * No title is baked in; the panel header carries it.
+ * Figure export: the same figure the panel shows, as SVG (vector, physical size in mm, text kept
+ * as Arial text) or PNG (300 dpi, with the resolution written into the file so Word and
+ * Illustrator place it at its real size). No title is baked in; the panel header carries it.
+ *
+ * Column graphs and frequency plots are Scenes (scene.ts): the export is the very SVG the panel
+ * shows, and the PNG is that SVG rasterised. The interactive Plotly charts (scatter, spatial)
+ * are rebuilt at the column width with print metrics.
  */
 import { get } from 'svelte/store';
 import { saveExport, suggestedName, FILTERS, type SaveOutcome } from '$lib/shell/export';
 import { projectName } from '$lib/shell/project';
 import { experimentPath, outputPath } from '$stores/experiment';
 import { showToast } from '$stores/toast';
-import { printMetrics, sizePt, type ExportSize, type FigureMetrics, type FigureMode } from './theme';
+import { EXPORT_SIZES, printMetrics, sizePt, type ExportSize, type FigureMetrics, type FigureMode } from './theme';
+import { sceneToSvg, type Scene } from './scene';
+import { ptToMm, type FigureSize } from './style';
 
 export const PNG_DPI = 300;
 
@@ -135,26 +140,89 @@ export async function figurePng(build: FigureBuilder, choice: ExportChoice): Pro
 	return withPngDpi(dataUrlBytes(url), PNG_DPI);
 }
 
-function baseName(title: string, choice: ExportChoice): string {
-	return `${title} ${choice.size.widthMm}mm${choice.mode === 'dark' ? ' dark' : ''}`;
+// ── Scenes ─────────────────────────────────────────────
+
+/** A figure the export can draw: a Plotly builder, or a Scene builder for a page and size. */
+export type FigureSource =
+	| { kind: 'plotly'; build: FigureBuilder }
+	| { kind: 'scene'; build: (page: FigureMode, size: FigureSize) => Scene };
+
+export interface SceneChoice {
+	size: FigureSize;
+	mode: FigureMode;
+}
+
+/** The scene as an SVG file: its physical size in mm, 1 viewBox unit = 1 pt. */
+export function sceneSvgFile(scene: Scene): string {
+	return '<?xml version="1.0" encoding="UTF-8"?>\n' + sceneToSvg(scene, { widthMm: ptToMm(scene.width), heightMm: ptToMm(scene.height) });
+}
+
+/** Pixel size of a scene's PNG at PNG_DPI. */
+export function scenePngPixels(scene: Scene): { width: number; height: number; scale: number } {
+	const scale = PNG_DPI / 72;
+	return { width: Math.round(scene.width * scale), height: Math.round(scene.height * scale), scale };
+}
+
+/** Rasterise the scene's SVG at 300 dpi (the browser draws the same SVG the panel shows). */
+export async function scenePng(scene: Scene): Promise<Uint8Array> {
+	const { width, height } = scenePngPixels(scene);
+	// The same SVG, sized in pixels so the browser rasterises it at 300 dpi (the viewBox keeps points).
+	const svg = sceneToSvg(scene).replace(/^<svg([^>]*?) width="[^"]*" height="[^"]*"/, `<svg$1 width="${width}" height="${height}"`);
+	const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+	try {
+		const img = new Image();
+		img.decoding = 'sync';
+		await new Promise<void>((resolve, reject) => {
+			img.onload = () => resolve();
+			img.onerror = () => reject(new Error('The figure could not be drawn'));
+			img.src = url;
+		});
+		const canvas = document.createElement('canvas');
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('No canvas');
+		ctx.drawImage(img, 0, 0, width, height);
+		const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+		if (!blob) throw new Error('The PNG could not be encoded');
+		return withPngDpi(new Uint8Array(await blob.arrayBuffer()), PNG_DPI);
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
+
+/** The Plotly export size matching a figure size (same journal column). */
+function plotlyChoice(choice: SceneChoice): ExportChoice {
+	return { size: EXPORT_SIZES.find((s) => s.id === choice.size.id) ?? EXPORT_SIZES[0], mode: choice.mode };
+}
+
+async function sourceSvg(src: FigureSource, choice: SceneChoice): Promise<string> {
+	return src.kind === 'scene' ? sceneSvgFile(src.build(choice.mode, choice.size)) : figureSvg(src.build, plotlyChoice(choice));
+}
+
+async function sourcePng(src: FigureSource, choice: SceneChoice): Promise<Uint8Array> {
+	return src.kind === 'scene' ? scenePng(src.build(choice.mode, choice.size)) : figurePng(src.build, plotlyChoice(choice));
+}
+
+function baseName(title: string, choice: SceneChoice): string {
+	return `${title} ${choice.size.maxWidthMm}mm${choice.mode === 'dark' ? ' dark' : ''}`;
 }
 
 const toBuffer = (u: Uint8Array): ArrayBuffer => u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
 
-export async function saveFigure(build: FigureBuilder, choice: ExportChoice, title: string, format: 'svg' | 'png'): Promise<SaveOutcome> {
+export async function saveFigure(src: FigureSource, choice: SceneChoice, title: string, format: 'svg' | 'png'): Promise<SaveOutcome> {
 	return saveExport({
 		suggestedName: suggestedName(format, { project: projectName(get(experimentPath)), title: baseName(title, choice) }),
 		filters: FILTERS[format],
 		defaultDir: get(outputPath),
-		bytes: async () =>
-			format === 'svg' ? toBuffer(new TextEncoder().encode(await figureSvg(build, choice))) : toBuffer(await figurePng(build, choice))
+		bytes: async () => (format === 'svg' ? toBuffer(new TextEncoder().encode(await sourceSvg(src, choice))) : toBuffer(await sourcePng(src, choice)))
 	});
 }
 
 /** Copy the PNG to the clipboard (pastes into Word, PowerPoint, Slack at its real size). */
-export async function copyFigure(build: FigureBuilder, choice: ExportChoice): Promise<boolean> {
+export async function copyFigure(src: FigureSource, choice: SceneChoice): Promise<boolean> {
 	try {
-		const png = await figurePng(build, choice);
+		const png = await sourcePng(src, choice);
 		await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([toBuffer(png)], { type: 'image/png' }) })]);
 		showToast('Figure copied', 'success');
 		return true;
