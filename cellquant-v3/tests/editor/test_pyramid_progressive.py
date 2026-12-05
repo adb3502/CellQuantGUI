@@ -201,8 +201,11 @@ def test_a_build_killed_mid_level_0_never_opens_as_complete(tmp_path):
     proc = subprocess.Popen([sys.executable, "-c", KILLED_CHILD, str(src)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
-        line = proc.stdout.readline()
-        assert line.strip() == "writing level 0", proc.stderr.read()
+        lines = []
+        while not lines or lines[-1].strip() != "writing level 0":
+            line = proc.stdout.readline()
+            assert line, f"the child ended early: {lines}"
+            lines.append(line)
     finally:
         proc.kill()
         proc.wait(30)

@@ -683,22 +683,33 @@ def test_large_image_open_and_memory(perf):
     if page.eval("!!window.__cqEditor"):
         saved(page, 900)
         leave_editor(page)
-    t = time.monotonic()
+    # First open of a never-seen image: the editor opens on the pyramid's coarse levels while the
+    # fine ones are built in the background (perf marks, page clock).
+    page.eval("window.__cqPerf && (window.__cqPerf.marks.length = 0)")
+    t0 = now(page)
     page.open_editor(CONDITION, "field1", timeout=900)
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'first-pixels')", "the first pixels", timeout=900)
+    page.wait_for("window.__cqPerf.marks.some(m => m.name === 'full-quality')", "the whole pyramid", timeout=900)
     wait_drawn(page, 900)
-    first_open = (time.monotonic() - t) * 1000
+    marks = dict(page.eval("window.__cqPerf.marks.filter(m => ['open-answered', 'first-pixels', 'tiles-complete', "
+                           "'full-quality'].includes(m.name)).map(m => [m.name, m.ms])"))
+    since = {k: v - t0 for k, v in marks.items()}
     t_cells = time.monotonic()
     wait_cells(page, 900)
     index_s = time.monotonic() - t_cells
+    rows = [
+        row("16k: first open (never seen) -> first pixels", [since["first-pixels"]], 16384, "<= 2000 ms", 2000, stat="max"),
+        row("16k: first open (never seen) -> interactive (pan/zoom/select)", [since["open-answered"]], 16384, "<= 2000 ms",
+            2000, stat="max"),
+        row("16k: first open (never seen) -> full quality (whole pyramid)", [since["full-quality"]], 16384,
+            view_sharp_ms=round(since["tiles-complete"]), cells_indexed_after_s=round(index_s, 1)),
+    ]
     leave_editor(page)
-    # The other channels' pyramids are built in the background after the first open: an open meanwhile
-    # waits for them. Not part of the cached figure.
+    # The other images' pyramids are built in the background after the first open.
     t = time.monotonic()
     page.open_editor(CONDITION, "field1", timeout=900)
     wait_drawn(page, 900)
-    rest = (time.monotonic() - t) * 1000
-    row("16k: first open (pyramid built, uncached) -> tiles-complete", [first_open], 16384,
-        cells_indexed_after_s=round(index_s, 1), next_open_while_other_channels_build_ms=round(rest))
+    row("16k: reopen while other images warm -> tiles-complete", [(time.monotonic() - t) * 1000], 16384)
     leave_editor(page)
     opens, mems = [], []
     for _ in range(3):
@@ -714,8 +725,8 @@ def test_large_image_open_and_memory(perf):
     label_ok = all(m["label_bytes"] <= m["cap_bytes"] for m in mems)
     page.open_editor(CONDITION, "field1", timeout=300)
     wait_drawn(page, 300)
-    rows = [row("16k: open (pyramid cached) -> tiles-complete", opens, 16384, "p95 < 1000 ms; label bytes <= cap", 1000,
-                extra_ok=label_ok, **memory(app))]
+    rows.append(row("16k: open (pyramid cached) -> tiles-complete", opens, 16384, "p95 < 1000 ms; label bytes <= cap", 1000,
+                    extra_ok=label_ok, **memory(app)))
     assert_rows(rows)
 
 
