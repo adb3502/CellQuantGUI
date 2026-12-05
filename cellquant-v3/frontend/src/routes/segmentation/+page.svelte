@@ -42,6 +42,7 @@
 		nellieTaskId, nellieRunning, nellieProgress, nellieMessage, nellieStage, nellieStatus, nellieResult,
 	} from '$stores/segmentation';
 	import { quantTaskId, qcFilterResults, type QCFilterResult } from '$stores/quantification';
+	import { maskCoverage } from '$lib/masks/summary';
 	import TaskStatus from '$components/progress/TaskStatus.svelte';
 	import GpuWait from '$components/progress/GpuWait.svelte';
 	import { isWaitingForGpu } from '$lib/stage';
@@ -836,7 +837,7 @@
 		<div class="confirm-summary">
 			{#if confirmSkipExisting && maskStatus}
 				<div class="confirm-notice font-ui">
-					Found masks for {maskStatus.total_masks} of {maskStatus.expected_total} images.
+					{maskCoverage(maskStatus)}.
 				</div>
 			{/if}
 
@@ -1006,8 +1007,7 @@
 					{#if maskStatus && !$segRunning && !quantRunning}
 						{#if maskStatus.total_masks > 0}
 							<Banner tone="info">
-								{maskStatus.total_masks} mask{maskStatus.total_masks !== 1 ? 's' : ''} found{#if !maskStatus.is_complete}
-									({maskStatus.expected_total - maskStatus.total_masks} remaining){/if}
+								{maskCoverage(maskStatus)}
 							</Banner>
 						{/if}
 						{#if maskStatus.has_results}

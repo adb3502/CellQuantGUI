@@ -206,6 +206,8 @@ export interface MaskStatusResponse {
 	is_complete: boolean;
 	has_results: boolean;
 	results_n_cells: number;
+	/** Some image set has a saved nucleus mask (never counted in `total_masks`). */
+	has_nuclear?: boolean;
 }
 
 // ── Progress / WebSocket ─────────────────────────────────

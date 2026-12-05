@@ -34,7 +34,6 @@
 	const dataType = $derived(
 		detection?.data_type === 'timelapse' ? 'Time-lapse' : detection?.data_type === 'zstack' ? 'Z-stack' : detection ? 'Images' : '—'
 	);
-	const tail = (p: string | null) => (p ? '…' + (p.split(/[\\/]/).filter(Boolean).pop() ?? p) : '—');
 
 	const perCondition = $derived(
 		conditions.map((c) => {
@@ -63,7 +62,10 @@
 			<KVRow key="Channels" mono>{activeChannels}/{channels.length}</KVRow>
 			<KVRow key="Missing" mono><span class:ok={!detection?.n_incomplete} class:bad={!!detection?.n_incomplete}>{detection?.n_incomplete ?? 0}</span></KVRow>
 			<KVRow key="Data">{dataType}{#if detection?.n_frames_typical && detection.n_frames_typical > 1}, {detection.n_frames_typical} frames{/if}</KVRow>
-			<KVRow key="Output" mono><span title={output ?? undefined}>{tail(output)}</span></KVRow>
+			<!-- The whole path, cut at its start: the folder name at its end is the part that tells outputs apart. -->
+			<KVRow key="Output" mono
+				>{#if output}<span class="path-start" title={output} data-testid="setup-output"><bdi>{output}</bdi></span>{:else}—{/if}</KVRow
+			>
 		</KeyValue>
 		<table class="cq-table per-condition" aria-label="Image sets per condition">
 			<thead>
@@ -92,6 +94,16 @@
 	}
 	.warn {
 		color: var(--cq-warn);
+	}
+	/* Start-truncated: right-to-left so the overflow (and its ellipsis) falls at the start;
+	   the path itself is isolated in <bdi> so it still reads left to right. */
+	.path-start {
+		display: block;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		direction: rtl;
+		text-align: left;
 	}
 	.per-condition {
 		margin-top: var(--cq-s4);

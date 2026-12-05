@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 
+const socketHandlers = vi.hoisted(() => [] as ((msg: Record<string, unknown>) => void)[]);
+
 vi.mock('$api/websocket', () => ({
 	ProgressSocket: class {
-		onMessage() {
+		onMessage(h: (msg: Record<string, unknown>) => void) {
+			socketHandlers.push(h);
 			return () => {};
 		}
 		onExhausted() {}
@@ -52,6 +55,7 @@ describe('quantification page', () => {
 		sessionId.set('s1');
 		quantTaskId.set(null);
 		toasts.set([]);
+		socketHandlers.length = 0;
 		target = document.createElement('div');
 		document.body.append(target);
 	});
@@ -213,6 +217,74 @@ describe('quantification page', () => {
 		const status = target.querySelector('[data-testid=quantify-status]')!;
 		expect(status.textContent).toContain('Segment images first.');
 		expect([...status.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Go to Segment')).toBe(true);
+	});
+
+	/** The engine's mask status for 6 image sets with cell and nucleus masks (12 mask files). */
+	const sixSets = (hasResults: boolean) => ({
+		conditions: [
+			{ name: 'DMSO', mask_count: 3, base_names: ['u2os1', 'u2os2', 'u2os3'] },
+			{ name: 'BAY', mask_count: 3, base_names: ['u2os1', 'u2os2', 'u2os3'] }
+		],
+		total_masks: 6,
+		expected_total: 6,
+		is_complete: true,
+		has_results: hasResults,
+		results_n_cells: hasResults ? 412 : 0,
+		has_nuclear: true
+	});
+
+	it('counts image sets, not mask files: 6 sets with nucleus masks are not "12 masks"', async () => {
+		runMock.mockImplementation(async (url: string) =>
+			new Response(JSON.stringify(String(url).includes('mask') ? sixSets(false) : {}), { status: 200 })
+		);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		await tick();
+		flushSync();
+		const status = target.querySelector('[data-testid=quantify-status]')!.textContent!;
+		expect(status).toContain('Ready to quantify');
+		expect(status).toContain('Masks for 6 of 6 image sets (cell and nucleus masks)');
+		expect(status).not.toMatch(/12 masks?/);
+	});
+
+	it('after a run started from Segment ("Run quantification after") has finished, Quantify says so, not "Ready to quantify"', async () => {
+		// Segment started the run and it finished there: this page never heard from the task.
+		quantTaskId.set('q-from-segment');
+		runMock.mockImplementation(async (url: string) =>
+			new Response(JSON.stringify(String(url).includes('mask') ? sixSets(true) : {}), { status: 200 })
+		);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		await tick();
+		flushSync();
+		const status = target.querySelector('[data-testid=quantify-status]')!;
+		expect(status.textContent).not.toContain('Ready to quantify');
+		expect(status.textContent).toContain('Quantified');
+		expect(status.textContent).toContain('412 cells measured');
+		expect([...status.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'View results')).toBe(true);
+	});
+
+	it('a run from Segment still going when Quantify opens is followed here, and its end re-reads what is on disk', async () => {
+		quantTaskId.set('q-from-segment');
+		let done = false;
+		runMock.mockImplementation(async (url: string) =>
+			new Response(JSON.stringify(String(url).includes('mask') ? sixSets(done) : {}), { status: 200 })
+		);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		await tick();
+		flushSync();
+		expect(socketHandlers.length).toBeGreaterThan(0);
+		const send = (msg: Record<string, unknown>) => socketHandlers.forEach((h) => h(msg));
+		send({ type: 'progress', task_id: 'q-from-segment', progress: 40, message: 'Measuring DMSO/u2os2' });
+		flushSync();
+		const status = () => target.querySelector('[data-testid=quantify-status]')!.textContent!;
+		expect(status()).not.toContain('Ready to quantify');
+		const statusCalls = () => runMock.mock.calls.filter(([url]) => String(url).includes('masks/status')).length;
+		const before = statusCalls();
+		done = true;
+		send({ type: 'task_complete', task_id: 'q-from-segment', status: 'complete', message: 'Quantification complete: 412 cells' });
+		await tick();
+		flushSync();
+		expect(statusCalls()).toBeGreaterThan(before);
+		expect(status()).not.toContain('Ready to quantify');
 	});
 
 	it('registers every Quantify control of the knowledge base; a QC proposal applies through the page and is what Run sends', async () => {

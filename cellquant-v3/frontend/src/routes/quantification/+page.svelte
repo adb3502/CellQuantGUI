@@ -34,6 +34,9 @@
 	import { sessionId } from '$stores/session';
 	import { detection, channelRoles, projectAccess } from '$stores/experiment';
 	import { quantTaskId, quantRunning } from '$stores/quantification';
+	import { maskCoverage } from '$lib/masks/summary';
+	import { countOf } from '$lib/ui/number';
+	import type { MaskStatusResponse } from '$lib/api/types';
 	import TaskStatus from '$components/progress/TaskStatus.svelte';
 
 	let bgMethod = $state('auto');
@@ -106,6 +109,8 @@
 			wsResult = (msg.data as Record<string, unknown>) ?? null;
 			running = false;
 			disconnectWebSocket();
+			// The results on disk changed: the idle state reads them again.
+			void checkMasks();
 		}
 	}
 
@@ -207,24 +212,31 @@
 
 	// ── Studio Panels: masks, context bar, commands, control anchors ──
 
-	// Whether there are masks to quantify (the empty state points to Segment otherwise).
-	let maskCount = $state<number | null>(null);
+	// What is on disk: the masks to quantify (the empty state points to Segment when there
+	// are none) and whether results exist (a run started from Segment's "Run quantification
+	// after" leaves results without this page having seen the task).
+	let maskStatus = $state<MaskStatusResponse | null>(null);
+	const maskCount = $derived(typeof maskStatus?.total_masks === 'number' ? maskStatus.total_masks : null);
 	async function checkMasks() {
 		const sid = $sessionId;
 		if (!sid) {
-			maskCount = null;
+			maskStatus = null;
 			return;
 		}
 		try {
-			const st = await getMaskStatus(sid);
-			maskCount = typeof st?.total_masks === 'number' ? st.total_masks : null;
+			maskStatus = (await getMaskStatus(sid)) ?? null;
 		} catch {
-			maskCount = null;
+			maskStatus = null;
 		}
 	}
 	$effect(() => {
 		void $sessionId;
 		void checkMasks();
+	});
+	// A run started on Segment may still be going: listen for it, so its progress shows here
+	// and its end refreshes the state.
+	onMount(() => {
+		if ($quantTaskId && !running) connectWebSocket();
 	});
 
 	const canRun = $derived(!running && !!$sessionId && !$projectAccess.readOnly);
@@ -503,12 +515,23 @@
 					>
 						{#snippet children()}{/snippet}
 					</PanelState>
+				{:else if maskStatus?.has_results}
+					<PanelState
+						state="empty"
+						empty={{
+							title: 'Quantified',
+							body: `${countOf(maskStatus.results_n_cells, 'cell')} measured. ${maskCoverage(maskStatus)}. To measure again, change the parameters and press Run quantification.`,
+							action: { label: 'View results', run: () => void goto('/results') }
+						}}
+					>
+						{#snippet children()}{/snippet}
+					</PanelState>
 				{:else}
 					<PanelState
 						state="empty"
 						empty={{
 							title: 'Ready to quantify',
-							body: `${maskCount ?? 'The'} mask${maskCount === 1 ? '' : 's'} on disk. Set the parameters, then press Run quantification; results appear in Results.`
+							body: `${maskStatus ? maskCoverage(maskStatus) : 'Masks are on disk'}. Set the parameters, then press Run quantification; results appear in Results.`
 						}}
 					>
 						{#snippet children()}{/snippet}
