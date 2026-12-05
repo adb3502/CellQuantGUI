@@ -83,6 +83,16 @@ pub const OP_RUNNING: &str = "A mask operation is still running on this image";
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
 pub const CELLS_EVENT: &str = "editor://cells";
 
+/// Event fired while a store's image pyramids are still being built (coarse
+/// levels first): `{ handle, ready_from: [per channel], percent, complete,
+/// error }`. `ready_from[i]` is the finest level of channel i that can be
+/// read; `complete` once every level of every channel is there; `error` when
+/// the engine stopped building (the image shows what it has).
+pub const PYRAMID_EVENT: &str = "editor://pyramid";
+
+/// How often a store checks on pyramids still being built.
+const PYRAMID_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Every editor failure, serialised as `{ "kind": ..., "message": ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "message")]
@@ -253,6 +263,9 @@ pub struct ChannelInfo {
     /// The plane's own finite range: the **Reset** contrast of an f32 channel.
     pub plane_min: f64,
     pub plane_max: f64,
+    /// The finest level that can be read now; 0 once the pyramid is complete
+    /// (until then [`PYRAMID_EVENT`] reports it).
+    pub ready_from: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -494,6 +507,16 @@ impl Store {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Each channel's finest readable level (0: complete).
+    pub fn pyramid_ready_from(&self) -> Vec<u8> {
+        self.channels.iter().map(Pyramid::ready_from).collect()
+    }
+
+    /// The pyramid folders of this store's channels that are not complete yet.
+    fn unfinished_pyramids(&self) -> Vec<PathBuf> {
+        self.channels.iter().filter(|p| p.ready_from() > 0).map(|p| p.dir.clone()).collect()
+    }
+
     fn info(&self) -> OpenInfo {
         let p = &self.prepared;
         let preview = self.preview();
@@ -514,6 +537,7 @@ impl Store {
                     display_max: c.display_max,
                     plane_min: c.plane_min,
                     plane_max: c.plane_max,
+                    ready_from: pyr.ready_from(),
                 })
                 .collect(),
             editable: self.editable(),
@@ -543,7 +567,13 @@ impl Store {
                 .get(r.layer as usize - 1)
                 .ok_or_else(|| EditorError::Invalid(format!("no channel for layer {}", r.layer)))?;
             let (w, h) = pyr.tile_size(r.level, r.tx, r.ty)?;
-            channel_tiles.push(Some((w as u16, h as u16, pyr.read_tile(r.level, r.tx, r.ty)?)));
+            if !pyr.level_ready(r.level) {
+                // Still being built: left out (the webview asks only for levels it was told are
+                // ready, and draws a coarser one meanwhile).
+                channel_tiles.push(Some(None));
+                continue;
+            }
+            channel_tiles.push(Some(Some((w as u16, h as u16, pyr.read_tile(r.level, r.tx, r.ty)?))));
         }
         // Label tiles carry dense indices: those, and the closing record that
         // announces new ones, are taken under the lock. A batch of channel
@@ -559,8 +589,9 @@ impl Store {
                     self.index().map_into(&tile.ids, &mut indices);
                     protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
                 }
-                Some((w, h, TileData::U16(d))) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
-                Some((w, h, TileData::F32(d))) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
+                Some(None) => {}
+                Some(Some((w, h, TileData::U16(d)))) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
+                Some(Some((w, h, TileData::F32(d)))) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
             }
         }
         let pairs = if has_labels { self.index().take_new() } else { Vec::new() };
@@ -879,14 +910,106 @@ impl EditorHost {
         (info.recovered_edits, info.journal_notice) = (recovered, notice);
         self.announce_cells(handle, &store.stats)?;
 
+        let unfinished = !store.unfinished_pyramids().is_empty();
+        let watched = unfinished.then(|| Arc::downgrade(&store));
         let mut stores = self.stores();
         stores.by_key.insert(key, handle);
         stores.by_handle.insert(handle, store);
         drop(stores);
+        if let Some(store) = watched {
+            self.watch_pyramids(store);
+        }
         if recovered > 0 {
             self.0.wake.notify(); // its autosave is due: the store is findable now
         }
         Ok(info)
+    }
+
+    /// Follow the pyramids of `store` still being built: fire [`PYRAMID_EVENT`]
+    /// whenever a level becomes readable or the progress moves, until they
+    /// are complete, the engine stops building them, or the store is closed.
+    fn watch_pyramids(&self, store: std::sync::Weak<Store>) {
+        let (engine, events) = (Arc::clone(&self.0.engine), Arc::clone(&self.0.events));
+        let spawned = std::thread::Builder::new().name("editor pyramid watch".into()).spawn(move || {
+            let mut last: Option<serde_json::Value> = None;
+            loop {
+                std::thread::sleep(PYRAMID_POLL);
+                let Some(store) = store.upgrade() else { return };
+                if store.closed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let ready_from = store.pyramid_ready_from();
+                let dirs: Vec<PathBuf> = store.channels.iter().map(|p| p.dir.clone()).collect();
+                let files_complete = ready_from.iter().all(|&r| r == 0);
+                let (mut done, mut total, mut error) = (0u64, 0u64, None::<String>);
+                match engine.pyramid_progress(&dirs) {
+                    Ok(progress) => {
+                        for p in &progress {
+                            done += p.done_bytes;
+                            total += p.total_bytes;
+                            if let Some(e) = &p.error {
+                                error = Some(e.clone());
+                            } else if !p.complete && p.cancelled && !files_complete {
+                                error = Some("the image's detail stopped loading; open it again to finish".into());
+                            }
+                        }
+                    }
+                    // A slow or restarting engine: the levels on disk still say how far it is.
+                    Err(_) => {}
+                }
+                let percent = if files_complete {
+                    100
+                } else if total > 0 {
+                    ((done.min(total) * 100) / total).min(99) as u32
+                } else {
+                    0
+                };
+                let payload = serde_json::json!({
+                    "handle": store.handle,
+                    "ready_from": ready_from,
+                    "percent": percent,
+                    "complete": files_complete,
+                    "error": error,
+                });
+                if last.as_ref() != Some(&payload) {
+                    events(PYRAMID_EVENT, payload.clone());
+                    last = Some(payload);
+                }
+                if files_complete || error.is_some() {
+                    return;
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("[CellQuant] could not follow the image pyramid build: {e}");
+        }
+    }
+
+    /// `store` is gone: stop building its pyramids that are not complete,
+    /// unless another open store shows the same image. In the background,
+    /// so closing never waits for the engine.
+    fn cancel_unfinished_pyramids(&self, store: &Arc<Store>) {
+        let mut dirs = store.unfinished_pyramids();
+        if dirs.is_empty() {
+            return;
+        }
+        let in_use: HashSet<PathBuf> = self
+            .stores()
+            .by_handle
+            .values()
+            .filter(|s| !Arc::ptr_eq(s, store) && !s.closed.load(Ordering::SeqCst))
+            .flat_map(|s| s.channels.iter().map(|p| p.dir.clone()).collect::<Vec<_>>())
+            .collect();
+        dirs.retain(|d| !in_use.contains(d));
+        if dirs.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.0.engine);
+        let _ = std::thread::Builder::new().name("editor pyramid cancel".into()).spawn(move || {
+            if let Err(e) = engine.cancel_pyramids(&dirs) {
+                eprintln!("[CellQuant] could not stop building the closed image's pyramids: {e}");
+            }
+        });
     }
 
     /// Open the journal of an editable store that has just become a full
@@ -1278,6 +1401,8 @@ impl EditorHost {
         if stores.by_key.get(&store.key) == Some(&handle) {
             stores.by_key.remove(&store.key);
         }
+        drop(stores);
+        self.cancel_unfinished_pyramids(store);
         true
     }
 
@@ -1324,6 +1449,7 @@ impl EditorHost {
             stores.by_key.remove(&store.key);
         }
         drop(stores);
+        self.cancel_unfinished_pyramids(store);
         let mut abandoned = self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner());
         abandoned.retain(|w| w.strong_count() > 0);
         abandoned.push(Arc::downgrade(store));

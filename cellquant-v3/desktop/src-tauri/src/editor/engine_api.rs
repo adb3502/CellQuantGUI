@@ -48,6 +48,32 @@ pub trait EngineApi: Send + Sync {
     fn roiset(&self, _req: &RoisetRequest) -> Result<RoisetReport, EditorError> {
         Err(EditorError::Invalid("this engine writes no RoiSets".into()))
     }
+
+    /// `GET /api/v1/editor/pyramids/progress?dirs=...`: how far the builds of
+    /// these pyramid folders (named by `prepare`) are, one answer per folder.
+    fn pyramid_progress(&self, _dirs: &[PathBuf]) -> Result<Vec<PyramidProgress>, EditorError> {
+        Err(EditorError::Invalid("this engine reports no pyramid builds".into()))
+    }
+
+    /// `POST /api/v1/editor/pyramids/cancel`: stop building these pyramid
+    /// folders (their image was closed). Whole levels stay for the next open.
+    fn cancel_pyramids(&self, _dirs: &[PathBuf]) -> Result<(), EditorError> {
+        Ok(())
+    }
+}
+
+/// How far the engine's build of one pyramid folder is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PyramidProgress {
+    pub dir: PathBuf,
+    /// The finest level written (none yet: `None`).
+    pub ready_from: Option<u8>,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub complete: bool,
+    /// Not complete and no build running (cancelled, or never started here).
+    pub cancelled: bool,
+    pub error: Option<String>,
 }
 
 /// What an ROI import asks the engine (the body, plus the session in the path).
@@ -178,6 +204,10 @@ pub struct PreparedChannel {
     /// Finite min and max of the level-0 plane (0 and 1 when none is finite).
     pub plane_min: f64,
     pub plane_max: f64,
+    /// The finest pyramid level already written (0: complete). An older
+    /// engine does not send it: its pyramids are always complete.
+    #[serde(default)]
+    pub ready_from: u8,
 }
 
 /// Mirror of the engine's `PrepareResponse`.
@@ -318,6 +348,17 @@ impl EngineApi for HttpEngine {
     fn roiset(&self, req: &RoisetRequest) -> Result<RoisetReport, EditorError> {
         let body = self.post_within(&["editor", &req.session_id, "roiset"], req, OP_TIMEOUT)?;
         serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected RoiSet answer: {e}")))
+    }
+
+    fn pyramid_progress(&self, dirs: &[PathBuf]) -> Result<Vec<PyramidProgress>, EditorError> {
+        let names: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        let query: Vec<(&str, &str)> = names.iter().map(|d| ("dirs", d.as_str())).collect();
+        let body = self.get(&["editor", "pyramids", "progress"], &query)?;
+        serde_json::from_slice(&body).map_err(|e| EditorError::Invalid(format!("unexpected progress answer: {e}")))
+    }
+
+    fn cancel_pyramids(&self, dirs: &[PathBuf]) -> Result<(), EditorError> {
+        self.post(&["editor", "pyramids", "cancel"], &serde_json::json!({ "dirs": dirs })).map(drop)
     }
 }
 
@@ -503,6 +544,28 @@ mod tests {
             serde_json::json!({"condition": "c", "base_name": "b", "kind": "video", "auto": true})
         );
         assert_eq!((report.n_cells, report.lossy_ids.clone(), report.written), (4, vec![2], true));
+    }
+
+    #[test]
+    fn pyramid_progress_and_cancel_name_every_folder() {
+        let (base, server) = serve_once(200, r#"[{"dir":"a","ready_from":2,"done_bytes":5,"total_bytes":9,
+            "complete":false,"cancelled":false,"error":null},{"dir":"d","ready_from":null,"done_bytes":0,
+            "total_bytes":0,"complete":false,"cancelled":true,"error":null}]"#);
+        let dirs = [PathBuf::from(r"C:\c\a b"), PathBuf::from(r"C:\c\d")];
+        let got = engine_at(base).pyramid_progress(&dirs).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(
+            request.lines().next().unwrap(),
+            "GET /api/v1/editor/pyramids/progress?dirs=C%3A%5Cc%5Ca+b&dirs=C%3A%5Cc%5Cd HTTP/1.1"
+        );
+        assert_eq!((got[0].ready_from, got[0].done_bytes, got[1].ready_from, got[1].cancelled), (Some(2), 5, None, true));
+
+        let (base, server) = serve_once(200, r#"{"cancelled":2}"#);
+        engine_at(base).cancel_pyramids(&dirs).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "POST /api/v1/editor/pyramids/cancel HTTP/1.1");
+        let body = &request[request.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(serde_json::from_str::<serde_json::Value>(body).unwrap(), serde_json::json!({"dirs": [r"C:\c\a b", r"C:\c\d"]}));
     }
 
     #[test]
