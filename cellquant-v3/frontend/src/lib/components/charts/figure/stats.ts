@@ -190,3 +190,38 @@ export function dunnVsReference(groups: number[][], ref: number): Comparison[] {
 	});
 	return out;
 }
+
+// ── Descriptive ────────────────────────────────────────
+
+const T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145, 2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048, 2.045, 2.042];
+
+/** The two-sided 95% t quantile for `df` degrees of freedom (table to 30, Cornish-Fisher above). */
+export function t975(df: number): number {
+	if (!(df >= 1)) return NaN;
+	if (df <= 30) return T975[Math.round(df) - 1];
+	const z = 1.959963985;
+	return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df);
+}
+
+/** Half-width of the 95% confidence interval of the mean. */
+export function ci95(values: number[]): number {
+	return values.length > 1 ? t975(values.length - 1) * sem(values) : 0;
+}
+
+/**
+ * Two-tailed Mann-Whitney test with the tie correction, by the normal approximation without a
+ * continuity correction: for two groups this is the Kruskal-Wallis test (z² = H), so the
+ * P value is the same one Kruskal-Wallis reports.
+ */
+export function mannWhitney(a: number[], b: number[]): { U: number; z: number; p: number } | null {
+	if (!a.length || !b.length || a.length + b.length < 3) return null;
+	const { ranks, N, tieSum } = rankAll([a, b]);
+	const R1 = ranks[0].reduce((s, r) => s + r, 0);
+	const n1 = a.length;
+	const n2 = b.length;
+	const U = R1 - (n1 * (n1 + 1)) / 2;
+	const mu = (n1 * n2) / 2;
+	const sigma = Math.sqrt(((n1 * n2) / 12) * (N + 1 - tieSum / (N * (N - 1))));
+	const z = sigma > 0 ? (U - mu) / sigma : 0;
+	return { U, z, p: normalTwoSided(z) };
+}

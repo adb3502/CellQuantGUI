@@ -94,29 +94,17 @@ export function niceTicks(lo: number, hi: number, target = 4): number[] {
 }
 
 /**
- * Tick labels for one axis, all in one unit so they read as a set: 0, 50k, 100k; 0, 0.5, 1.0;
- * 0, 1.5M, 3M. Exponents only below 0.001.
+ * Tick labels for one axis, written in full with thousands grouping and the same decimals on
+ * every tick (0, 50,000, 100,000; 0, 0.5, 1.0). Never a k or M suffix. Exponents only below 0.001.
  */
 export function formatTicks(ticks: number[]): string[] {
 	const finite = ticks.filter(Number.isFinite);
 	if (!finite.length) return ticks.map(String);
 	const maxAbs = Math.max(...finite.map(Math.abs));
-	const step = finite.length > 1 ? Math.min(...finite.slice(1).map((v, i) => Math.abs(v - finite[i])).filter((d) => d > 0)) : maxAbs || 1;
-	let div = 1;
-	let suffix = '';
-	if (maxAbs >= 1e6) [div, suffix] = [1e6, 'M'];
-	else if (maxAbs >= 1e4) [div, suffix] = [1e3, 'k'];
-	if (maxAbs > 0 && maxAbs < 1e-3) {
-		return ticks.map((v) => (v === 0 ? '0' : v.toExponential(0).replace('-', MINUS)));
-	}
-	// Enough decimals to show every tick exactly (1.5M needs one), at least those of the step.
-	let decimals = Math.max(0, -Math.floor(Math.log10(step / div) + 1e-9));
-	while (decimals < 4 && finite.some((v) => Math.abs(v / div - Number((v / div).toFixed(decimals))) > 1e-9 * Math.max(1, Math.abs(v / div)))) decimals++;
-	return ticks.map((v) => {
-		if (v === 0) return '0';
-		const s = (Math.abs(v) / div).toFixed(decimals);
-		return (v < 0 ? MINUS : '') + Number(s).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
-	});
+	if (maxAbs > 0 && maxAbs < 1e-3) return ticks.map((v) => (v === 0 ? '0' : v.toExponential(0).replace('-', MINUS)));
+	let decimals = 0;
+	while (decimals < 6 && finite.some((v) => Math.abs(v - Number(v.toFixed(decimals))) > 1e-9 * Math.max(1, Math.abs(v)))) decimals++;
+	return ticks.map((v) => (v === 0 ? '0' : (v < 0 ? MINUS : '') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })));
 }
 
 /** Decades covering [lo, hi] (both > 0) for a log axis, with labels 10^k set as superscripts. */
@@ -176,3 +164,121 @@ export function metricUnit(column: string): string {
 export function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 }
+
+// ── Prism-style axes ───────────────────────────────────
+
+export interface Run {
+	text: string;
+	sup?: boolean;
+}
+
+export interface AxisTicks {
+	/** Tick positions in data units. */
+	values: number[];
+	/** One label per tick, as text runs (superscripts for powers of ten). */
+	labels: Run[][];
+	/** The axis range in data units: from the first to the last tick (Prism's axis ends on a tick). */
+	range: [number, number];
+	/** Labels are value / 10^exponent; the title says "×10^exponent". 0: no multiplier. */
+	exponent: number;
+	/** Minor tick positions (log axes). */
+	minor: number[];
+}
+
+/** Grouped digits with a fixed number of decimals and a typographic minus: 12500 -> "12,500". */
+export function groupDigits(v: number, decimals: number): string {
+	if (v === 0) return '0';
+	const s = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+	return (v < 0 && Number(s.replace(/,/g, '')) !== 0 ? MINUS : '') + s;
+}
+
+/** Decimals needed to write every tick exactly (0.5, 1.0, 1.5 -> 1). */
+function tickDecimals(values: number[]): number {
+	let d = 0;
+	while (d < 6 && values.some((v) => Math.abs(v - Number(v.toFixed(d))) > 1e-9 * Math.max(1, Math.abs(v)))) d++;
+	return d;
+}
+
+/**
+ * Linear ticks the way Prism writes them: nice steps, the axis ending on the first tick at or
+ * past the data, numbers in full with thousands grouping ("2,500"), and from 10,000 up a power
+ * of ten moved into the axis title instead ("0, 50, 100, 150" with "×10³"), never "50k".
+ */
+export function linearAxis(lo: number, hi: number, target = 5): AxisTicks {
+	const values = niceTicks(lo, hi, target);
+	const maxAbs = Math.max(...values.map(Math.abs), 0);
+	let exponent = 0;
+	if (maxAbs >= 1e4) exponent = 3 * Math.floor(Math.log10(maxAbs) / 3);
+	else if (maxAbs > 0 && maxAbs < 1e-2) exponent = -3 * Math.ceil(-Math.log10(maxAbs) / 3);
+	const scaled = values.map((v) => Number((v / 10 ** exponent).toPrecision(12)));
+	const dec = tickDecimals(scaled);
+	return {
+		values,
+		labels: scaled.map((v) => [{ text: groupDigits(v, dec) }]),
+		range: [values[0], values[values.length - 1]],
+		exponent,
+		minor: []
+	};
+}
+
+const supNum = (k: number) => (k < 0 ? MINUS : '') + Math.abs(k);
+
+/**
+ * A log10 axis: decades labelled 10^k (superscript), with minor ticks at 2-9 × each decade; when
+ * the data span less than two decades, 1-2-5 steps written in full instead.
+ */
+export function logAxis(lo: number, hi: number): AxisTicks {
+	if (!(lo > 0) || !(hi > 0)) return { values: [], labels: [], range: [1, 10], exponent: 0, minor: [] };
+	const a = Math.floor(Math.log10(lo) + 1e-9);
+	const b = Math.max(a + 1, Math.ceil(Math.log10(hi) - 1e-9));
+	const minor: number[] = [];
+	for (let k = a; k < b; k++) for (let m = 2; m <= 9; m++) minor.push(m * 10 ** k);
+	if (b - a >= 2) {
+		const values: number[] = [];
+		const labels: Run[][] = [];
+		for (let k = a; k <= b; k++) {
+			values.push(10 ** k);
+			labels.push([{ text: '10' }, { text: supNum(k), sup: true }]);
+		}
+		return { values, labels, range: [10 ** a, 10 ** b], exponent: 0, minor };
+	}
+	const values: number[] = [];
+	for (let k = a; k <= b; k++)
+		for (const f of [1, 2, 5]) {
+			const v = Number((f * 10 ** k).toPrecision(6));
+			if (v >= 10 ** a && v <= 10 ** b) values.push(v);
+		}
+	const dec = tickDecimals(values);
+	return { values, labels: values.map((v) => [{ text: groupDigits(v, dec) }]), range: [10 ** a, 10 ** b], exponent: 0, minor: minor.filter((m) => !values.includes(m)) };
+}
+
+/**
+ * An axis title with the multiplier folded in, as runs: "Mito CTCF (a.u.)" with exponent 3 ->
+ * "Mito CTCF (×10³ a.u.)"; without a unit, "Cells (×10³)".
+ */
+export function axisTitleRuns(title: string, exponent: number): Run[] {
+	if (!exponent) return [{ text: title }];
+	const m = title.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+	const name = m ? m[1] : title;
+	const unit = m ? m[2] : '';
+	return [{ text: `${name} (×10` }, { text: supNum(exponent), sup: true }, { text: unit ? ` ${unit})` : ')' }];
+}
+
+// ── Significance ───────────────────────────────────────
+
+/** Prism's asterisks: ns, * < 0.05, ** < 0.01, *** < 0.001, **** < 0.0001. */
+export function stars(p: number): string {
+	if (!Number.isFinite(p)) return 'ns';
+	if (p < 1e-4) return '****';
+	if (p < 1e-3) return '***';
+	if (p < 0.01) return '**';
+	if (p < 0.05) return '*';
+	return 'ns';
+}
+
+/** An exact P the way Prism prints it: "P < 0.0001", "P = 0.0032", "P = 0.12". */
+export function exactP(p: number): string {
+	return formatP(p).replace(/^p /, 'P ');
+}
+
+export const STAR_LEGEND = 'ns, P ≥ 0.05; *P < 0.05; **P < 0.01; ***P < 0.001; ****P < 0.0001';
