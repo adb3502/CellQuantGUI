@@ -1311,6 +1311,10 @@ pub(crate) fn apply_staged(
                         super::save::message_of(&second)
                     )));
                 }
+                // Taken back, those tiles equal the file again (nothing was unsaved before: checked
+                // above): unpin them, or a refused operation would keep its memory until a save.
+                let tiles: Vec<(u32, u32)> = written.diffs.iter().map(|d| (d.tx, d.ty)).collect();
+                store.labels.unpin_restored(&tiles);
             }
             return Err(e);
         }
@@ -1346,6 +1350,10 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
     let mut band: Vec<u32> = Vec::new();
     let mut pending: Vec<(TileChange, Arc<LabelTile>)> = Vec::new();
     let mut pending_px = 0usize;
+    // Changed tiles are pinned in memory until saved. Refuse before the pins would pass the label
+    // memory cap, rather than hold more than it (the caller takes back what was written).
+    let room = store.labels.pin_room();
+    let mut pins = 0u64;
     for ty in 0..rows {
         let (y0, bh) = (ty * TILE, (height - ty * TILE).min(TILE));
         band.resize(width as usize * bh as usize, 0);
@@ -1353,6 +1361,12 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
         for tx in 0..cols {
             let tile = store.labels.tile(0, tx, ty)?;
             let Some(change) = tile_change(&tile, tx, ty, &band, width as usize)? else { continue };
+            if !store.labels.is_dirty(tx, ty) {
+                pins += tile.bytes();
+                if pins > room {
+                    return Err(EditorError::Invalid(too_big_message(room)));
+                }
+            }
             pending_px += change.old.len();
             pending.push((change, tile));
             if pending_px >= STAGE_BATCH_PX.load(Ordering::Relaxed) {
@@ -1362,6 +1376,16 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
         }
     }
     flush(store, &mut pending, merged)
+}
+
+/// A whole-image result that would pin more label memory than the cap allows.
+pub const TOO_BIG: &str = "changes more of this image than the editor can hold unsaved";
+
+fn too_big_message(room: u64) -> String {
+    format!(
+        "This operation {TOO_BIG} (more than {} MB), so nothing was changed.          Select the cells to change and run it on them.",
+        room / (1024 * 1024)
+    )
 }
 
 fn flush(store: &Store, pending: &mut Vec<(TileChange, Arc<LabelTile>)>, merged: &mut Merged) -> Result<(), EditorError> {

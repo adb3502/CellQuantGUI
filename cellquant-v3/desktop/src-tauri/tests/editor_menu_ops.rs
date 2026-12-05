@@ -17,7 +17,7 @@ use std::time::Duration;
 use cellquant_desktop_lib::editor::engine_api::{CommitRequest, Committed, EngineApi, OpRequest, Prepared, Staged};
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
 use cellquant_desktop_lib::editor::npy;
-use cellquant_desktop_lib::editor::ops::{EditOp, STAGE_BATCH_PX, STAGE_PATCH_PX};
+use cellquant_desktop_lib::editor::ops::{EditOp, STAGE_BATCH_PX, STAGE_PATCH_PX, TOO_BIG};
 use cellquant_desktop_lib::editor::{EditorError, EditorHost, EventSink, MaskKind, MenuOp, MenuOpKind, OpenRequest};
 
 const T: u32 = 512;
@@ -223,6 +223,10 @@ fn fixture(labels: &Labels) -> Fixture {
 }
 
 fn fixture_opts(labels: &Labels, editable: bool, journal: bool) -> Fixture {
+    fixture_budget(labels, editable, journal, Arc::new(MemBudget::new(1 << 30)))
+}
+
+fn fixture_budget(labels: &Labels, editable: bool, journal: bool, budget: Arc<MemBudget>) -> Fixture {
     let dir = tempfile::Builder::new().prefix("cq menu op ").tempdir().unwrap();
     let mask = dir.path().join("A1_masks.npy");
     write_mask(&mask, labels);
@@ -239,7 +243,7 @@ fn fixture_opts(labels: &Labels, editable: bool, journal: bool) -> Fixture {
     });
     std::fs::create_dir_all(&engine.staged).unwrap();
     let sink: EventSink = Arc::new(|_, _| {});
-    let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), sink);
+    let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, budget, sink);
     let handle = host.open(request()).unwrap().handle;
     host.store(handle).unwrap().stats.wait_ready().unwrap();
     Fixture { host, engine, mask, handle, _dir: dir }
@@ -781,6 +785,41 @@ fn a_failure_part_way_takes_the_written_batches_back() {
         assert_eq!(f.cell_area(id), Some(want), "cell {id}'s area is as it was");
     }
     assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_result_that_would_pin_more_than_the_memory_cap_is_refused_whole() {
+    // spread_cells' dilation changes four tiles; two full tiles (514 x 514 x 4 bytes each, apron
+    // included) are more than a 2 MiB cap. Batches of one tile: the first is written, then taken back.
+    let _g = serial();
+    let before = spread_cells();
+    let budget = Arc::new(MemBudget::new(2 << 20));
+    let f = fixture_budget(&before, true, true, Arc::clone(&budget));
+    f.engine_dilates();
+    STAGE_BATCH_PX.store(1, Ordering::Relaxed);
+    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
+    let EditorError::Invalid(message) = &err else { panic!("{err:?}") };
+    assert!(message.contains(TOO_BIG) && message.contains("nothing was changed"), "{message}");
+    assert!(message.contains("more than 2 MB"), "{message}");
+    assert_eq!(f.labels(), before, "nothing changed");
+    assert_eq!(f.undo_len(), 0);
+    assert_eq!(budget.dirty_bytes(), 0, "the tiles written and taken back are no longer pinned");
+    assert!(f.host.store(f.handle).unwrap().labels.dirty_tiles().is_empty());
+    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+    // The person's next edits still work, and the same operation on one cell fits.
+    let one = f.run(MenuOpKind::Dilate, &[5]).unwrap();
+    assert!(one.meta.edit_id > 0);
+    assert_eq!(f.labels(), before.dilated(&[5]));
+}
+
+#[test]
+fn a_result_within_the_memory_cap_applies() {
+    let _g = serial();
+    let before = spread_cells();
+    let f = fixture_budget(&before, true, false, Arc::new(MemBudget::new(8 << 20)));
+    f.engine_dilates();
+    f.run(MenuOpKind::Dilate, &[]).unwrap();
+    assert_eq!(f.labels(), before.dilated(&[]));
 }
 
 #[test]

@@ -49,7 +49,7 @@ pub struct LabelTile {
 }
 
 impl LabelTile {
-    fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.ids.len() as u64 * 4
     }
 }
@@ -218,7 +218,6 @@ impl MemBudget {
     }
 
     /// Pin or unpin a resident tile. A dirty tile is never evicted.
-    #[cfg(test)]
     pub(crate) fn set_dirty(&self, key: &TileKey, dirty: bool) {
         let mut r = self.lock();
         let r = &mut *r;
@@ -633,6 +632,29 @@ impl LabelStore {
     /// The level-0 tiles holding edits that are not in the file.
     pub fn dirty_tiles(&self) -> Vec<(u32, u32)> {
         self.dirty_set().iter().copied().collect()
+    }
+
+    /// Whether level-0 tile (tx, ty) holds edits that are not in the file (pinned in memory).
+    pub fn is_dirty(&self, tx: u32, ty: u32) -> bool {
+        self.dirty_set().contains(&(tx, ty))
+    }
+
+    /// Bytes more tiles may be pinned (made dirty) before the window's label
+    /// memory cap is reached: pinned tiles are never evicted, so beyond this
+    /// the cap could no longer be kept.
+    pub fn pin_room(&self) -> u64 {
+        self.budget.cap_bytes().saturating_sub(self.budget.dirty_bytes())
+    }
+
+    /// Tiles an edit was written to and then taken back (they equal the file
+    /// again): unpin them, so a refused operation leaves no memory pinned.
+    pub(crate) fn unpin_restored(&self, tiles: &[(u32, u32)]) {
+        let mut dirty = self.dirty_set();
+        for &(tx, ty) in tiles {
+            if dirty.remove(&(tx, ty)) {
+                self.budget.set_dirty(&self.key(0, tx, ty), false);
+            }
+        }
     }
 
     /// Level-0 tile (tx, ty) if it is in memory (every dirty tile is); no read.
