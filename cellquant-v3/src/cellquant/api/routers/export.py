@@ -66,9 +66,11 @@ async def export_excel(session_id: str, include_outliers: bool = False,
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     xlsx_path = export_dir / f"ctcf_results_{timestamp}.xlsx"
     try:
-        import openpyxl  # noqa: F401  (pandas' xlsx writer; not a declared dependency)
+        import openpyxl  # noqa: F401  (pandas' xlsx writer; declared in pyproject and engine-requirements)
     except ImportError as exc:
-        raise HTTPException(503, "Excel export is not available: this engine has no Excel writer (openpyxl). Export as CSV instead.") from exc
+        # A broken installation: say so plainly (the page shows this sentence), with the way out.
+        raise HTTPException(503, "Excel export is not available in this installation (its Excel writer, openpyxl, "
+                                 "is missing). Export as CSV instead, or reinstall CellQuant.") from exc
     sheets = statistics_sheets(export_measurements(session.results_df, statistics))
     write_excel_text_safe(_filter_outliers(session.results_df, include_outliers), xlsx_path, extra=sheets)
 

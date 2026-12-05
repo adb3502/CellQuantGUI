@@ -33,6 +33,7 @@ dask==2026.1.2
 dnspython==2.8.0
 ecdsa==0.19.2
 email-validator==2.3.0
+et-xmlfile==2.0.0
 fastapi==0.128.2
 fastremap==1.17.7
 filelock==3.20.3
@@ -60,6 +61,7 @@ networkx==3.6.1
 numpy==2.4.2
 ome-types==0.6.3
 opencv-python-headless==4.13.0.92
+openpyxl==3.1.5
 packaging==26.0
 pandas==3.0.0
 partd==1.4.2

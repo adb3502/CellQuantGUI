@@ -782,8 +782,21 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 /** An export's bytes from the engine (the engine also keeps its own copy in the output folder). */
 export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST', body?: unknown): Promise<ArrayBuffer> {
 	const res = await engineFetch(path, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-	if (!res.ok) throw new ApiError(res.status, await res.text());
+	if (!res.ok) throw new ApiError(res.status, exportRefusal(res.status, await res.text()));
 	return res.arrayBuffer();
+}
+
+/** What the person reads when an export is refused: the engine's sentence, never raw JSON or a bare code. */
+export function exportRefusal(status: number, text: string): string {
+	try {
+		const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+		if (typeof detail === 'string' && detail.trim()) return detail.trim();
+	} catch {
+		// not JSON: fall through
+	}
+	if (status === 404) return 'there is nothing to export yet';
+	if (status === 503) return 'this export is not available in this installation';
+	return `the engine could not make the file (error ${status})`;
 }
 
 function exportProject(): string | null {

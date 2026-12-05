@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-openpyxl = pytest.importorskip("openpyxl", reason="no Excel writer in this environment (the engine declares none)")
+openpyxl = pytest.importorskip("openpyxl", reason="no Excel writer in this environment (declared, but missing from this venv)")
 load_workbook = openpyxl.load_workbook
 
 from cellquant.api.routers.export import write_excel_text_safe
