@@ -214,7 +214,7 @@ describe('legacy bridge: readable accent buttons', () => {
 		const style = text.slice(Math.max(0, text.indexOf('<style')));
 		for (const m of style.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
 			const body = m[2];
-			if (/background(-color)?:\s*var\(--accent\)/.test(body) && /(^|[^-])color:\s*(white|#fff|#ffffff)/i.test(body)) {
+			if (/background(-color)?:\s*var\(--accent\)/.test(body) && /(^|[^-])color:\s*(white|#fff\b|#ffffff)/i.test(body)) {
 				whiteOnAccent.push(`${file}: ${m[1].trim().replace(/\s+/g, ' ').replace(/:global\((.*)\)/, '$1')}`);
 			}
 		}
