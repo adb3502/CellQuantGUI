@@ -255,10 +255,38 @@ def _start_in_thread(chat, **kwargs):
     raise AssertionError("the turn did not start")
 
 
+def _wait_until(condition, what: str, timeout: float = 10):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+def _hold_tool(monkeypatch, name: str):
+    """Replace tool `name` with one that starts, then waits for `release` before running the real one.
+    Returns (started, release): threading events. The cancel tests synchronise on these, not on sleeps:
+    under load a fixed sleep let the cancel land before the step, or after the tool had finished."""
+    real = TOOLS[name]
+    started, release = threading.Event(), threading.Event()
+
+    async def held(ctx, args):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return await real.run(ctx, args)
+
+    monkeypatch.setitem(TOOLS, name, real.__class__(real.name, real.description, real.input_model, real.kind, held))
+    return started, release
+
+
+def _cancel(chat, conv):
+    assert chat.client.post(f"{API}/ai/chat/{conv.id}/cancel", headers=chat.login("alice")).status_code == 204
+
+
 def test_cancel_stops_turn_and_counts_usage(chat):
     t, out, conv = _start_in_thread(chat, message="x", script=[
         FakeStep(text="never", delay_s=30, failure_usage=Usage(500, 0))])
-    time.sleep(0.3)
+    _wait_until(lambda: chat.provider.requests, "the provider step to start")  # what it used is then billed
     start = time.monotonic()
     assert chat.client.post(f"{API}/ai/chat/{conv.id}/cancel", headers=chat.login("alice")).status_code == 204
     t.join(5)
@@ -269,22 +297,66 @@ def test_cancel_stops_turn_and_counts_usage(chat):
 
 
 def test_cancel_during_a_slow_tool_keeps_transcript_valid(chat, monkeypatch):
-    real = TOOLS["get_current_screen"]
-
-    async def slow(ctx, args):
-        await asyncio.sleep(1.0)
-        return await real.run(ctx, args)
-
-    monkeypatch.setitem(TOOLS, "get_current_screen", real.__class__(real.name, real.description,
-                                                                     real.input_model, real.kind, slow))
+    started, release = _hold_tool(monkeypatch, "get_current_screen")
     t, out, conv = _start_in_thread(chat, message="x", script=[
         FakeStep(tool_calls=[("get_current_screen", {}), ("get_settings", {"scope": "video"})])])
-    time.sleep(0.3)
-    chat.client.post(f"{API}/ai/chat/{conv.id}/cancel", headers=chat.login("alice"))
+    assert started.wait(10), "the slow tool never started"
+    _cancel(chat, conv)
+    release.set()
     t.join(5)
     assert out["events"][-1] == {"type": "done", "stop": "cancelled"}
     results = conv.transcript[-1].tool_results
     assert [r.is_error for r in results] == [False, True]  # the second call never ran
+    ev = chat("again", conversation_id=conv.id, script=[FakeStep(text="ok")])
+    assert ev[-1]["stop"] == "end_turn"
+    sent = chat.provider.requests[-1].transcript
+    assert isinstance(sent[-1], UserTurn) and sent[-1].text.endswith("again") and len(sent[-1].tool_results) == 2
+
+
+def test_cancel_before_the_first_step_bills_nothing_and_forgets_the_turn(chat, monkeypatch):
+    """Stop pressed while the turn is still starting (before any provider call): nothing was used, the
+    turn is cancelled, and the transcript is left as it was, so the next question works."""
+    started, release = threading.Event(), threading.Event()
+    real_reserve = loop.reserve
+
+    async def held_reserve(*args):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return await real_reserve(*args)
+
+    monkeypatch.setattr(loop, "reserve", held_reserve)
+    t, out, conv = _start_in_thread(chat, message="x", script=[FakeStep(text="never", failure_usage=Usage(500, 0))])
+    assert started.wait(10)
+    _cancel(chat, conv)
+    release.set()
+    t.join(5)
+    assert not t.is_alive()
+    assert out["events"][-1] == {"type": "done", "stop": "cancelled"}
+    assert last_request_detail()["outcome"] == "cancelled"
+    assert asyncio.run(units_today(user_id("alice"))) == 0
+    assert conv.transcript == []
+    monkeypatch.setattr(loop, "reserve", real_reserve)
+    chat.provider.script = []
+    assert chat("again", conversation_id=conv.id, script=[FakeStep(text="ok")])[-1]["stop"] == "end_turn"
+    assert isinstance(chat.provider.requests[-1].transcript[-1], UserTurn)
+
+
+def test_cancel_after_the_tools_ran_stops_before_the_next_step(chat, monkeypatch):
+    """Stop pressed while the last tool of a step runs: every call has its result, no further step is
+    made (or billed), and the transcript ends on those results, valid for the next turn."""
+    started, release = _hold_tool(monkeypatch, "get_settings")
+    t, out, conv = _start_in_thread(chat, message="x", script=[
+        FakeStep(tool_calls=[("get_current_screen", {}), ("get_settings", {"scope": "video"})]),
+        FakeStep(text="never sent")])
+    assert started.wait(10)
+    _cancel(chat, conv)
+    release.set()
+    t.join(5)
+    assert out["events"][-1] == {"type": "done", "stop": "cancelled"}
+    assert [r.is_error for r in conv.transcript[-1].tool_results] == [False, False]
+    assert len(chat.provider.requests) == 1  # the second step was never asked for
+    assert asyncio.run(units_today(user_id("alice"))) == 15  # the first step's usage, once
     ev = chat("again", conversation_id=conv.id, script=[FakeStep(text="ok")])
     assert ev[-1]["stop"] == "end_turn"
     sent = chat.provider.requests[-1].transcript
