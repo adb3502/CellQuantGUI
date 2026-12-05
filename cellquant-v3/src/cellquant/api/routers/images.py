@@ -101,7 +101,13 @@ async def get_tile(
 async def get_image_metadata(
     session_id: str, condition: str, base_name: str, channel: str
 ):
-    """Get image dimensions and metadata."""
+    """Get image dimensions and metadata.
+
+    ``dtype`` is the pixel type stored in the file (what the Inspector shows as bit
+    depth); ``working_dtype`` is the type CellQuant measures on, which differs for
+    anything that is not 16-bit (``load_image`` keeps uint16 and converts the rest
+    to float32).
+    """
     session = get_session(session_id)
     src = _resolve_image_path(session, condition, base_name, channel)
 
@@ -111,9 +117,22 @@ async def get_image_metadata(
     return {
         "width": img.shape[1],
         "height": img.shape[0],
-        "dtype": str(img.dtype),
+        "dtype": _stored_dtype(src),
+        "working_dtype": str(img.dtype),
         "tile_size": 256,
     }
+
+
+def _stored_dtype(path: Path) -> str:
+    """The pixel type as stored in the file, read from the header where possible."""
+    if path.suffix.lower() in (".tif", ".tiff"):
+        import tifffile
+
+        with tifffile.TiffFile(path) as tif:
+            return str(tif.series[0].dtype)
+    from skimage import io
+
+    return str(io.imread(str(path)).dtype)
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/raw")

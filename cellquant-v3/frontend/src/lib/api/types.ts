@@ -232,7 +232,10 @@ export interface ImageMetadata {
 	width: number;
 	height: number;
 	n_channels: number;
+	/** The pixel type stored in the file (the Inspector's bit depth). */
 	dtype: string;
+	/** The type CellQuant measures on: uint16 kept, anything else converted to float32. */
+	working_dtype?: string;
 	tile_levels: number;
 }
 
