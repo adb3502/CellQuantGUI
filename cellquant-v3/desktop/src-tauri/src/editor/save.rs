@@ -934,8 +934,11 @@ fn ensure_base_copy(store: &Arc<Store>) {
     let spawned = std::thread::Builder::new().name("editor base copy".into()).spawn(move || {
         let store = copier;
         let made = base_copy::make_copy(&source, &store.prepared.staged_dir);
-        let open = !store.closed.load(Ordering::SeqCst);
         let mut state = store.base_copy();
+        // Read under the copy's lock: a close sets `closed` before it takes this lock to drop the
+        // copy and remove the journal, so a copy is either recorded before the journal goes or not
+        // at all (recorded after, it would start a new journal for an image with nothing unsaved).
+        let open = !store.closed.load(Ordering::SeqCst);
         let moved_on = match made {
             // Still the store's base, and the store still open: keep it.
             Ok(copy) if open && store.labels.fingerprint() == Some(copy.base) => {
