@@ -50,7 +50,8 @@
 				<Panel id="images" title="Images" meta={imagesMeta} fill collapsible>
 					{#if images}{@render images()}{:else}{@render placeholder('The image list')}{/if}
 				</Panel>
-				<Panel id="tools" title="Tools" size={176} min={60} collapsible data-testid="edit-tools">
+				<!-- Sized to show every tool and the Radius line (24 px head + 6 x 24 px tools + the line). -->
+				<Panel id="tools" title="Tools" size={212} min={60} collapsible data-testid="edit-tools">
 					{#if tools}{@render tools()}{:else}{@render placeholder('The tools')}{/if}
 				</Panel>
 				<Panel id="channels" title="Channels" size={180} min={80} collapsible>
