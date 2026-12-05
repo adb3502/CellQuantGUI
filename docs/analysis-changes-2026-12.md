@@ -4,14 +4,28 @@ This note is for the people who use CellQuant's numbers. It covers the
 problems found in how the app measured cells: what the app did before, what it
 does now, which of your past results are affected, and whether to re-run.
 
-**If you never ticked a QC filter, never marked a channel "Mito" and never
-asked for JC-1, your numbers do not change.** We checked this. A standard run
+**Background is now measured away from every segmented cell, including the
+cells that QC or edge removal leaves out (section 12).** This one change
+moves almost everyone's numbers a little, default runs included, because a
+default run removes the cells touching the image edge. On the lab's test
+dataset the median CTCF went up by about 6 %; most of the change is in dim
+cells. Do not mix results from before and after this change in one
+comparison.
+
+**Apart from that background change: if you never ticked a QC filter, never
+marked a channel "Mito" and never asked for JC-1, your numbers do not
+change.** We checked this. A standard run with the old background rule
 (default settings, Cellpose-SAM, no filters ticked) gives exactly the same
 results table and the same masks, to the last digit, before and after these
 changes.
 
 **If you used the mitochondrial ("Mito") correction, your corrected numbers
-change** (section 6). The old correction took too much away.
+change** (section 6). The old correction took too much away. Its "MCF" column
+is now replaced by a mean over the cytoplasm only, `<marker>_MCF_Cyto`
+(section 10).
+
+**New:** a channel can now also be measured inside the nucleus only and in the
+cytoplasm only (section 11). This adds columns; it changes no existing number.
 
 The examples below come from a small artificial test image of ten cells, not
 from real data. They show what kind of change to expect and in which
@@ -67,17 +81,19 @@ runs kept every cell, so their tables are the same as with the box unticked.
 
 **Re-run?** Only if you meant to remove cells of unusual size.
 
-**Removing a cell also changes the cells that stay.** The app measures each
-cell's background from the image around the cells it keeps. A removed cell is
-no longer "a cell", so its pixels count as background for its neighbours. If
-the removed cell was bright, the neighbours' background goes up and their
-CTCF goes down. The automatic background method can even switch to a
-different method. (This was already true of edge cells, and is unchanged; see
-"Needs a decision" below.)
+**Removing a cell used to change the cells that stay.** The app measured each
+cell's background from the image around the cells it kept. A removed cell was
+no longer "a cell", so its pixels counted as background for its neighbours. If
+the removed cell was bright, the neighbours' background went up and their
+CTCF went down. The automatic background method could even switch to a
+different method. This was also true of edge cells. **Fixed in section 12:**
+background is now measured away from every segmented cell, kept or removed.
+The table below shows the old rule.
 
-**Example.** An image with nine cells away from the edge, 9 to 709 pixels.
-With the factor at 1.5 the limits are 1 to 409.5 pixels, so the 709-pixel
-cell is removed. The cells that stay change too:
+**Example (old background rule).** An image with nine cells away from the
+edge, 9 to 709 pixels. With the factor at 1.5 the limits are 1 to 409.5
+pixels, so the 709-pixel cell is removed. Under the old background rule the
+cells that stay changed too (with the new rule they do not; section 12):
 
 |                                   | before (box ticked) | now (box ticked, 1.5) |
 |-----------------------------------|--------------------:|----------------------:|
@@ -139,6 +155,8 @@ the app always segments images one at a time.
 ---
 
 ## 4. "Nuc" and "Cyto" columns hidden in the channel table
+
+*(Superseded on 2026-12-04: the measurements now exist; see section 11.)*
 
 **Before.** The channel table on the Experiment page had two tick-box columns,
 "Nuc" (quantify the nuclear region) and "Cyto" (quantify the cytoplasm, that
@@ -217,8 +235,9 @@ correction. Two new columns show what happened to each cell:
 `<marker>_NuclearSignal` (how much was subtracted) and `mito_corrected` (yes or
 no). A cell with no nucleus found, an image where no nuclei were found, and an
 image whose nuclear channel is missing are marked "not corrected" and named in
-the run log; they are never silently left uncorrected. The "MCF" column still
-divides the corrected value by the whole cell's area (see "Needs a decision").
+the run log; they are never silently left uncorrected. The "MCF" of a
+corrected marker now divides by the cytoplasm area, in a new column
+(section 10).
 
 **Which past results are affected.** Every past run that used the correction:
 the corrected values were too low. Also runs started from the Quantification
@@ -335,6 +354,190 @@ are your own work, not the model's, and the app asks before replacing them.
 
 ---
 
+## 10. Mitochondrial markers: mean intensity over the cytoplasm (`MCF_Cyto`)
+
+**Before.** For a channel marked "Mito", the corrected CTCF is the signal in
+the cytoplasm only (section 6), but its "MCF" (mean corrected fluorescence)
+still divided that by the **whole cell's** area, nucleus included. So the
+"mean" was too low by the share of the cell the nucleus takes up, and cells or
+conditions with bigger nuclei looked dimmer than they are.
+
+**Now.** For a channel marked "Mito" the results table has, in place of
+`<marker>_MCF`:
+
+- `<marker>_CytoArea`: the cytoplasm area, cell area minus nucleus area
+  (pixels);
+- `<marker>_MCF_Cyto`: corrected CTCF divided by that cytoplasm area, the true
+  mean cytoplasmic intensity above background.
+
+`<marker>_MCF` is **no longer written for "Mito" channels** (it stays, as
+before, for every other channel). A cell that was not corrected (no nucleus
+found) or whose nucleus covers the whole cell has these two cells **empty**,
+never 0. The CTCF itself does not change in this step.
+
+**Example, checked by hand.** A cell of 400 pixels (20 × 20) on a background
+of 100; its nucleus 100 pixels (10 × 10) at 500; the rest of the cell, 300
+pixels, at 300. Corrected CTCF = 300 × (300 − 100) = 60,000.
+
+| | value |
+|---|---:|
+| old `MCF` = 60,000 / 400 | 150 |
+| new `MCF_Cyto` = 60,000 / 300 | 200 |
+
+On the test image (cell 1, green marked "Mito"; 197 pixels, nucleus 29):
+CTCF 31,903; old MCF 31,903 / 197 = 161.94; new `MCF_Cyto` 31,903 / 168 = 189.90.
+
+**Which past results are affected.** Every run with a channel marked "Mito"
+(its results table has a `<marker>_NuclearSignal` column; from December 2026
+`results/analysis_runs.json` lists `mitochondrial_markers`). Their MCF of that
+channel divided by the whole cell.
+
+**Re-run?** Only if you use the MCF of a "Mito" channel (you will be re-running
+those for section 6 anyway). **Do not compare** an old `<marker>_MCF` with a
+new `<marker>_MCF_Cyto`: they divide by different areas. A spreadsheet or
+script that reads `<marker>_MCF` for a "Mito" channel must switch to
+`<marker>_MCF_Cyto`.
+
+---
+
+## 11. Nucleus-only and cytoplasm-only measurements per channel
+
+**Before.** The "Nuc" and "Cyto" boxes measured nothing (section 4); every
+channel was measured over the whole cell only.
+
+**Now.** The channel table on the Experiment page has two columns again,
+**Nucleus** ("Measure this channel inside the nucleus") and **Cytoplasm**
+("Measure this channel in the cell outside the nucleus"). Both are **off for
+every channel** until you tick them; they apply to channels ticked "Quant".
+They need a nuclear channel (DAPI / Hoechst): without one they are greyed out
+and the table says why, and the engine refuses such a run with a plain message.
+
+The nuclei come from the same place as for the "Mito" correction: a nuclear
+mask you corrected in the editor for that image, otherwise the automatic
+nuclei pass on the nuclear channel (with the installed Cellpose this is
+Cellpose-SAM; the run record names the model actually used). The whole-cell
+columns do not change. New columns, for a marker with background b:
+
+| column | meaning | written when |
+|---|---|---|
+| `<marker>_Nuc_Area` | nucleus area inside the cell (pixels) | Nucleus or Cytoplasm ticked |
+| `<marker>_Nuc_CTCF` | nuclear signal − nucleus area × b | Nucleus |
+| `<marker>_Nuc_Mean` | Nuc_CTCF / nucleus area | Nucleus |
+| `<marker>_Cyto_Area` | cell area − nucleus area | Cytoplasm |
+| `<marker>_Cyto_CTCF` | cytoplasm signal − cytoplasm area × b | Cytoplasm |
+| `<marker>_Cyto_Mean` | Cyto_CTCF / cytoplasm area | Cytoplasm |
+| `<marker>_NucCyto_Ratio` | Nuc_Mean / Cyto_Mean | both |
+| `has_nucleus` | a nucleus was found in this cell | any |
+
+Rules worth knowing:
+
+- These values are **not cut off at zero**. A negative value means that part
+  of the cell is at or below background; cutting it to zero would push means
+  up. (The whole-cell CTCF keeps its old rule.)
+- A cell **without a nucleus** keeps its row, is tagged `has_nucleus = No`
+  (shown as a flag in the Results table), and has all these values **empty**,
+  never 0. A cell whose nucleus covers it entirely has empty cytoplasm values.
+  The ratio is empty when the cytoplasm mean is not above zero.
+- Two nuclei in one cell are added together; a nucleus lying across two cells
+  gives each cell the part inside it; nuclear pixels outside every cell are
+  ignored.
+- With "Mito" on the same channel, `Cyto_CTCF` equals the corrected CTCF
+  before it is cut off at zero.
+- Outlier flags are still computed on each marker's whole-cell CTCF only.
+- Editing a nuclear mask in the editor marks that image's results out of date;
+  "Update" recomputes it with the edited mask.
+
+**Example, checked by hand** (same cell as in section 10, background 100,
+both boxes ticked): Nuc_CTCF = 100 × (500 − 100) = 40,000, Nuc_Mean 400;
+Cyto_CTCF = 300 × (300 − 100) = 60,000, Cyto_Mean 200; ratio 2.0.
+On the test image (cell 1, red, background 106 by the Voronoi method, nucleus
+29 of 197 pixels): Nuc_CTCF 32,184 (mean 1,109.79), Cyto_CTCF 186,482 (mean
+1,110.01), ratio 0.9998 — the red signal is flat across that cell, as drawn.
+
+**Saved channel settings.** Earlier versions saved "Nuc" ticked on the
+nuclear stain and "Cyto" on brightfield **by default**. Those were never your
+choice, so they are switched off once when the settings are read; the saved
+file then records that this was done, and your later choices are kept.
+
+**Which past results are affected.** None: this is new. If you ticked "Nuc" or
+"Cyto" before, your tables hold whole-cell values (section 4).
+`results/analysis_runs.json` lists `nuclear_quant_markers` and
+`cyto_quant_markers` per run, and `nuclei_source` per image.
+
+---
+
+## 12. Background is measured away from every segmented cell
+
+**Before.** Each cell's background was measured from the image around the
+cells the run **kept**. Cells left out by QC (a ticked filter) or by edge
+removal ("Remove border objects", on by default) were no longer treated as
+cells, so their pixels were used as background for their neighbours. A bright
+removed cell raised its neighbours' background and lowered their CTCF; the
+automatic method could even switch to another method (section 1). Because a
+default run removes the edge cells, this touched almost every run.
+
+**Now.** The app measures background away from **every cell that was
+segmented**, whether it is kept or not, and reports only the kept cells.
+Every background method follows this: the ring around a cell, the Voronoi
+area, the fitted surfaces and the global value never use a pixel of any
+segmented cell, and the automatic method choice counts every segmented cell.
+So removing a cell, by a filter or at the edge, no longer changes the other
+cells' values. A manual background value or a negative-control image is used
+as before.
+
+The segmentation used is the mask as saved, including your corrections in the
+editor, before edge removal and QC.
+
+**Example on the test image** (ten cells; "ctrl / img 01", green channel;
+cell 2 is the neighbour of the large cell 7 that the Area Filter removes):
+
+| | old rule, filter off | old rule, Area Filter on | new rule, filter off | new rule, Area Filter on |
+|---|---:|---:|---:|---:|
+| cells kept | 9 | 8 | 9 | 8 |
+| cell 2: background | 107 | 170.75 | 106 | 106 |
+| cell 2: green CTCF | 57,920 | 41,790 | 58,173 | 58,173 |
+| method chosen by Auto | Voronoi | polynomial surface | Voronoi | Voronoi |
+| mean green CTCF of the image | 80,903 | 49,563 | 80,931 | 52,938 |
+
+With the new rule cell 2 keeps exactly the same values whether the filter is
+on or off. (The image mean still changes with the filter on, because the large
+bright cell 7 is no longer in it, which is what the filter is for.)
+
+**On the lab's test dataset** (6 images, 4,121 cells, default settings,
+masks from the live web app, re-measured with both rules): the background
+changed for 2,485 cells, by a median of −0.12 grey levels (from −12.5 to
++4.0). The CTCF of 1,403 cells changed by more than 1 % and of 888 by more
+than 5 %; these are mostly dim cells, where a small change of background is a
+large share of the signal. The median CTCF went from 5,686 to 6,044 (+6.3 %).
+15 cells changed their outlier flag. Areas, pixel sums and everything else
+about the cells are unchanged.
+
+**Which past results are affected.** Every run made before this version in
+which any cell was left out: by edge removal (on by default) or by a QC
+filter. A run with edge removal and every filter off had nothing left out
+and gives the same numbers under both rules (checked). How to tell:
+
+- `results/analysis_runs.json` now records `"background_scope"` for every
+  quantification run: `"all_objects"` is the new rule, `"kept_cells"` the old
+  one. A run without that entry (or a folder without that file) used the old
+  rule.
+- In the run log, a QC line with any removed cells ("rejected 1" or more,
+  including `border=`) means the old rule moved some neighbours.
+
+**Re-run?** If you will compare those results with new ones, yes: re-run the
+whole experiment with this version. **Do not compare** results measured
+under the old rule with results measured under the new one. Within one old
+experiment, all conditions used the same rule, but conditions where more
+cells were removed (for example more crowded images, with more edge cells)
+were affected more, so a re-run is the safe choice for anything you will
+publish.
+
+Scripts or older copies of the app that send settings without
+`background_scope` get the old rule, so they keep giving the results they
+always gave. The app itself always asks for the new rule.
+
+---
+
 ## The run record (new)
 
 Each output folder now gains **one new file**, `results/analysis_runs.json`.
@@ -352,26 +555,29 @@ overwritten:
   how many cells were segmented, how many passed QC and how many are in the
   results table. An image whose cells were all removed by QC is listed with
   0 measured, so it can be told apart from an image that was never quantified.
+- from 2026-12-04 also: `measurement_rules` (which version of the measurement
+  rules made the numbers), `nuclear_quant_markers` and `cyto_quant_markers`
+  (section 11), and per image `nuclei_source` (`edited_mask`, `automatic` with
+  the model actually used, or `none`).
+- `background_scope`: which background rule the run used (section 12).
 
 It is a plain text file; any text editor can open it.
 
 ---
 
-## Needs a decision (not changed)
+## Decisions (2026-12-04)
 
-- **Should background ignore every segmented object?** Today, cells removed by
-  QC (including edge cells, on every default run) count as background for
+- **Should background ignore every segmented object?** Until this version, cells removed by
+  QC (including edge cells, on every default run) counted as background for
   their neighbours (section 1). Measuring background away from *all*
   segmented objects, and only reporting the kept cells, would make filters
   stop changing the other cells' values. It would change everyone's numbers
   slightly, including default runs, so it needs its own announced change.
-- **What should "MCF" divide by for mitochondria-corrected cells?** Today it is
-  the whole cell's area, while the corrected CTCF is cytoplasm only.
-  Options: keep whole-cell area (current, comparable with uncorrected cells);
-  or use the cytoplasm area (cell minus nucleus), which gives the true mean
-  cytoplasmic intensity.
-- **"Nuc" / "Cyto" region measurements** (section 4): build them, or drop the
-  saved settings.
+  *Decided 2026-12-04: yes. Done in this version: section 12, with a
+  before/after comparison.*
+- *Decided 2026-12-04:* MCF of mitochondria-corrected cells divides by the
+  cytoplasm area (section 10); nucleus / cytoplasm measurements are built
+  (section 11).
 
 "Start Fresh" overwriting masks corrected in the editor is being fixed
 separately.

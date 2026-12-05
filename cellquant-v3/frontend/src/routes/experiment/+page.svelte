@@ -8,6 +8,7 @@
 	import { scanExperiment, configureChannels, setOutputPath, renderUrl, browseFolder, saveChannelRoles, loadChannelRoles } from '$api/client';
 	import type { ChannelRole, ConditionInfo } from '$api/types';
 	import { DEFAULT_CHANNEL_COLORS } from '$api/types';
+	import { regionColumnsBlocked } from '../quantification/request';
 	import { sessionId } from '$stores/session';
 	import {
 		conditions, detection, experimentPath, outputPath,
@@ -247,8 +248,9 @@
 						useForSegmentation: role === 'whole_cell',
 						quantify: role === 'marker',
 						isMitochondrial: false,
-						isNuclearQuant: role === 'nuclear',
-						isCytoQuant: role === 'whole_cell',
+						// Off for every channel: measuring a region is a choice, never a default.
+						isNuclearQuant: false,
+						isCytoQuant: false,
 						excluded: false
 					};
 				});
@@ -343,6 +345,8 @@
 	});
 
 	let channelWarnings = $state<string[]>([]);
+	// Why the Nucleus / Cytoplasm columns cannot be used (no nuclear channel), or null.
+	let regionBlocked = $derived(regionColumnsBlocked(channels));
 	let configSaveMessage = $state('');
 
 
@@ -576,8 +580,8 @@
 									<th class="font-ui" title="Use for Cellpose segmentation">Seg</th>
 									<th class="font-ui" title="Include in quantification">Quant</th>
 									<th class="font-ui" title="Mitochondrial marker: subtract its background-corrected signal inside the nucleus (nuclei found by Cellpose-SAM on the nuclear channel); the amount is in the NuclearSignal column">Mito</th>
-									<!-- "Nuc" / "Cyto" region columns are hidden: no part of the analysis has ever
-									     read them (see docs/analysis-changes-2026-12.md). The saved fields are kept. -->
+									<th class="font-ui" data-col="nucleus" title={`Measure this channel inside the nucleus (nuclei found on the nuclear channel); for channels ticked Quant.${regionBlocked ? ` ${regionBlocked}` : ''}`}>Nucleus</th>
+									<th class="font-ui" data-col="cytoplasm" title={`Measure this channel in the cell outside the nucleus; for channels ticked Quant.${regionBlocked ? ` ${regionBlocked}` : ''}`}>Cytoplasm</th>
 								</tr>
 							</thead>
 							<tbody>
@@ -618,10 +622,23 @@
 											<input type="checkbox" bind:checked={channels[i].isMitochondrial}
 												disabled={ch.role !== 'marker'} onchange={saveChannelConfig} />
 										</td>
+										<td class="td-check">
+											<input type="checkbox" data-col="nucleus" bind:checked={channels[i].isNuclearQuant}
+												disabled={regionBlocked !== null} title={regionBlocked ?? 'Measure this channel inside the nucleus'}
+												onchange={saveChannelConfig} />
+										</td>
+										<td class="td-check">
+											<input type="checkbox" data-col="cytoplasm" bind:checked={channels[i].isCytoQuant}
+												disabled={regionBlocked !== null} title={regionBlocked ?? 'Measure this channel in the cell outside the nucleus'}
+												onchange={saveChannelConfig} />
+										</td>
 									</tr>
 								{/each}
 							</tbody>
 						</table>
+					{#if regionBlocked}
+							<p class="channel-warn font-ui" data-testid="region-blocked">Nucleus / Cytoplasm: {regionBlocked}</p>
+						{/if}
 					{#if channelWarnings.length > 0}
 							<div class="channel-warnings">
 								{#each channelWarnings as warn}

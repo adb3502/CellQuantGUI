@@ -39,6 +39,20 @@ async def start_quantification(req: QuantificationRequest):
         "outlier_threshold": req.outlier_threshold,
         "use_gpu": req.use_gpu,
     }
+    # Only when asked for: a request without them records exactly the old settings.
+    if req.background_scope is not None:
+        quant_params["background_scope"] = req.background_scope
+    for field in ("nuclear_quant_markers", "cyto_quant_markers"):
+        names = list(dict.fromkeys(getattr(req, field)))
+        unknown = [n for n in names if n not in req.marker_names]
+        if unknown:
+            raise HTTPException(400, f"{', '.join(unknown)}: not a marker of this run, so it cannot be "
+                                     "measured in the nucleus or cytoplasm.")
+        if names:
+            quant_params[field] = names
+    if (req.nuclear_quant_markers or req.cyto_quant_markers) and not _nuclear_channel(session):
+        from cellquant.tasks.worker import NO_NUCLEAR_CHANNEL
+        raise HTTPException(400, NO_NUCLEAR_CHANNEL)
 
     task_id = queue.submit(
         session_id=req.session_id,
@@ -47,11 +61,37 @@ async def start_quantification(req: QuantificationRequest):
         queue=queue,
         session=session,
         quant_params=quant_params,
-        # Only the mitochondrial correction loads a model (Cellpose nuclei).
-        gpu=req.use_gpu and bool(req.mitochondrial_markers),
+        # Only finding nuclei loads a model (Cellpose nuclei).
+        gpu=req.use_gpu and _needs_nuclei(quant_params),
     )
 
     return TaskResponse(task_id=task_id)
+
+
+def _needs_nuclei(params: dict) -> bool:
+    return any(params.get(k) for k in ("mitochondrial_markers", "nuclear_quant_markers", "cyto_quant_markers"))
+
+
+def _nuclear_channel(session):
+    """The nuclear channel the worker finds nuclei on (as the worker picks it)."""
+    return (session.channel_config or {}).get("nuclear_suffix") or next(
+        (c.get("nuclear_suffix") for c in (session.conditions or {}).values() if c.get("nuclear_suffix")), None)
+
+
+_REGION_CTCF = ("_Nuc_CTCF", "_Cyto_CTCF")
+
+
+def _json_records(df) -> list:
+    """Rows for a JSON answer: an empty value (NaN, e.g. the nucleus / cytoplasm
+    values of a cell without a nucleus) becomes null, which JSON can carry."""
+    if df.isna().to_numpy().any():
+        df = df.astype(object).where(df.notna(), None)
+    return df.to_dict(orient="records")
+
+
+def _finite(value):
+    value = float(value)
+    return value if math.isfinite(value) else None
 
 
 STATE_UNREADABLE = ("CellQuant cannot tell which images were edited: the editor's state file "
@@ -84,7 +124,7 @@ async def update_quantification(req: UpdateRequest):
         session=session,
         quant_params=params,
         only=only,
-        gpu=bool(params.get("use_gpu", True)) and bool(params.get("mitochondrial_markers")),
+        gpu=bool(params.get("use_gpu", True)) and _needs_nuclei(params),
     )
     return TaskResponse(task_id=task_id)
 
@@ -116,7 +156,7 @@ async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000)
         total_rows=total_rows,
         total_pages=total_pages,
         columns=list(df.columns),
-        data=page_df.to_dict(orient="records"),
+        data=_json_records(page_df),
     )
 
 
@@ -148,7 +188,7 @@ async def get_chart_data(session_id: str):
 
     return {
         "columns": list(chart_df.columns),
-        "data": chart_df.to_dict(orient="records"),
+        "data": _json_records(chart_df),
         "total_rows": len(chart_df),
     }
 
@@ -171,7 +211,8 @@ async def get_summary(session_id: str):
 
     for cond in df["Condition"].unique():
         cond_df = df[df["Condition"] == cond]
-        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF")]
+        # Whole-cell CTCF per marker (the nucleus / cytoplasm columns are not markers)
+        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF") and not c.endswith(_REGION_CTCF)]
 
         stats = {
             "condition": cond,
@@ -180,9 +221,9 @@ async def get_summary(session_id: str):
         }
         for col in ctcf_cols:
             marker = col.replace("_CTCF", "")
-            stats[f"{marker}_mean"] = float(cond_df[col].mean())
-            stats[f"{marker}_std"] = float(cond_df[col].std())
-            stats[f"{marker}_median"] = float(cond_df[col].median())
+            stats[f"{marker}_mean"] = _finite(cond_df[col].mean())
+            stats[f"{marker}_std"] = _finite(cond_df[col].std())
+            stats[f"{marker}_median"] = _finite(cond_df[col].median())
 
         per_condition.append(stats)
 
@@ -215,8 +256,8 @@ async def get_qc_summary(session_id: str):
     summary_df = hierarchical_summary(df, fov_df)
 
     return QCSummaryResponse(
-        summary=summary_df.to_dict(orient="records") if len(summary_df) > 0 else [],
-        fov_data=fov_df.to_dict(orient="records") if len(fov_df) > 0 else [],
+        summary=_json_records(summary_df) if len(summary_df) > 0 else [],
+        fov_data=_json_records(fov_df) if len(fov_df) > 0 else [],
     )
 
 

@@ -1,7 +1,7 @@
 """Pydantic schemas for quantification endpoints."""
 
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 
 class QCFilterParams(BaseModel):
@@ -52,6 +52,15 @@ class QuantificationRequest(BaseModel):
     manual_background_value: Optional[float] = None
     outlier_threshold: float = 3.5
     use_gpu: bool = True
+    # Markers (names from marker_names) also measured inside the nucleus /
+    # in the cytoplasm. Omitted or empty: none (older clients unchanged).
+    nuclear_quant_markers: List[str] = []
+    cyto_quant_markers: List[str] = []
+    # Which pixels may be background: "all_objects" = away from every
+    # segmented object, kept or removed by edge removal / QC (what the app
+    # sends); "kept_cells" = away from the kept cells only. Omitted: the old
+    # rule, "kept_cells", and the request's recorded settings stay as before.
+    background_scope: Optional[Literal["all_objects", "kept_cells"]] = None
 
 
 class UpdateRequest(BaseModel):

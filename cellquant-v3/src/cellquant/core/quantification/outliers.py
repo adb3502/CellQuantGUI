@@ -51,6 +51,9 @@ def mad_outlier_detection(
     return np.abs(modified_z) > threshold
 
 
+REGION_CTCF_SUFFIXES = ("_Nuc_CTCF", "_Cyto_CTCF")
+
+
 def flag_outliers_in_dataframe(
     df: pd.DataFrame,
     ctcf_columns: Optional[List[str]] = None,
@@ -76,7 +79,9 @@ def flag_outliers_in_dataframe(
         return df
 
     if ctcf_columns is None:
-        ctcf_columns = [c for c in df.columns if c.endswith("_CTCF")]
+        # Each marker's whole-cell CTCF; the nucleus / cytoplasm columns
+        # ({marker}_Nuc_CTCF, {marker}_Cyto_CTCF) are not markers of their own.
+        ctcf_columns = [c for c in df.columns if c.endswith("_CTCF") and not c.endswith(REGION_CTCF_SUFFIXES)]
 
     # Area outliers (per condition)
     df["is_outlier_area"] = False

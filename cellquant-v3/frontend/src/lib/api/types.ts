@@ -64,8 +64,8 @@ export interface ChannelRole {
 	useForSegmentation: boolean;
 	quantify: boolean;
 	isMitochondrial: boolean;
-	isNuclearQuant: boolean;   // quantify nuclear channel (for nuclear intensity)
-	isCytoQuant: boolean;      // quantify cyto-only region (whole cell - nuclear)
+	isNuclearQuant: boolean;   // also measure this channel inside the nucleus ({marker}_Nuc_*)
+	isCytoQuant: boolean;      // also measure it in the cell outside the nucleus ({marker}_Cyto_*)
 	excluded: boolean;
 }
 
@@ -159,6 +159,11 @@ export interface QuantificationParams {
 	outlier_threshold?: number;
 	/** The Segmentation page's "Use GPU" box: used by the nuclei pass of the mito correction. */
 	use_gpu?: boolean;
+	/** Markers also measured inside the nucleus / in the cytoplasm (channel table; need a nuclear channel). */
+	nuclear_quant_markers?: string[];
+	cyto_quant_markers?: string[];
+	/** Background away from every segmented object ('all_objects', what the app sends) or the kept cells only (omitted). */
+	background_scope?: 'all_objects' | 'kept_cells';
 }
 
 export interface ResultsPage {

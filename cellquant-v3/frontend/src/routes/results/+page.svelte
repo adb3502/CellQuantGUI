@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { BarChart3, FileSpreadsheet, FileText, AlertTriangle, Grid3x3 } from 'lucide-svelte';
 	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel } from '$api/client';
+	import { flagColumnsOf, isFlagColumn, isFlagged } from './flags';
 	import { sessionId } from '$stores/session';
 	import { resultsPage, quantSummary, qcSummary } from '$stores/quantification';
 	import ChartCard from '$components/charts/ChartCard.svelte';
@@ -79,11 +80,9 @@
 	let bgView = $state<BgView>('distribution');
 
 	// Detect quality flag columns (table view)
-	let flagColumns = $derived(tableColumns.filter(c =>
-		c.startsWith('is_outlier_') || c === 'is_saturated' || c === 'is_dim' || c === 'low_confidence_background'
-	));
+	let flagColumns = $derived(flagColumnsOf(tableColumns));
 	let hasFlaggedRows = $derived(tableRows.some(r =>
-		flagColumns.some(c => r[c] === true)
+		flagColumns.some(c => isFlagged(c, r[c]))
 	));
 
 	const tabs: { id: TabId; label: string }[] = [
@@ -182,11 +181,7 @@
 	}
 
 	function isFlaggedRow(row: Record<string, unknown>): boolean {
-		return flagColumns.some(c => row[c] === true);
-	}
-
-	function isFlagColumn(col: string): boolean {
-		return col.startsWith('is_outlier_') || col === 'is_saturated' || col === 'is_dim';
+		return flagColumns.some(c => isFlagged(c, row[c]));
 	}
 
 	type DistributionGroup = { label: string; values: number[]; n: number; xPos: number; color: string };
@@ -833,7 +828,7 @@
 								{#if showFlagged || !isFlaggedRow(row)}
 									<tr class:flagged-row={isFlaggedRow(row)}>
 										{#each tableColumns as col}
-											<td class="font-mono" class:flag-cell={isFlagColumn(col) && row[col] === true}>
+											<td class="font-mono" class:flag-cell={isFlagColumn(col) && isFlagged(col, row[col])}>
 												{formatValue(row[col])}
 											</td>
 										{/each}

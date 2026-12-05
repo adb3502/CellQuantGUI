@@ -8,6 +8,12 @@ Cellpose-SAM replaced by a deterministic stub (no GPU, no model).
 
 To rewrite it (only ever from unmodified code):
     set CELLQUANT_WRITE_ANALYSIS_REFERENCE=1 and run this file.
+
+quant_all_objects.parquet is the second reference (plan 2026-12-04, Task 2):
+the same request with background_scope "all_objects" (what the app sends),
+written by the commit that introduced it. It is written only with
+CELLQUANT_WRITE_ALL_OBJECTS_REFERENCE=1; the first reference is never touched
+by that.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from tests import analysis_synthetic as syn
 
 REFERENCE = Path(__file__).parent / "fixtures" / "analysis_reference"
 WRITE = os.environ.get("CELLQUANT_WRITE_ANALYSIS_REFERENCE") == "1"
+WRITE_ALL_OBJECTS = os.environ.get("CELLQUANT_WRITE_ALL_OBJECTS_REFERENCE") == "1"
 
 
 @pytest.fixture
@@ -31,9 +38,9 @@ def dataset(tmp_path):
     return syn.write_dataset(root), tmp_path / "my data_output"
 
 
-def _check_table(actual: pd.DataFrame, name: str):
+def _check_table(actual: pd.DataFrame, name: str, write: bool = None):
     path = REFERENCE / name
-    if WRITE:
+    if WRITE if write is None else write:
         REFERENCE.mkdir(parents=True, exist_ok=True)
         actual.to_parquet(path, index=False)
     expected = pd.read_parquet(path)
@@ -45,6 +52,14 @@ def test_default_quantification_is_unchanged(dataset):
     actual = syn.run_quant(conditions, out, dict(syn.LEGACY_QUANT_PAGE_REQUEST))
     assert len(actual) > 0
     _check_table(actual, "quant_default.parquet")
+
+
+def test_all_objects_quantification_is_unchanged(dataset):
+    """The new default rule (background away from every segmented object)."""
+    conditions, out = dataset
+    actual = syn.run_quant(conditions, out, {**syn.LEGACY_QUANT_PAGE_REQUEST, "background_scope": "all_objects"})
+    assert len(actual) > 0
+    _check_table(actual, "quant_all_objects.parquet", write=WRITE_ALL_OBJECTS)
 
 
 def test_the_segmentation_pages_old_default_body_gives_the_same_table(dataset):
