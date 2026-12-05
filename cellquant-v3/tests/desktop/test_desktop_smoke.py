@@ -1727,7 +1727,7 @@ def test_quantification_reads_the_edited_mask(app, project):
     rows = results[(results["Condition"] == condition) & (results["ImageSet"] == base)]
     assert len(rows) > 0 and cell not in set(rows["CellID"].astype(int)), f"CellID {cell} is still in {condition}/{base}"
     manifest = json.loads((project.output / "results" / "per_image" / "manifest.json").read_text(encoding="utf-8"))
-    fp, st = manifest[condition][base]["mask_fp"], os.stat(mask_file)
+    fp, st = manifest["images"][condition][base]["mask_fp"], os.stat(mask_file)  # layout: tasks/frames.py
     assert (fp["size"], fp["mtime_ns"]) == (st.st_size, st.st_mtime_ns), "the rows were computed from the edited file"
     assert page.console_errors() == []
 
