@@ -19,10 +19,12 @@ export const FLAG_DIMMED = 4;
 export const FLAG_HIDDEN = 8;
 
 /**
- * Tile bytes one frame may upload to the GPU. A zoom across a pyramid level
- * makes dozens of tiles visible at once; uploading them all in one frame
- * stalled it for tens of ms. The rest wait for the next frames, and the
- * coarser level already on the GPU is drawn in their place meanwhile.
+ * Tile bytes one frame may upload to the GPU (at least one tile always goes).
+ * A zoom across a pyramid level can make dozens of tiles visible at once; the
+ * rest wait for the next frames, and the coarser level already on the GPU is
+ * drawn in their place meanwhile. Measured at 16k: 3.5 MB in one frame cost
+ * under 3 ms of draw time, so this is a bound, not the fix for the dropped
+ * frames there (those were the tile IPC: see EditorCanvas `BATCH`).
  */
 export const UPLOAD_BUDGET_BYTES = 4 * 1024 * 1024;
 
@@ -68,6 +70,8 @@ export class EditorRenderer {
 	lastDrawComplete = false;
 	/** The last draw left tiles it could have drawn un-uploaded (the frame's budget ran out): draw again. */
 	uploadsDeferred = false;
+	/** Tile bytes the last draw uploaded (perf marks). */
+	lastUploadBytes = 0;
 	private uploadBudget = UPLOAD_BUDGET_BYTES;
 
 	private gl: WebGL2RenderingContext | null;
@@ -283,6 +287,7 @@ export class EditorRenderer {
 		this.lastDrawComplete = false;
 		this.uploadsDeferred = false;
 		this.uploadBudget = UPLOAD_BUDGET_BYTES;
+		this.lastUploadBytes = 0;
 		if (!gl) return;
 		this.frame++;
 		gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -421,9 +426,11 @@ export class EditorRenderer {
 			let gpu = this.tiles.get(key);
 			if (!gpu) {
 				const t = this.source(key);
-				// Within the frame's upload budget; the coarsest level always (else nothing is drawn).
-				if (t && (t.data.byteLength <= this.uploadBudget || l === levels - 1)) {
+				// Within the frame's upload budget, and at least one tile a frame (a tile larger than the
+				// budget must still go up); the coarsest level always (else nothing is drawn).
+				if (t && (t.data.byteLength <= this.uploadBudget || this.lastUploadBytes === 0 || l === levels - 1)) {
 					this.uploadBudget -= t.data.byteLength;
+					this.lastUploadBytes += t.data.byteLength;
 					this.upload(t);
 					gpu = this.tiles.get(key);
 				} else if (t) {

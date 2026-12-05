@@ -23,6 +23,10 @@ export interface PerfRecord {
 	phases?: Record<string, number | string>[];
 	/** How long each frame's draw calls took (ms), parallel to `frames`. */
 	drawMs?: number[];
+	/** Tile bytes each frame uploaded to the GPU, parallel to `frames`. */
+	uploadBytes?: number[];
+	/** Tile batches: `t` sent, `ms` until the answer, `handle` ms in JS, `mb` received. */
+	tileBatches?: { t: number; ms: number; handle: number; mb: number }[];
 }
 
 export interface EditorHooks {
@@ -76,18 +80,25 @@ export function markInput(name: string, t: number = performance.now()): void {
 }
 
 /** A frame was drawn: it started at `start` (default now) and its draw calls ended now. */
-export function markFrame(start?: number): void {
+export function markFrame(start?: number, uploadedBytes = 0): void {
 	const r = record();
 	if (!r) return;
 	const now = performance.now();
 	const t = start ?? now;
 	r.frames.push(t);
 	(r.drawMs ??= []).push(now - t);
+	(r.uploadBytes ??= []).push(uploadedBytes);
 	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: t - p.t, t: p.t });
 	if (pendingPhases.length) {
 		r.phases ??= [];
 		for (const p of pendingPhases.splice(0)) r.phases.push({ ...p, frame: t, drawn: now });
 	}
+}
+
+/** A tile batch landed (perf mode). */
+export function markTileBatch(t: number, ms: number, handle: number, mb: number): void {
+	const r = record();
+	if (r) (r.tileBatches ??= []).push({ t, ms, handle, mb });
 }
 
 /** Every visible tile at the target level has been drawn for the current image. */

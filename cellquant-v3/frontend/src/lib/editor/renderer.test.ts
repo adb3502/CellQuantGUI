@@ -176,3 +176,27 @@ describe('EditorRenderer upload budget', () => {
 		expect(r.has(tileKey(1, 2, 0, 0))).toBe(true); // drawn in the waiting tiles' place from the first frame
 	});
 });
+
+describe('EditorRenderer upload budget, large tiles', () => {
+	it('a tile larger than the budget still goes up, one a frame, and the draw completes', () => {
+		const { gl } = fakeGl();
+		const r = new EditorRenderer(canvasWith(gl));
+		const big: OpenInfo = { ...info, width: 1024, height: 1024, levels: 2 };
+		const side = Math.ceil(Math.sqrt(UPLOAD_BUDGET_BYTES / 2)) + 64; // u16: more bytes than the budget
+		const tile = (level: number, tx: number, ty: number): Tile => ({
+			layer: 1, level, tx, ty, w: side, h: side, apron: 0, data: new Uint16Array(side * side)
+		});
+		const source = new Map<string, Tile>();
+		for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) source.set(tileKey(1, 0, tx, ty), tile(0, tx, ty));
+		source.set(tileKey(1, 1, 0, 0), tile(1, 0, 0));
+		r.setTileSource((k) => source.get(k));
+		r.setImage(big);
+		r.setDisplay(defaultDisplay(big));
+		const v = { cx: 512, cy: 512, zoom: 1, width: 1024, height: 1024 };
+		let frames = 0;
+		do r.draw(v);
+		while (r.uploadsDeferred && ++frames < 20);
+		expect(frames).toBeLessThan(20);
+		for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) expect(r.has(tileKey(1, 0, tx, ty))).toBe(true);
+	});
+});

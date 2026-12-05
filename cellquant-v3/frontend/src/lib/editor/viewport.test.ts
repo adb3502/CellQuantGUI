@@ -3,6 +3,8 @@ import {
 	centreOnBox,
 	clientToDevice,
 	tilesForView,
+	takeBatches,
+	tilesToFetch,
 	fit,
 	imageToScreen,
 	levelFor,
@@ -14,6 +16,7 @@ import {
 	zoomAt,
 	type Viewport
 } from './viewport';
+import type { TileReq } from './protocol';
 
 const view = (over: Partial<Viewport> = {}): Viewport => ({ cx: 0, cy: 0, zoom: 1, width: 800, height: 600, ...over });
 
@@ -144,5 +147,29 @@ describe('clientToDevice', () => {
 		expect(clientToDevice(210, 170, rect, 600, 300)).toEqual([300, 150]);
 		expect(clientToDevice(5, 6, { left: 0, top: 0, width: 0, height: 0 }, 10, 10)).toEqual([5, 6]);
 		Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+	});
+});
+
+describe('tilesToFetch', () => {
+	const req = (level: number, tx = 0): TileReq => ({ layer: 1, level, tx, ty: 0 });
+	const needed = [req(4), req(2, 0), req(2, 1), req(2, 2)];
+
+	it('fetches what is not held', () => {
+		expect(tilesToFetch(needed, (_, i) => i === 1, false, 4)).toEqual([req(4), req(2, 1), req(2, 2)]);
+	});
+
+	it('only the coarsest level while the zoom is still changing', () => {
+		expect(tilesToFetch(needed, () => false, true, 4)).toEqual([req(4)]);
+		expect(tilesToFetch(needed, (r) => r.level === 4, true, 4)).toEqual([]);
+	});
+});
+
+describe('takeBatches', () => {
+	it('batches of the size, no more than the free slots', () => {
+		const r = [1, 2, 3, 4, 5, 6, 7];
+		expect(takeBatches(r, 3, 1)).toEqual([[1, 2, 3]]);
+		expect(takeBatches(r, 3, 5)).toEqual([[1, 2, 3], [4, 5, 6], [7]]);
+		expect(takeBatches(r, 3, 0)).toEqual([]);
+		expect(takeBatches([], 3, 2)).toEqual([]);
 	});
 });

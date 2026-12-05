@@ -24,7 +24,7 @@
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
 	import { carryDisplay, centreOnCell, takePreloaded } from '$lib/editor/nav';
-	import { installEditorHooks, markFrame, markInput, markPhases, markTilesComplete } from '$lib/editor/perf';
+	import { installEditorHooks, markFrame, markInput, markPhases, markTileBatch, markTilesComplete } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -69,6 +69,8 @@
 		panBy,
 		screenToImage,
 		tilesForView,
+		takeBatches,
+		tilesToFetch,
 		zoomAt,
 		type Viewport
 	} from '$lib/editor/viewport';
@@ -95,7 +97,28 @@
 	} = $props();
 
 	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
-	const BATCH = 8;
+	/**
+	 * Tiles per IPC call. A large binary answer stalls the webview while it
+	 * is handed over (about 40 ms for 5 MB at 16k, outside JS, so frames were
+	 * dropped); two tiles (about 1.5 MB) pass within a frame.
+	 */
+	const BATCH = 2;
+	/**
+	 * While the zoom keeps changing, only the coarsest level is fetched: each
+	 * wheel step can show a new pyramid level, and streaming every level the
+	 * zoom passes through (megabytes of tiles over IPC) dropped frames at fit
+	 * on a 16k image. The tiles of the level the zoom settles on are fetched
+	 * this long after its last change; the coarser tiles already held are
+	 * drawn meanwhile.
+	 */
+	const ZOOM_SETTLE_MS = 120;
+	/**
+	 * Tile batches in flight at once. Every batch the view needed used to go
+	 * out together (48 tiles, ~40 MB, after a zoom at fit), and their answers
+	 * landed in a burst. The next batch goes when one lands.
+	 */
+	const MAX_BATCHES_IN_FLIGHT = 2;
+	let flights = { gen: -1, n: 0 };
 	/** A press that moves less than this (CSS pixels) is a click. */
 	const CLICK_SLOP = 4;
 	const ZOOM_STEP = 1.25;
@@ -117,6 +140,8 @@
 	let generation = 0;
 	let needsFit = false;
 	let drawQueued = false;
+	let zoomChangedAt = -Infinity;
+	let settleTimer: ReturnType<typeof setTimeout> | null = null;
 	let tilesMarked = false;
 	/** A tile load failed for this image: stop asking until it is opened again. */
 	let loadFailed = false;
@@ -162,7 +187,7 @@
 		const start = performance.now();
 		renderer.draw(view);
 		drawOverlay();
-		markFrame(start);
+		markFrame(start, renderer.lastUploadBytes);
 		// Tiles left for the next frames by the per-frame upload budget.
 		if (renderer.uploadsDeferred) requestDraw();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
@@ -174,6 +199,7 @@
 	}
 
 	function setView(v: Viewport) {
+		if (v.zoom !== view.zoom) zoomChangedAt = performance.now();
 		view = v;
 		editor.update((s) => ({ ...s, viewport: v }));
 		requestDraw();
@@ -197,8 +223,17 @@
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
-		const reqs: TileReq[] = needed.filter((_, i) => !tileCache.has(keys[i]) && !inflight.has(keys[i]));
-		for (let i = 0; i < reqs.length; i += BATCH) load(reqs.slice(i, i + BATCH));
+		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS;
+		if (settling && settleTimer === null) {
+			settleTimer = setTimeout(() => {
+				settleTimer = null;
+				requestTiles();
+				requestDraw();
+			}, ZOOM_SETTLE_MS);
+		}
+		const reqs = tilesToFetch(needed, (_, i) => tileCache.has(keys[i]) || inflight.has(keys[i]), settling, info.levels - 1);
+		const busy = flights.gen === generation ? flights.n : 0;
+		for (const batch of takeBatches(reqs, BATCH, MAX_BATCHES_IN_FLIGHT - busy)) load(batch);
 	}
 
 	function load(reqs: TileReq[]) {
@@ -207,9 +242,13 @@
 		const h = handle!;
 		const keys = reqs.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		keys.forEach((k) => inflight.add(k));
+		if (flights.gen !== gen) flights = { gen, n: 0 };
+		flights.n++;
+		const sent = performance.now();
 		fetchTiles(h, reqs)
 			.then((batch) => {
 				if (gen !== generation) return;
+				const landed = performance.now();
 				// Indices first: the tiles below may use them.
 				addIndexPairs(batch.newIndices);
 				for (const t of batch.tiles) {
@@ -220,6 +259,8 @@
 					// frames that draw it, within their budget, not all in this callback.
 					if (renderer?.has(key)) renderer.upload(t);
 				}
+				const mb = batch.tiles.reduce((n, t) => n + t.data.byteLength, 0) / 1048576;
+				markTileBatch(sent, landed - sent, performance.now() - landed, mb);
 				requestDraw();
 			})
 			.catch((e) => {
@@ -228,7 +269,11 @@
 				report(e, 'Could not load the image');
 			})
 			.finally(() => {
-				if (gen === generation) keys.forEach((k) => inflight.delete(k));
+				if (flights.gen === gen) flights.n--;
+				if (gen === generation) {
+					keys.forEach((k) => inflight.delete(k));
+					requestDraw(); // the next batch, if the view still needs tiles
+				}
 			});
 	}
 
@@ -1103,6 +1148,7 @@
 	});
 
 	onDestroy(() => {
+		if (settleTimer !== null) clearTimeout(settleTimer);
 		generation++;
 		const lastKey = openKey;
 		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands
