@@ -104,9 +104,12 @@ export interface FigureMetrics {
 	margin: { l: number; r: number; t: number; b: number };
 }
 
-/** The app's UI face on screen (bundled, offline). */
-export const SCREEN_FONT = "'Source Sans 3 Variable', 'Segoe UI', system-ui, sans-serif";
-/** Exports use the journal faces: present on every reader's machine, editable in Illustrator. */
+/**
+ * Figures use the journal faces on screen and in exports alike (present on every reader's
+ * machine, editable in Illustrator), so the interactive charts match the Prism figures; the
+ * app's own face is only a fallback.
+ */
+export const SCREEN_FONT = "Arial, Helvetica, 'Source Sans 3 Variable', sans-serif";
 export const PRINT_FONT = 'Arial, Helvetica, sans-serif';
 
 export const SCREEN_METRICS: FigureMetrics = {

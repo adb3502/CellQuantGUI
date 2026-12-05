@@ -28,6 +28,8 @@
 	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
 	import JobProgress from '$lib/components/workspace/JobProgress.svelte';
 	import { conditionPrefs, conditionSetKey, viewOf } from '$lib/components/charts/figure/conditions';
+	import { figureStyle } from '$lib/components/charts/figure/prefs';
+	import { resolvePalette } from '$lib/components/charts/figure/palettes';
 
 	let running = $state(false);
 	let wsProgress = $state(0);
@@ -147,7 +149,7 @@
 	// Bars on a 0-100 % scale (a share is read against the whole, not against the largest bar),
 	// in the conditions' shared order and colours (reference first, in the neutral).
 	const sbNames = $derived($sabetagalSummary.map((r) => String(r.Condition)));
-	const sbView = $derived(viewOf(sbNames, $conditionPrefs[conditionSetKey(sbNames)], 'dark'));
+	const sbView = $derived(viewOf(sbNames, $conditionPrefs[conditionSetKey(sbNames)], 'dark', resolvePalette($figureStyle.palette, sbNames)));
 	const sbRows = $derived([...$sabetagalSummary].sort((a, b) => sbView.order.indexOf(String(a.Condition)) - sbView.order.indexOf(String(b.Condition))));
 
 	useContextBar(contextBar);

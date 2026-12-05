@@ -5,13 +5,13 @@
  *   vehicle, control, untreated, mock, WT, NT, scrambled...) unless the person picked one.
  * - The rest follow in natural order ("Dose 2" before "Dose 10"), or the order the person
  *   dragged them into.
- * - The reference is drawn in a neutral grey; treatments take the categorical palette in a
- *   fixed slot order assigned by name, so dragging never repaints a condition.
+ * - The reference takes the palette's reference colour; treatments take its slots in a fixed
+ *   order assigned by name, so dragging never repaints a condition (palettes.ts).
  * - Both choices persist per login, keyed by the set of condition names (lib/shell/persist).
  */
 import { derived, type Readable } from 'svelte/store';
 import { persisted } from '$lib/shell/persist';
-import { figureColors, type FigureMode } from './theme';
+import { colourConditions, type FigureMode, type PaletteId } from './palettes';
 
 const REFERENCE_PATTERNS: RegExp[] = [
 	/^(dmso|vehicle|veh|ctrl|ctl|control|untreated|untr|mock|wt|wild[\s_-]?type|nt|non[\s_-]?targeting|scrambled?|scr|basal|baseline|pbs|naive|sham|empty[\s_-]?vector|ev|0)$/i,
@@ -71,17 +71,14 @@ export function orderConditions(names: string[], prefs?: ConditionPrefs): string
 }
 
 /**
- * A colour per condition: the reference in the neutral, each treatment in the palette slot
- * of its rank in natural name order (stable under drag, under filtering, across charts).
- * Past the eight validated slots a condition takes the neutral too; its label carries it.
+ * A colour per condition: the reference in the palette's reference colour, each treatment in the
+ * slot of its rank in natural name order (stable under drag, under filtering, across charts);
+ * an ordered palette (viridis) colours by position in `order` instead. Past the palette's slots
+ * a condition takes the neutral overflow grey; its label carries it.
  */
-export function conditionColors(names: string[], reference: string | null, mode: FigureMode): Map<string, string> {
-	const pal = figureColors(mode);
-	const treatments = [...new Set(names)].filter((n) => n !== reference).sort(naturalCompare);
-	const out = new Map<string, string>();
-	if (reference !== null && names.includes(reference)) out.set(reference, pal.reference);
-	treatments.forEach((n, i) => out.set(n, pal.series[i] ?? pal.overflow));
-	return out;
+export function conditionColors(names: string[], reference: string | null, mode: FigureMode, palette: PaletteId = 'classic', order?: string[]): Map<string, string> {
+	const unique = [...new Set(names)];
+	return colourConditions(order ?? orderConditions(unique, { order: [], reference: reference ?? '' }), [...unique].sort(naturalCompare), reference, palette, mode).fill;
 }
 
 /** The key one experiment's preferences live under: its condition names, sorted. */
@@ -115,11 +112,12 @@ export interface ConditionView {
 }
 
 /** Order, reference and colours of `names` for one display mode, live with the stored prefs. */
-export function conditionView(names: Readable<string[]>, mode: FigureMode): Readable<ConditionView> {
-	return derived([names, conditionPrefs], ([$names, $prefs]) => viewOf($names, $prefs[conditionSetKey($names)], mode));
+export function conditionView(names: Readable<string[]>, mode: FigureMode, palette: PaletteId = 'classic'): Readable<ConditionView> {
+	return derived([names, conditionPrefs], ([$names, $prefs]) => viewOf($names, $prefs[conditionSetKey($names)], mode, palette));
 }
 
-export function viewOf(names: string[], prefs: ConditionPrefs | undefined, mode: FigureMode): ConditionView {
+export function viewOf(names: string[], prefs: ConditionPrefs | undefined, mode: FigureMode, palette: PaletteId = 'classic'): ConditionView {
 	const reference = resolveReference(names, prefs);
-	return { order: orderConditions(names, prefs), reference, colors: conditionColors(names, reference, mode) };
+	const order = orderConditions(names, prefs);
+	return { order, reference, colors: conditionColors(names, reference, mode, palette, order) };
 }

@@ -1,44 +1,43 @@
 <script lang="ts">
 	/**
-	 * Results' Summary by condition: the engine's hierarchical summary (cells -> fields ->
-	 * conditions) for the metric the chart shows, in the chart's order and colours, so the bar on
-	 * the chart and the row here are the same number. Rows can be dragged (or moved with
-	 * Alt+Up/Down) to reorder the conditions everywhere.
+	 * Results' Summary by condition: the statistic the chart draws (mean ± SEM of cells, mean ±
+	 * SD, a 95% CI, median and IQR, or for the SuperPlot the mean ± SEM of field medians),
+	 * computed by the same function as the chart, in the chart's order and colours, so the line on
+	 * the chart and the row here are the same number. The header says which statistic it is.
+	 * Rows can be dragged (or moved with Alt+Up/Down) to reorder the conditions everywhere.
 	 */
 	import { GripVertical } from 'lucide-svelte';
 	import Panel from '$lib/ui/Panel.svelte';
-	import { formatMeanError, formatPercent, metricName, metricUnit } from '$lib/components/charts/figure/format';
+	import { formatPercent } from '$lib/components/charts/figure/format';
 	import { moveCondition } from '$lib/components/charts/figure/conditions';
+	import type { SummaryTable } from '$lib/components/charts/figure/summary';
 
 	let {
-		rows,
-		metric,
+		table,
+		valueTitle,
 		order,
 		reference,
 		colors,
 		onorder
 	}: {
-		rows: Record<string, unknown>[];
-		/** The chart's column, e.g. "Mito_CTCF": the table shows that marker. */
-		metric: string;
+		table: SummaryTable | null;
+		/** The value's axis title with its unit: "Mito CTCF (a.u.)". */
+		valueTitle: string;
 		order: string[];
 		reference: string | null;
 		colors: Map<string, string>;
 		onorder: (order: string[]) => void;
 	} = $props();
 
-	const marker = $derived(metric.replace(/_CTCF$/, ''));
 	const shown = $derived.by(() => {
-		const mine = rows.filter((r) => String(r.Marker ?? '') === marker);
-		const list = mine.length ? mine : rows.filter((r, i, a) => a.findIndex((x) => x.Condition === r.Condition) === i);
-		const rank = (r: Record<string, unknown>) => {
-			const i = order.indexOf(String(r.Condition));
+		const rows = table?.rows ?? [];
+		const rank = (n: string) => {
+			const i = order.indexOf(n);
 			return i < 0 ? Infinity : i;
 		};
-		return [...list].sort((a, b) => rank(a) - rank(b));
+		return [...rows].sort((a, b) => rank(a.name) - rank(b.name));
 	});
-	const unit = $derived(metricUnit(metric));
-	const num = (v: unknown) => (typeof v === 'number' ? v : Number(v));
+	const cvOf = $derived(table?.statistic === 'fields-sem' ? 'field medians' : 'cells');
 
 	let dragging = $state<string | null>(null);
 	let over = $state<string | null>(null);
@@ -62,7 +61,7 @@
 	}
 </script>
 
-<Panel id="summary" title="Summary by condition" size={150} min={70} collapsible meta="Mean of field medians ± SEM" data-testid="results-summary">
+<Panel id="summary" title="Summary by condition" size={150} min={70} collapsible meta={table?.label ?? ''} data-testid="results-summary">
 	<div class="cq-scroll">
 		{#if shown.length}
 			<table class="cq-table summary" aria-label="Summary by condition">
@@ -72,13 +71,13 @@
 						<th>Condition</th>
 						<th class="n">Cells</th>
 						<th class="n">Fields</th>
-						<th class="n">{metricName(metric)}{unit ? ` (${unit})` : ''}</th>
-						<th class="n" title="Coefficient of variation of the field medians">CV (%)</th>
+						<th class="n" title={table?.label}>{valueTitle}</th>
+						<th class="n" title="Coefficient of variation of the {cvOf}">CV (%)</th>
 					</tr>
 				</thead>
 				<tbody>
-					{#each shown as r (String(r.Condition) + String(r.Marker))}
-						{@const name = String(r.Condition)}
+					{#each shown as r (r.name)}
+						{@const name = r.name}
 						<tr
 							data-condition-row={name}
 							tabindex="0"
@@ -111,10 +110,10 @@
 								<span>{name}</span>
 								{#if name === reference}<span class="ref">reference</span>{/if}
 							</td>
-							<td class="n">{num(r.N_cells).toLocaleString('en-US')}</td>
-							<td class="n">{num(r.N_FOVs)}</td>
-							<td class="n">{formatMeanError(num(r.mean_of_fov_medians), num(r.sem))}</td>
-							<td class="n">{formatPercent(num(r.cv_percent))}</td>
+							<td class="n">{r.nCells.toLocaleString('en-US')}</td>
+							<td class="n">{r.fields.length}</td>
+							<td class="n">{r.text}</td>
+							<td class="n">{formatPercent(r.cv)}</td>
 						</tr>
 					{/each}
 				</tbody>

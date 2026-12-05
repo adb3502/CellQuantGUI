@@ -21,6 +21,7 @@
 		onfilters,
 		onselect,
 		rowMenu,
+		reveal = null,
 		onexport
 	}: {
 		source: RowSource;
@@ -33,6 +34,8 @@
 		onfilters: (f: ViewFilters) => void;
 		onselect: (sel: Set<number>, active: number) => void;
 		rowMenu: (i: number) => MenuItem[];
+		/** Select and scroll to this row (a new seq each time). */
+		reveal?: { index: number; seq: number } | null;
 		onexport?: () => void;
 	} = $props();
 
@@ -95,6 +98,7 @@
 	{selection}
 	{onselect}
 	{rowMenu}
+	{reveal}
 	{onexport}
 	class="results-grid"
 />

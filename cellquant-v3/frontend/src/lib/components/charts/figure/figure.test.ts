@@ -3,7 +3,7 @@ import { formatMeanError, formatP, formatPercent, formatSig, formatTicks, logTic
 import { chiSquareSf, dunnVsReference, fieldMedians, kruskalWallis, median, sem } from './stats';
 import { conditionColors, conditionSetKey, detectReference, moveCondition, orderConditions, resolveReference } from './conditions';
 import { EXPORT_SIZES, figureAxis, figureColors, printMetrics, SCREEN_METRICS, sizePt, withAlpha } from './theme';
-import { buildDistribution, hash01, pointOpacity, sampleIndices, type FigureGroup } from './distribution';
+import { PALETTES, OVERFLOW } from './palettes';
 import { buildScatter, buildSpatial } from './maps';
 import { crc32, exportFigure, physicalSvg, pngPixels, withPngDpi } from './export';
 
@@ -41,11 +41,11 @@ describe('number formatting', () => {
 
 	it('axis ticks: nice steps, one unit per axis', () => {
 		expect(niceTicks(0, 163000, 4)).toEqual([0, 50000, 100000, 150000, 200000]);
-		expect(formatTicks([0, 50000, 100000, 150000])).toEqual(['0', '50k', '100k', '150k']);
+		// Never a k or M suffix: numbers in full, grouped (Prism figures use the axis-title multiplier).
+		expect(formatTicks([0, 50000, 100000, 150000])).toEqual(['0', '50,000', '100,000', '150,000']);
 		expect(formatTicks([0, 0.5, 1, 1.5])).toEqual(['0', '0.5', '1.0', '1.5']);
 		expect(formatTicks([0, 2500, 5000])).toEqual(['0', '2,500', '5,000']);
-		expect(formatTicks([0, 1e6, 2e6, 3e6])).toEqual(['0', '1M', '2M', '3M']);
-		expect(formatTicks([0, 1.5e6, 3e6])).toEqual(['0', '1.5M', '3.0M']);
+		expect(formatTicks([0, 1e6, 2e6, 3e6])).toEqual(['0', '1,000,000', '2,000,000', '3,000,000']);
 		expect(formatTicks([0, 0.0001, 0.0002])).toEqual(['0', '1e−4', '2e−4']);
 	});
 
@@ -56,7 +56,7 @@ describe('number formatting', () => {
 		expect(logTicks(0.5, 20).labels).toEqual(['10<sup>−1</sup>', '1', '10', '10<sup>2</sup>']);
 		expect(logTicks(0, 5).values).toEqual([]);
 		expect(logTicksWithin(3200, 180000).labels).toEqual(['10<sup>4</sup>', '10<sup>5</sup>']);
-		expect(logTicksWithin(15000, 90000)).toEqual({ values: [20000, 50000], labels: ['20k', '50k'] });
+		expect(logTicksWithin(15000, 90000)).toEqual({ values: [20000, 50000], labels: ['20,000', '50,000'] });
 	});
 
 	it('axis titles read as words with their unit', () => {
@@ -141,17 +141,18 @@ describe('condition order and colour', () => {
 		expect(moveCondition(['a', 'b', 'c'], 'a', null)).toEqual(['b', 'c', 'a']);
 	});
 
-	it('control in the neutral, treatments by name: stable under reorder and across modes', () => {
+	it('control in the reference colour, treatments by name: stable under reorder; never cycled', () => {
+		const classic = PALETTES[0];
 		const names = ['DMSO', 'Drug B', 'Drug A'];
 		const light = conditionColors(names, 'DMSO', 'light');
-		expect(light.get('DMSO')).toBe(figureColors('light').reference);
-		expect(light.get('Drug A')).toBe(figureColors('light').series[0]);
-		expect(light.get('Drug B')).toBe(figureColors('light').series[1]);
-		const dark = conditionColors([...names].reverse(), 'DMSO', 'dark');
-		expect(dark.get('Drug A')).toBe(figureColors('dark').series[0]);
-		// Past eight treatments: the neutral, never a cycled hue.
+		expect(light.get('DMSO')).toBe(classic.reference);
+		expect(light.get('Drug A')).toBe(classic.series[0]);
+		expect(light.get('Drug B')).toBe(classic.series[1]);
+		const reordered = conditionColors([...names].reverse(), 'DMSO', 'light');
+		expect(reordered.get('Drug A')).toBe(classic.series[0]);
+		// Past the palette's slots: the neutral, never a cycled hue.
 		const many = conditionColors(Array.from({ length: 10 }, (_, i) => `T${i + 1}`), null, 'light');
-		expect(many.get('T10')).toBe(figureColors('light').overflow);
+		expect(many.get('T10')).toBe(OVERFLOW.light);
 		expect(new Set([...many.values()].slice(0, 8)).size).toBe(8);
 		expect(conditionSetKey(['b', 'a', 'b'])).toBe(conditionSetKey(['a', 'b']));
 	});
@@ -184,102 +185,6 @@ describe('theme', () => {
 	});
 });
 
-function groups(): FigureGroup[] {
-	const mk = (n: number, base: number, fields: string[]) =>
-		Array.from({ length: n }, (_, i) => ({ value: base * (0.5 + hash01(i, base)), field: fields[i % fields.length] }));
-	return [
-		{ name: 'DMSO', color: '#5F6368', cells: mk(319, 36000, ['u2os1', 'u2os2', 'u2os3']) },
-		{ name: 'BAY-87-2243', color: '#2166C4', cells: mk(214, 57000, ['u2os1', 'u2os2', 'u2os3']) }
-	];
-}
-
-const base = { valueTitle: 'Mito CTCF (a.u.)', log: false, showOutliers: false, showPoints: true, reference: 'DMSO', mode: 'dark' as const, metrics: SCREEN_METRICS, transparent: true, gl: false };
-
-describe('distribution figure (SuperPlot)', () => {
-	it('cells, field medians and mean ± SEM; labels with n; no legend; a p-value bracket', () => {
-		const fig = buildDistribution(groups(), { ...base, kind: 'violin' });
-		const layout = fig.layout as any;
-		expect(layout.showlegend).toBe(false);
-		expect(layout.xaxis.ticktext[0]).toContain('DMSO');
-		expect(layout.xaxis.ticktext[0]).toContain('319 cells, 3 fields');
-		const points = fig.data.filter((t: any) => t.mode === 'markers' && t.marker.size === SCREEN_METRICS.point);
-		expect(points).toHaveLength(2);
-		const fields = fig.data.filter((t: any) => t.marker?.size === SCREEN_METRICS.fieldMarker);
-		expect(fields.map((t: any) => t.x.length)).toEqual([3, 3]);
-		expect(layout.annotations.some((a: any) => /^p [<=]/.test(a.text))).toBe(true);
-		expect(layout.annotations.some((a: any) => a.text === 'Mito CTCF (a.u.)')).toBe(true);
-		expect(JSON.stringify(layout)).not.toMatch(/bgcolor":"#(?!0F1012)/);
-		expect(fig.caption).toMatch(/Kruskal-Wallis test on cells: H\(1\) = [\d.,]+, p [<=] [\d.]+, ε² = 0\.\d\d\./);
-		expect(fig.caption).toContain('mean ± SEM of field medians (n = 3 fields per condition)');
-		// Statistics match the summary table: mean of field medians over every cell.
-		expect(fig.stats[0].fields).toHaveLength(3);
-		expect(fig.stats[0].nCells).toBe(319);
-	});
-
-	it('every shape option draws in the same language and the y axis starts at 0', () => {
-		for (const kind of ['violin', 'half-violin', 'box', 'fields'] as const) {
-			const fig = buildDistribution(groups(), { ...base, kind });
-			const y = (fig.layout as any).yaxis;
-			expect(y.range[0]).toBe(0);
-			expect(y.ticktext[0]).toBe('0');
-			// The axis line is drawn as a shape that stops at the last tick.
-			expect(y.showline).toBe(false);
-			expect((fig.layout as any).shapes.some((s: any) => s.xref === 'paper' && s.y1 === y.tickvals[y.tickvals.length - 1])).toBe(true);
-			expect(y.ticktext.some((t: string) => t.endsWith('k'))).toBe(true);
-		}
-		const fields = buildDistribution(groups(), { ...base, kind: 'fields' });
-		expect(fields.data.filter((t: any) => t.marker?.size === SCREEN_METRICS.point)).toHaveLength(0);
-	});
-
-	it('density and histogram: value on x, a legend because colour carries identity, field-median rug', () => {
-		for (const kind of ['density', 'histogram'] as const) {
-			const fig = buildDistribution(groups(), { ...base, kind });
-			const layout = fig.layout as any;
-			expect(layout.showlegend).toBe(true);
-			expect(layout.xaxis.title.text).toBe('Mito CTCF (a.u.)');
-			expect(layout.shapes).toHaveLength(6);
-		}
-		const hist = buildDistribution(groups(), { ...base, kind: 'histogram' });
-		expect((hist.layout as any).annotations[0].text).toBe('Cells (%)');
-	});
-
-	it('three conditions with a reference: Dunn brackets against it', () => {
-		const g = groups();
-		g.push({ name: 'Rotenone', color: '#D4570F', cells: g[1].cells.map((c) => ({ ...c, value: c.value * 1.5 })) });
-		const fig = buildDistribution(g, { ...base, kind: 'box' });
-		expect((fig.layout as any).annotations.filter((a: any) => /^p /.test(a.text))).toHaveLength(2);
-		expect(fig.caption).toContain("Dunn's test against DMSO, Bonferroni-adjusted");
-		const none = buildDistribution(g, { ...base, kind: 'box', reference: null });
-		expect((none.layout as any).annotations.filter((a: any) => /^p /.test(a.text))).toHaveLength(0);
-	});
-
-	it('outliers hidden from the drawing are counted in the caption; log axes drop non-positive cells', () => {
-		const g = groups();
-		g[0].cells.push({ value: 5e6, field: 'u2os1' }, { value: -50, field: 'u2os2' });
-		const fig = buildDistribution(g, { ...base, kind: 'violin' });
-		expect(fig.caption).toMatch(/\d+ cells? beyond 1\.5 × IQR not drawn\./);
-		expect(fig.caption).toContain('Statistics use every cell.');
-		const log = buildDistribution(g, { ...base, kind: 'violin', log: true, showOutliers: true });
-		expect((log.layout as any).yaxis.type).toBe('log');
-		expect(log.caption).toContain('1 cell at or below 0 cannot sit on a log axis');
-		// Over two decades here (18k to 5M): decades from the first above the lowest cell to the first above the highest.
-		expect((log.layout as any).yaxis.ticktext).toEqual(['10<sup>5</sup>', '10<sup>6</sup>', '10<sup>7</sup>']);
-		const r = (log.layout as any).yaxis.range;
-		expect(10 ** r[0]).toBeGreaterThan(1000);
-	});
-
-	it('large n: a fixed random sample is drawn and stated; WebGL only on screen', () => {
-		const big: FigureGroup[] = [{ name: 'A', color: '#2166C4', cells: Array.from({ length: 5000 }, (_, i) => ({ value: hash01(i, 3) * 100, field: `f${i % 4}` })) }];
-		const fig = buildDistribution(big, { ...base, kind: 'violin', reference: null, gl: true, maxPoints: 2000 });
-		const pts = fig.data.find((t: any) => t.marker?.size === SCREEN_METRICS.point) as any;
-		expect(pts.x).toHaveLength(2000);
-		expect(pts.type).toBe('scatter'); // 2,000 drawn is under the WebGL threshold
-		expect(fig.caption).toContain('Above 2,000 cells per condition a fixed random 2,000 are drawn.');
-		expect(sampleIndices(10, 4, 1)).toEqual(sampleIndices(10, 4, 1));
-		expect(pointOpacity(10)).toBeGreaterThan(pointOpacity(10000));
-	});
-});
-
 describe('other figures', () => {
 	const o = { mode: 'light' as const, metrics: SCREEN_METRICS, transparent: false, gl: false };
 	it('scatter: one trace per condition with a legend; spatial: one-hue scale, clipped and stated', () => {
@@ -293,18 +198,16 @@ describe('other figures', () => {
 });
 
 describe('export', () => {
-	const build = (x: any) => buildDistribution(groups(), { ...base, ...x, kind: 'violin' });
+	const build = (o: any) => buildScatter([{ name: 'A', color: '#2166C4', x: [1, 2], y: [3, 4] }], { ...o, xTitle: 'Cell area (px²)', yTitle: 'Mito CTCF (a.u.)' });
 
-	it('exports the same figure on a white page at print metrics, SVG marks only', () => {
+	it('exports the same interactive chart on a white page at print metrics, SVG marks only', () => {
 		const fig = exportFigure(build, { size: EXPORT_SIZES[0], mode: 'light' });
 		expect(fig.layout).toMatchObject({ width: 241, height: 198, paper_bgcolor: '#FFFFFF', plot_bgcolor: '#FFFFFF' });
 		expect((fig.layout as any).font.family).toMatch(/^Arial/);
 		expect(fig.data.some((t: any) => t.type === 'scattergl')).toBe(false);
-		expect(JSON.stringify(fig.layout)).not.toMatch(/"title":\{"text":"Mito/);
 		const dark = exportFigure(build, { size: EXPORT_SIZES[2], mode: 'dark' });
 		expect((dark.layout as any).paper_bgcolor).toBe(figureColors('dark').surface);
 	});
-
 	it('SVG carries its physical size; PNG is 300 dpi with the resolution in the file', () => {
 		const svg = physicalSvg('<svg class="main-svg" xmlns="http://www.w3.org/2000/svg" width="241" height="198" style=""><g/></svg>', EXPORT_SIZES[0]);
 		expect(svg).toMatch(/^<svg width="85mm" height="70mm" viewBox="0 0 241 198" class="main-svg"/);

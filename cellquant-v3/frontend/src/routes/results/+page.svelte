@@ -30,14 +30,22 @@
 	import '$lib/components/studio/studio.css';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
 	import Figure from '$lib/components/charts/figure/Figure.svelte';
+	import SceneFigure from '$lib/components/charts/figure/SceneFigure.svelte';
 	import FigureExport from '$lib/components/charts/figure/FigureExport.svelte';
-	import type { FigureBuilder } from '$lib/components/charts/figure/export';
-	import { buildDistribution, type Cell, type DistributionKind } from '$lib/components/charts/figure/distribution';
+	import type { FigureBuilder, FigureSource } from '$lib/components/charts/figure/export';
+	import { buildColumnFigure, statisticFor, type FigureResult } from '$lib/components/charts/figure/column';
+	import { buildFrequencyFigure } from '$lib/components/charts/figure/frequency';
+	import { summarise, type Cell, type SummaryTable } from '$lib/components/charts/figure/summary';
 	import { buildScatter, buildSpatial } from '$lib/components/charts/figure/maps';
 	import { metricName, metricTitle } from '$lib/components/charts/figure/format';
+	import { fieldMedians } from '$lib/components/charts/figure/stats';
+	import { colourConditions, PALETTES, resolvePalette, type FigureMode } from '$lib/components/charts/figure/palettes';
+	import { sizeById, type FigureSize } from '$lib/components/charts/figure/style';
+	import { ERROR_OPTIONS, figureStyle, GRAPH_OPTIONS, SIG_OPTIONS, WHISKER_OPTIONS, type FigureGraph } from '$lib/components/charts/figure/prefs';
 	import {
 		conditionColors, conditionPrefs, conditionSetKey, naturalCompare, setConditionPrefs, viewOf
 	} from '$lib/components/charts/figure/conditions';
+	import { showToast } from '$stores/toast';
 
 	type TabId = 'table' | 'distribution' | 'scatter' | 'spatial' | 'background' | 'qcsummary' | 'perfov' | 'jc1';
 	let activeTab = $state<TabId>('distribution');
@@ -45,10 +53,8 @@
 	let exportIncludeOutliers = $state(false);
 	let selectedCtcfCol = $state('');
 
-	// Figure options. Points on by default: the cells are the data (SuperPlot).
-	let distType = $state<DistributionKind>('violin');
+	// Figure options that belong to this view of the data (the figure style is per login: prefs.ts).
 	let showOutliers = $state(false);
-	let showPoints = $state(true);
 	let logScale = $state(false);
 	let excludeZeros = $state(false);
 
@@ -138,7 +144,9 @@
 	const condCol = $derived(chartColumns.includes('Condition') ? 'Condition' : (chartColumns[0] ?? 'Condition'));
 	const condNames = $derived([...new Set(chartRows.map((r) => String(r[condCol] ?? '')))].filter(Boolean));
 	const condPrefs = $derived($conditionPrefs[conditionSetKey(condNames)]);
-	const condView = $derived(viewOf(condNames, condPrefs, 'dark'));
+	const paletteId = $derived(resolvePalette($figureStyle.palette, viewOf(condNames, condPrefs, 'light').order));
+	// The table's swatches sit on the dark app surface: the palette's dark steps.
+	const condView = $derived(viewOf(condNames, condPrefs, 'dark', paletteId));
 
 	function setReference(name: string) {
 		setConditionPrefs(condNames, (p) => ({
@@ -152,31 +160,67 @@
 		setConditionPrefs(condNames, (p) => ({ ...p, order }));
 	}
 
-	/** Cells of one condition for a column (zeros dropped when asked). */
+	/** Cells of one condition for a column (zeros dropped when asked), with their row and id. */
 	function cellsFor(value: (r: Record<string, unknown>) => number): Map<string, Cell[]> {
 		const by = new Map<string, Cell[]>();
-		for (const r of chartRows) {
+		chartRows.forEach((r, row) => {
 			const v = value(r);
-			if (!Number.isFinite(v) || (excludeZeros && v === 0)) continue;
+			if (!Number.isFinite(v) || (excludeZeros && v === 0)) return;
 			const k = String(r[condCol] ?? '');
 			let a = by.get(k);
 			if (!a) by.set(k, (a = []));
-			a.push({ value: v, field: String(r.ImageSet ?? '') });
-		}
+			a.push({ value: v, field: String(r.ImageSet ?? ''), row, id: r.CellID as number | string | undefined });
+		});
 		return by;
+	}
+
+	/** One point per field of view: its median (the Per-FOV view). */
+	function fieldMedianCells(byCond: Map<string, Cell[]>): Map<string, Cell[]> {
+		const out = new Map<string, Cell[]>();
+		for (const [name, cells] of byCond) out.set(name, fieldMedians(cells).map((f) => ({ value: f.median, field: f.field, id: `field ${f.field} (${f.n} cells)` })));
+		return out;
 	}
 
 	const num = (v: unknown) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
-	/** A distribution figure of `byCond` in the conditions' order and colours, for any ink. */
-	function distributionBuilder(byCond: Map<string, Cell[]>, kind: DistributionKind, valueTitle: string, points: boolean): FigureBuilder {
+	type MakeFigure = (page: FigureMode, size: FigureSize) => FigureResult;
+
+	/**
+	 * A Prism figure of `byCond` in the conditions' order and colours, for any page and size: the
+	 * screen and every export call the same function.
+	 */
+	function sceneMaker(byCond: Map<string, Cell[]>, valueTitle: string, graph: FigureGraph, noun = 'cells'): MakeFigure {
 		const order = condView.order.filter((n) => byCond.has(n));
+		const allOrder = condView.order;
+		const slots = [...condNames].sort(naturalCompare);
 		const reference = condView.reference;
-		const opts = { log: logScale, showOutliers, showPoints: points, reference };
-		return (o) => {
-			const colors = conditionColors(condNames, reference, o.mode);
-			const groups = order.map((name) => ({ name, color: colors.get(name) ?? '#888888', cells: byCond.get(name) ?? [] }));
-			return buildDistribution(groups, { ...opts, ...o, kind, valueTitle });
+		const st = $figureStyle;
+		const pal = paletteId;
+		const log = logScale;
+		const outliers = showOutliers;
+		return (page, size) => {
+			const col = colourConditions(allOrder, slots, reference, pal, page);
+			const groups = order.map((name) => ({ name, fill: col.fill.get(name) ?? '#888888', stroke: col.stroke.get(name) ?? '#555555', cells: byCond.get(name) ?? [] }));
+			if (graph === 'histogram' || graph === 'density')
+				return buildFrequencyFigure(groups, { kind: graph, valueTitle, log, showOutliers: outliers, mode: page, size, noun });
+			return buildColumnFigure(groups, {
+				graph,
+				error: st.error,
+				whiskers: st.whiskers,
+				barFill: st.fill,
+				points: graph === 'bar' || graph === 'box' || graph === 'violin' ? st.points[graph] : true,
+				significance: st.significance,
+				showN: st.showN,
+				varySymbols: st.varySymbols,
+				log,
+				showOutliers: outliers,
+				reference,
+				valueTitle,
+				noun,
+				palette: pal,
+				mode: page,
+				size
+			});
 		};
 	}
 
@@ -186,44 +230,43 @@
 		return { fields, active: fields.includes(selectedField) ? selectedField : (fields[0] ?? '') };
 	});
 
-	const figure = $derived.by((): { build: FigureBuilder | null; title: string; empty: string } => {
-		if (!chartRows.length) return { build: null, title: 'Chart', empty: chartLoading ? '' : 'Run quantification to see the results drawn.' };
+	type FigureSpec =
+		| { kind: 'scene'; make: MakeFigure; valueTitle: string; title: string; empty: string }
+		| { kind: 'plotly'; build: FigureBuilder | null; title: string; empty: string };
+
+	const figure = $derived.by((): FigureSpec => {
+		if (!chartRows.length) return { kind: 'plotly', build: null, title: 'Chart', empty: chartLoading ? '' : 'Run quantification to see the results drawn.' };
 		const metric = activeCtcfCol;
-		if (activeTab === 'distribution' || activeTab === 'perfov') {
-			const byCond = cellsFor((r) => num(r[metric]));
-			const kind = activeTab === 'perfov' ? 'fields' : distType;
-			return {
-				build: distributionBuilder(byCond, kind, metricTitle(metric), showPoints),
-				title: activeTab === 'perfov' ? `${metricName(metric)}, field medians by condition` : `${metricName(metric)} by condition`,
-				empty: ''
-			};
+		const graph = $figureStyle.graph;
+		if (activeTab === 'distribution') {
+			const vt = metricTitle(metric);
+			return { kind: 'scene', make: sceneMaker(cellsFor((r) => num(r[metric])), vt, graph), valueTitle: vt, title: `${metricName(metric)} by condition`, empty: '' };
+		}
+		if (activeTab === 'perfov') {
+			const vt = metricTitle(metric);
+			const g: FigureGraph = graph === 'histogram' || graph === 'density' || graph === 'superplot' ? 'scatter' : graph;
+			return { kind: 'scene', make: sceneMaker(fieldMedianCells(cellsFor((r) => num(r[metric]))), vt, g, 'field medians'), valueTitle: vt, title: `${metricName(metric)}, field medians by condition`, empty: '' };
 		}
 		if (activeTab === 'jc1') {
 			const red = jc1RedActive;
 			const green = jc1GreenActive;
-			if (ctcfColumns.length < 2) return { build: null, title: 'JC-1 ratio', empty: 'The JC-1 ratio needs two quantified channels.' };
-			if (red === green) return { build: null, title: 'JC-1 ratio', empty: 'Choose different channels for red and green.' };
+			if (ctcfColumns.length < 2) return { kind: 'plotly', build: null, title: 'JC-1 ratio', empty: 'The JC-1 ratio needs two quantified channels.' };
+			if (red === green) return { kind: 'plotly', build: null, title: 'JC-1 ratio', empty: 'Choose different channels for red and green.' };
 			const byCond = cellsFor((r) => {
 				const g = num(r[green]);
 				const rv = num(r[red]);
 				// Zero or negative CTCF has no meaningful ratio: those cells are left out.
 				return g > 0 && rv > 0 ? rv / g : NaN;
 			});
-			return {
-				build: distributionBuilder(byCond, distType, `${red.replace('_CTCF', '')} / ${green.replace('_CTCF', '')} CTCF ratio`, showPoints),
-				title: 'JC-1 red / green ratio by condition',
-				empty: ''
-			};
+			const vt = `${red.replace('_CTCF', '')} / ${green.replace('_CTCF', '')} CTCF ratio`;
+			return { kind: 'scene', make: sceneMaker(byCond, vt, graph), valueTitle: vt, title: 'JC-1 red / green ratio by condition', empty: '' };
 		}
 		if (activeTab === 'background') {
 			const bg = activeBgCol;
-			if (!bg) return { build: null, title: 'Background', empty: 'No background columns yet. Run quantification first.' };
+			if (!bg) return { kind: 'plotly', build: null, title: 'Background', empty: 'No background columns yet. Run quantification first.' };
 			if (bgView === 'distribution') {
-				return {
-					build: distributionBuilder(cellsFor((r) => num(r[bg])), distType, metricTitle(bg), showPoints),
-					title: `${metricName(bg)} by condition`,
-					empty: ''
-				};
+				const vt = metricTitle(bg);
+				return { kind: 'scene', make: sceneMaker(cellsFor((r) => num(r[bg])), vt, graph), valueTitle: vt, title: `${metricName(bg)} by condition`, empty: '' };
 			}
 			return spatialFigure(bg);
 		}
@@ -232,9 +275,11 @@
 			const order = condView.order;
 			const reference = condView.reference;
 			const rows = chartRows;
+			const pal = paletteId;
 			return {
+				kind: 'plotly',
 				build: (o) => {
-					const colors = conditionColors(condNames, reference, o.mode);
+					const colors = conditionColors(condNames, reference, o.mode, pal, order);
 					const groups = order.map((name) => {
 						const rs = rows.filter((r) => String(r[condCol]) === name && Number.isFinite(num(r.Area)) && Number.isFinite(num(r[metric])));
 						return { name, color: colors.get(name) ?? '#888888', x: rs.map((r) => num(r.Area)), y: rs.map((r) => num(r[metric])) };
@@ -245,14 +290,36 @@
 				empty: ''
 			};
 		}
-		return { build: null, title: 'QC summary', empty: '' };
+		return { kind: 'plotly', build: null, title: 'QC summary', empty: '' };
+	});
+
+	// The screen draws the figure at the export's size on the export's page: what you see is the file.
+	const screenFigure = $derived(figure.kind === 'scene' ? figure.make($figureStyle.page, sizeById($figureStyle.size)) : null);
+	const exportSource = $derived.by((): FigureSource | null => {
+		if (figure.kind === 'scene') {
+			const make = figure.make;
+			return { kind: 'scene', build: (page, size) => make(page, size).scene };
+		}
+		return figure.build ? { kind: 'plotly', build: figure.build } : null;
+	});
+
+	/** The summary table shows what the graph shows; on other charts, the metric with the current graph's statistic. */
+	const summaryInfo = $derived.by((): { table: SummaryTable | null; header: string } => {
+		if (screenFigure && figure.kind === 'scene') return { table: screenFigure.summary, header: figure.valueTitle };
+		if (!chartRows.length) return { table: null, header: metricTitle(activeCtcfCol) };
+		const byCond = cellsFor((r) => num(r[activeCtcfCol]));
+		const g = $figureStyle.graph;
+		const stat = g === 'histogram' || g === 'density' ? 'median-iqr' : statisticFor(g, $figureStyle.error);
+		const groups = condView.order.filter((n) => byCond.has(n)).map((name) => ({ name, color: condView.colors.get(name) ?? '#888888', cells: byCond.get(name) ?? [] }));
+		return { table: summarise(groups, stat), header: metricTitle(activeCtcfCol) };
 	});
 
 	function spatialFigure(col: string) {
-		if (!chartColumns.includes('x_centroid')) return { build: null, title: 'Spatial map', empty: 'Spatial data not available (centroid columns missing).' };
+		if (!chartColumns.includes('x_centroid')) return { kind: 'plotly' as const, build: null, title: 'Spatial map', empty: 'Spatial data not available (centroid columns missing).' };
 		const active = field.active;
 		const rows = chartRows.filter((r) => `${r[condCol]} / ${r.ImageSet}` === active);
 		return {
+			kind: 'plotly' as const,
 			build: ((o) =>
 				buildSpatial(
 					rows.map((r) => num(r.x_centroid)),
@@ -268,9 +335,40 @@
 
 	let caption = $state('');
 
-	const SHAPES: [DistributionKind, string][] = [['violin', 'Violin'], ['half-violin', 'Half'], ['box', 'Box'], ['density', 'Density'], ['histogram', 'Hist']];
 	const distLike = $derived(activeTab === 'distribution' || activeTab === 'jc1' || (activeTab === 'background' && bgView === 'distribution'));
-	const categorical = $derived(distLike && distType !== 'density' && distType !== 'histogram');
+	const sceneTab = $derived(distLike || activeTab === 'perfov');
+	const g = $derived($figureStyle.graph);
+	const columnGraph = $derived(g !== 'histogram' && g !== 'density');
+	const PALETTE_OPTIONS = $derived([
+		{ value: 'auto', label: `Auto (${PALETTES.find((p) => p.id === resolvePalette('auto', condView.order))?.label.replace(/ \(.*\)$/, '')})` },
+		...PALETTES.map((p) => ({ value: p.id, label: p.label }))
+	]);
+	function setStyle(patch: Partial<typeof $figureStyle>) {
+		figureStyle.update((s) => ({ ...s, ...patch }));
+	}
+
+	// ── Click a cell in the figure: select it in the table ──
+	let reveal = $state<{ index: number; seq: number } | null>(null);
+	let revealSeq = 0;
+	async function pickRow(rowId: number) {
+		if (!$sessionId) return;
+		view = 'cells';
+		const per = 500;
+		const pages = Math.max(1, Math.ceil(totalRows / per));
+		for (let p = 0; p < pages; p++) {
+			try {
+				const res = await getResultsPage($sessionId, p, currentQuery, per);
+				const k = (res.row_ids ?? []).indexOf(rowId);
+				if (k >= 0) {
+					reveal = { index: p * per + k, seq: ++revealSeq };
+					return;
+				}
+			} catch {
+				break;
+			}
+		}
+		showToast('That cell is not in the table as filtered now', 'info');
+	}
 
 	// ── Studio Panels: the table's view, context bar, commands ──
 
@@ -486,6 +584,7 @@
 							onfilters={(f) => (viewFilters = f)}
 							{onselect}
 							{rowMenu}
+							{reveal}
 							onexport={doExportCsv}
 						/>
 					{/if}
@@ -500,27 +599,56 @@
 					{#snippet actions()}
 						<Select label="Chart" value={activeTab} options={CHART_KINDS} onchange={(v) => (activeTab = v as TabId)} data-testid="results-chart-kind" />
 						{#if activeTab !== 'qcsummary'}
-							<FigureExport build={figure.build} title={figure.title} {caption} disabled={!figure.build} />
+							<FigureExport source={exportSource} title={figure.title} caption={figure.kind === 'scene' ? (screenFigure?.caption ?? '') : caption} disabled={!exportSource} />
 						{/if}
 					{/snippet}
 					{#if activeTab !== 'qcsummary'}
-						<div class="chart-opts cq-chrome">
-							{#if distLike}
-								<span class="seg-group" role="group" aria-label="Shape">
-									{#each SHAPES as [k, l] (k)}
-										<button type="button" class="seg-btn" aria-pressed={distType === k} onclick={() => (distType = k)}>{l}</button>
-									{/each}
-								</span>
+						<div class="chart-opts cq-chrome" data-testid="figure-options">
+							{#if sceneTab}
+								<select class="opt" aria-label="Graph" value={activeTab === 'perfov' && (!columnGraph || g === 'superplot') ? 'scatter' : g} onchange={(e) => setStyle({ graph: e.currentTarget.value as FigureGraph })} data-testid="figure-graph">
+									{#each GRAPH_OPTIONS as o (o.value)}<option value={o.value} disabled={activeTab === 'perfov' && (o.value === 'histogram' || o.value === 'density' || o.value === 'superplot')}>{o.label}</option>{/each}
+								</select>
+								{#if g === 'scatter' || g === 'bar' || (activeTab === 'perfov' && g !== 'box' && g !== 'violin')}
+									<select class="opt" aria-label="Centre and error bars" value={$figureStyle.error} onchange={(e) => setStyle({ error: e.currentTarget.value as typeof $figureStyle.error })} data-testid="figure-error">
+										{#each ERROR_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+									</select>
+								{/if}
+								{#if g === 'box'}
+									<select class="opt" aria-label="Whiskers" value={$figureStyle.whiskers} onchange={(e) => setStyle({ whiskers: e.currentTarget.value as typeof $figureStyle.whiskers })}>
+										{#each WHISKER_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+									</select>
+								{/if}
+								{#if g === 'bar' || g === 'box'}
+									<span class="seg-group" role="group" aria-label="Fill">
+										<button type="button" class="seg-btn" aria-pressed={$figureStyle.fill === 'solid'} onclick={() => setStyle({ fill: 'solid' })}>Solid</button>
+										<button type="button" class="seg-btn" aria-pressed={$figureStyle.fill === 'outline'} onclick={() => setStyle({ fill: 'outline' })}>Outline</button>
+									</span>
+								{/if}
+								{#if g === 'bar' || g === 'box' || g === 'violin'}
+									{@const pg = g}
+									<label class="tog" title="Draw every cell as a symbol"><input type="checkbox" checked={$figureStyle.points[pg]} onchange={(e) => setStyle({ points: { ...$figureStyle.points, [pg]: e.currentTarget.checked } })} />Points</label>
+								{/if}
+								{#if columnGraph}
+									<span class="opt-label">Significance</span>
+									<select class="opt" aria-label="Significance" value={$figureStyle.significance} onchange={(e) => setStyle({ significance: e.currentTarget.value as typeof $figureStyle.significance })} data-testid="figure-significance">
+										{#each SIG_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+									</select>
+									<label class="tog" title="Show n under each group label"><input type="checkbox" checked={$figureStyle.showN} onchange={(e) => setStyle({ showN: e.currentTarget.checked })} />n</label>
+									{#if g !== 'superplot'}<label class="tog" title="A different symbol for each group, as Prism can"><input type="checkbox" checked={$figureStyle.varySymbols} onchange={(e) => setStyle({ varySymbols: e.currentTarget.checked })} />Symbols</label>{/if}
+								{/if}
 							{/if}
-							{#if categorical || activeTab === 'perfov'}
-								{#if categorical}<label class="tog" title="Draw every cell as a point"><input type="checkbox" bind:checked={showPoints} />Cells</label>{/if}
+							{#if sceneTab || activeTab === 'scatter'}
+								<span class="opt-label">Colours</span>
+								<select class="opt" aria-label="Palette" value={$figureStyle.palette} onchange={(e) => setStyle({ palette: e.currentTarget.value as typeof $figureStyle.palette })} data-testid="figure-palette">
+									{#each PALETTE_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+								</select>
 							{/if}
-							{#if distLike || activeTab === 'perfov'}
+							{#if sceneTab}
 								<label class="tog" title="Draw cells beyond 1.5 × IQR (statistics always use every cell)"><input type="checkbox" bind:checked={showOutliers} />Outliers</label>
 								<label class="tog" title="Logarithmic value axis"><input type="checkbox" bind:checked={logScale} />Log</label>
 								<label class="tog" title="Leave out cells whose value is exactly 0"><input type="checkbox" bind:checked={excludeZeros} />No zeros</label>
 							{/if}
-							{#if (distLike || activeTab === 'perfov' || activeTab === 'scatter') && condNames.length > 1}
+							{#if (sceneTab || activeTab === 'scatter') && condNames.length > 1}
 								<span class="opt-label">Reference</span>
 								<select class="opt" aria-label="Reference condition" value={condView.reference ?? '__none__'} onchange={(e) => setReference(e.currentTarget.value)} data-testid="results-reference">
 									{#each [...condNames].sort(naturalCompare) as n (n)}<option value={n}>{n}</option>{/each}
@@ -563,15 +691,18 @@
 							{@render qcTable()}
 						{:else if chartLoading && !chartRows.length}
 							<p class="cq-note">Loading the chart…</p>
-						{:else if !figure.build}
-							<p class="cq-note">{figure.empty}</p>
-						{:else}
+						{:else if screenFigure}
+							<SceneFigure scene={screenFigure.scene} label={figure.title} onpick={(row) => void pickRow(row)} data-testid="results-figure" />
+							<p class="caption" data-testid="results-caption">{screenFigure.caption}</p>
+						{:else if figure.kind === 'plotly' && figure.build}
 							<Figure build={figure.build} label={figure.title} bind:caption data-testid="results-figure" />
 							{#if caption}<p class="caption" data-testid="results-caption">{caption}</p>{/if}
+						{:else}
+							<p class="cq-note">{figure.empty}</p>
 						{/if}
 					</div>
 				</Panel>
-				<SummaryPanel rows={summaryRows} metric={activeCtcfCol} order={condView.order} reference={condView.reference} colors={condView.colors} onorder={setOrder} />
+				<SummaryPanel table={summaryInfo.table} valueTitle={summaryInfo.header} order={condView.order} reference={condView.reference} colors={condView.colors} onorder={setOrder} />
 				<QualityPanel columns={chartColumns} rows={chartRows} />
 			</DockStack>
 		</DockColumn>
