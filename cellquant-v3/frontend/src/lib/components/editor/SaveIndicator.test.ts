@@ -94,6 +94,21 @@ describe('SaveIndicator', () => {
 		expect(text()).toMatch(/^Not saved/);
 	});
 
+	it('a long save shows how much is written, then that it is finishing', () => {
+		component = mount(SaveIndicator, { target, props: {} });
+		const cases: [SaveEvent, string][] = [
+			[ev(7, 'saving'), 'Saving…'],
+			[{ ...ev(7, 'saving'), progress: 35 }, 'Saving… 35%'],
+			[{ ...ev(7, 'saving'), progress: 100 }, 'Saving… finishing'],
+			[ev(7, 'saved'), 'Saved']
+		];
+		for (const [e, want] of cases) {
+			recordSaveEvent(e);
+			flushSync();
+			expect(text()).toBe(want);
+		}
+	});
+
 	it('Retry saves the open image again', () => {
 		component = mount(SaveIndicator, { target, props: {} });
 		recordSaveEvent(ev(7, 'error', 'the engine did not answer'));

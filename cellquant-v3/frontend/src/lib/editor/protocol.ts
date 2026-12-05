@@ -108,6 +108,8 @@ export interface SaveEvent {
 	message: string | null;
 	/** When the store last saved (ISO 8601). */
 	saved_at: string | null;
+	/** While saving: the percentage of the file written (100: written, being committed). */
+	progress?: number;
 }
 
 export interface MaskFingerprint {

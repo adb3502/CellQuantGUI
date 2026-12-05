@@ -306,8 +306,20 @@ impl Fixture {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(name, _)| name == SAVE_EVENT)
+            .filter(|(name, e)| name == SAVE_EVENT && e.get("progress").is_none())
             .map(|(_, e)| e["state"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The progress (percent written) of the saving events, in order.
+    fn progress(&self) -> Vec<u64> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, e)| name == SAVE_EVENT && e.get("progress").is_some())
+            .inspect(|(_, e)| assert_eq!(e["state"], "saving"))
+            .map(|(_, e)| e["progress"].as_u64().unwrap())
             .collect()
     }
 
@@ -483,6 +495,22 @@ fn save_during_edit_writes_a_consistent_snapshot() {
 }
 
 // ── autosave, retries, conflicts ─────────────────────────
+
+#[test]
+fn a_save_reports_how_much_of_the_file_is_written() {
+    // 1100 x 1100: three rows of tiles, so 33 %, 66 % and 100 % (written; the commit follows).
+    let mut model = Labels::new(1100, 1100);
+    for (k, y) in [10u32, 600, 1050].into_iter().enumerate() {
+        model = model.rect((10, y, 40, y + 30), k as u32 + 1);
+    }
+    let f = fixture("cq save progress ", &model);
+    f.delete(1);
+    f.host.save(f.handle).unwrap();
+    assert_eq!(f.progress(), [33, 66, 100]);
+    assert_eq!(f.states(), ["dirty", "saving", "saved"]);
+    // The saved event carries no progress: the indicator says "Saved".
+    assert!(f.last_save_event().get("progress").is_none());
+}
 
 #[test]
 fn autosave_after_two_seconds_idle() {

@@ -75,6 +75,9 @@ pub struct SaveEvent {
     pub message: Option<String>,
     /// When the store last saved.
     pub saved_at: Option<String>,
+    /// While saving: the percentage of the file written (100: written, the engine is committing it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
 }
 
 /// What [`EditorHost::save`] reports.
@@ -370,6 +373,11 @@ fn encode(dtype: LabelDtype, values: &[u32], out: &mut Vec<u8>) -> Result<(), Ed
 /// snapshot's `base` before and after each read, so the file written is never
 /// part old mask, part new. If the mask changed, this fails with `Conflict`.
 pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorError> {
+    write_npy_with(snapshot, path, &mut |_, _| {})
+}
+
+/// [`write_npy`], calling `progress(rows written, rows)` after each row of tiles.
+pub fn write_npy_with(snapshot: &StoreSnapshot, path: &Path, progress: &mut dyn FnMut(u32, u32)) -> Result<(), EditorError> {
     let (width, height) = (snapshot.width, snapshot.height);
     let dtype = output_dtype(snapshot.dtype, snapshot.max_id);
     let file = create_exclusive(path)?;
@@ -422,6 +430,7 @@ pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorErro
         }
         encode(dtype, band, &mut bytes)?;
         out.write_all(&bytes)?;
+        progress(ty + 1, snapshot.rows);
     }
     out.flush()?;
     drop(out);
@@ -467,6 +476,7 @@ impl Store {
             state: slot.state,
             message: slot.message.clone(),
             saved_at: slot.saved_at.clone(),
+            progress: None,
         })
         .expect("a save event serialises")
     }
@@ -479,6 +489,18 @@ impl Store {
 impl EditorHost {
     fn emit_save(&self, store: &Store, slot: &SaveSlot) {
         (self.0.events)(SAVE_EVENT, store.event(slot));
+    }
+
+    /// How far the running save is (a large mask takes seconds): a saving event with `progress`.
+    fn emit_progress(&self, store: &Store, percent: u8) {
+        let slot = store.slot();
+        if slot.state != SaveState::Saving {
+            return;
+        }
+        let mut event = store.event(&slot);
+        drop(slot);
+        event["progress"] = percent.into();
+        (self.0.events)(SAVE_EVENT, event);
     }
 
     fn now(&self) -> Instant {
@@ -683,7 +705,16 @@ impl EditorHost {
             .ok_or_else(|| EditorError::Invalid("the mask's file name is not valid text".into()))?
             .to_string();
         let outcome = (|| {
-            write_npy(snapshot, &tmp).map_err(|e| match e {
+            // Every 5 % written, and when the file is complete (the engine's commit follows).
+            let mut shown = 0u8;
+            let mut progress = |done: u32, rows: u32| {
+                let percent = (u64::from(done) * 100 / u64::from(rows.max(1))) as u8;
+                if percent >= shown.saturating_add(5) || done == rows {
+                    shown = percent;
+                    self.emit_progress(store, percent);
+                }
+            };
+            write_npy_with(snapshot, &tmp, &mut progress).map_err(|e| match e {
                 EditorError::Conflict(_) if force => EditorError::Conflict(CANNOT_KEEP.into()),
                 e => e,
             })?;

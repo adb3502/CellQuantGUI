@@ -32,7 +32,9 @@
 	let label = $derived.by(() => {
 		switch (saveState) {
 			case 'saving':
-				return 'Saving…';
+				// A large mask takes seconds: how much is written, then the commit.
+				if (event?.progress === undefined) return 'Saving…';
+				return event.progress >= 100 ? 'Saving… finishing' : `Saving… ${event.progress}%`;
 			case 'dirty':
 				return 'Unsaved changes';
 			case 'error':
