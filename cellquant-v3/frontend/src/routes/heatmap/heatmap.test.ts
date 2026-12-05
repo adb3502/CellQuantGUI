@@ -58,6 +58,22 @@ describe('Heatmaps workspace', () => {
 		expect(legacyIn(m.page)).toEqual([]);
 	});
 
+	it('asks for heatmaps only of a channel the results measured (no 404 for the segmentation channel)', async () => {
+		fetchMock.mockImplementation(async (u: string) =>
+			String(u).includes('cell-data')
+				? new Response(JSON.stringify({ cells: { '7': { C2_CTCF: 4, C2_MeanIntensity: 2, C2_Background: 1 } } }))
+				: new Response('', { status: 200, headers: { 'X-Vmin': '1', 'X-Vmax': '9' } })
+		);
+		m = mountRoute(Page);
+		for (let i = 0; i < 4; i++) { await settle(); flushSync(); }
+		const asked = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => /heatmap-image|background-regions/.test(u));
+		expect(asked.length).toBeGreaterThan(0);
+		expect(asked.every((u) => u.includes('channel=C2'))).toBe(true);
+		const srcs = [...m.page.querySelectorAll('img.heatmap-img')].map((i) => i.getAttribute('src') ?? '');
+		expect(srcs.length).toBe(3);
+		expect(srcs.every((s) => s.includes('channel=C2'))).toBe(true);
+	});
+
 	it('without a project the empty state links to Setup', () => {
 		sessionId.set(null);
 		m = mountRoute(Page);

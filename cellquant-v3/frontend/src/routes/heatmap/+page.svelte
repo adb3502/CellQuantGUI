@@ -86,6 +86,9 @@
 
 	function heatmapUrl(metric: string) {
 		if (!$sessionId || hasResults !== true || !selectedCondition || !selectedImageSet || !selectedChannel) return '';
+		// Only a channel the results measured for this image set: the image's first channel is often the
+		// segmentation channel, which has no values and would only be answered with 404.
+		if (quantifiedFor !== `${selectedCondition}/${selectedImageSet}` || !quantifiedChannels.includes(selectedChannel)) return '';
 		if (metric === 'background') {
 			// Use background-regions endpoint: shows sampled bg pixels, not cells colored by bg
 			const p = new URLSearchParams({
@@ -115,12 +118,14 @@
 	let cellDataError = $state('');
 	// Channels that actually have quantification results for this image set
 	let quantifiedChannels = $state<string[]>([]);
+	// The condition/image set `quantifiedChannels` belongs to (kept while the next one loads, so no flash).
+	let quantifiedFor = $state('');
 
 	async function loadCellData() {
 		if (!$sessionId || !selectedCondition || !selectedImageSet) return;
 		cellData = {};
 		cellDataError = '';
-		quantifiedChannels = [];
+		const key = `${selectedCondition}/${selectedImageSet}`;
 		try {
 			const p = new URLSearchParams({ condition: selectedCondition, image_set: selectedImageSet });
 			const res = await engineFetch(`/quantification/cell-data/${$sessionId}?${p}`);
@@ -135,15 +140,18 @@
 					if (m) chSet.add(m[1]);
 				}
 				quantifiedChannels = [...chSet].sort();
+				quantifiedFor = key;
 				// Auto-select first quantified channel if current selection isn't quantified
 				if (quantifiedChannels.length > 0 && !quantifiedChannels.includes(selectedChannel)) {
 					selectedChannel = quantifiedChannels[0];
 				}
 			} else {
 				cellDataError = (await res.json().catch(() => ({}))).detail ?? 'No results';
+				quantifiedChannels = []; quantifiedFor = key;
 			}
 		} catch (e: any) {
 			cellDataError = e.message;
+			quantifiedChannels = []; quantifiedFor = key;
 		}
 	}
 
@@ -256,19 +264,22 @@
 		}
 	}
 
-	function reload() {
+	async function reload() {
 		version++;
 		meanRange = null; bgRange = null; ctcfRange = null;
 		hoveredCellId = 0; selectedCellId = 0;
-		// Snapshot URLs now (after version bump) so async fetches don't read reactive state
+		loadIdMap();
+		// The cell data says which channels were measured; the heatmaps are asked for only after it.
+		const channel = selectedChannel;
+		await loadCellData();
+		if (selectedChannel !== channel) return; // switched to a measured channel: that change reloads
+		// Snapshot URLs now so async fetches don't read reactive state
 		const urlMean = heatmapUrl('mean');
 		const urlBg   = heatmapUrl('background');
 		const urlCtcf = heatmapUrl('ctcf');
 		fetchWithRange('mean', urlMean);
 		fetchWithRange('background', urlBg);
 		fetchWithRange('ctcf', urlCtcf);
-		loadIdMap();
-		loadCellData();
 	}
 
 	$effect(() => {
