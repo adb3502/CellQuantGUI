@@ -51,5 +51,5 @@ halves, resized to 512 x 512 px and split into one 8-bit TIFF per channel. The t
 
 ## Typefaces
 
-- IBM Plex Sans and IBM Plex Mono, Copyright IBM Corp., SIL Open Font License 1.1
-  (text in OFL-IBM-Plex.txt). Bundled from the @fontsource packages.
+- Source Sans 3 and Source Code Pro, Copyright 2010-2020 Adobe, SIL Open Font License 1.1
+  (text in OFL-Source.txt). Bundled from the @fontsource packages.

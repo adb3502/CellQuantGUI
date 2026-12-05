@@ -219,8 +219,8 @@ def write_credits():
         '',
         '## Typefaces',
         '',
-        '- IBM Plex Sans and IBM Plex Mono, Copyright IBM Corp., SIL Open Font License 1.1',
-        '  (text in OFL-IBM-Plex.txt). Bundled from the @fontsource packages.',
+        '- Source Sans 3 and Source Code Pro, Copyright 2010-2020 Adobe, SIL Open Font License 1.1',
+        '  (text in OFL-Source.txt). Bundled from the @fontsource packages.',
         '',
     ]
     with open(os.path.join(STATIC, 'CREDITS.md'), 'w', encoding='utf-8', newline='\n') as f:

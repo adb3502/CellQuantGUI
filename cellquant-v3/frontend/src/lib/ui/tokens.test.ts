@@ -58,8 +58,8 @@ const EXPECTED: Record<string, string> = {
 	'--cq-chart-3': '#4F8EFF',
 	'--cq-chart-4': '#FF7A84',
 	// 7.2 type
-	'--cq-font-ui': "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif",
-	'--cq-font-mono': "'IBM Plex Mono', Consolas, ui-monospace, monospace",
+	'--cq-font-ui': "'Source Sans 3 Variable', 'Segoe UI', system-ui, sans-serif",
+	'--cq-font-mono': "'Source Code Pro', Consolas, ui-monospace, monospace",
 	'--cq-fs-xs': '10px',
 	'--cq-fs-mono': '10.5px',
 	'--cq-fs-base': '11.5px',

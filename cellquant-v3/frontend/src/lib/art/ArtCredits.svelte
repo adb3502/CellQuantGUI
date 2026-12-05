@@ -25,8 +25,8 @@
 				</tr>
 			{/each}
 			<tr>
-				<td><span class="title">IBM Plex Sans and IBM Plex Mono</span></td>
-				<td>IBM Corp.</td>
+				<td><span class="title">Source Sans 3 and Source Code Pro</span></td>
+				<td>Adobe</td>
 				<td>SIL Open Font License 1.1</td>
 			</tr>
 		</tbody>

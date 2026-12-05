@@ -48,9 +48,12 @@
 	--cq-chart-3: #4F8EFF;
 	--cq-chart-4: #FF7A84;
 
-	/* 7.2 type */
-	--cq-font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
-	--cq-font-mono: 'IBM Plex Mono', Consolas, ui-monospace, monospace;
+	/* 7.2 type. Source Sans 3: the product's reference is the journal figure plate and the lab
+	   notebook; Source Sans descends from the plain gothics used for figure lettering, stays quiet
+	   beside the micrographs, has tabular numerals and a distinct 1/l/I. IBM Plex was judged too
+	   engineering in character next to the images. Source Code Pro for IDs, paths and code. */
+	--cq-font-ui: 'Source Sans 3 Variable', 'Segoe UI', system-ui, sans-serif;
+	--cq-font-mono: 'Source Code Pro', Consolas, ui-monospace, monospace;
 	--cq-fs-xs: 10px;
 	--cq-fs-mono: 10.5px;
 	--cq-fs-base: 11.5px;

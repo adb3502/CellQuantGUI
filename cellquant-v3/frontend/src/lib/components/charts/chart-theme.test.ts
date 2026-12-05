@@ -6,14 +6,14 @@ const root = document.documentElement;
 afterEach(() => root.removeAttribute('style'));
 
 describe('chart theme', () => {
-	it('chart theme uses the token colours and IBM Plex Sans', () => {
+	it('chart theme uses the token colours and Source Sans 3', () => {
 		root.style.setProperty('--cq-chart-ink', '#010203');
 		root.style.setProperty('--cq-chart-muted', '#040506');
 		root.style.setProperty('--cq-chart-grid', '#070809');
 		const theme = getChartTheme();
 		expect(theme).toMatchObject({ text: '#010203', textMuted: '#040506', grid: '#070809' });
 		const layout = baseLayout(theme) as { font: { family: string; color: string }; yaxis: { gridcolor: string } };
-		expect(layout.font.family.startsWith("'IBM Plex Sans'")).toBe(true);
+		expect(layout.font.family.startsWith("'Source Sans 3 Variable'")).toBe(true);
 		expect(layout.font.color).toBe('#010203');
 		expect(layout.yaxis.gridcolor).toBe('#070809');
 		expect(JSON.stringify(layout)).not.toMatch(/Inter/);

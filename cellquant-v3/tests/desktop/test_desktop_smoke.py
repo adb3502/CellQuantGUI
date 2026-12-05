@@ -377,12 +377,12 @@ def test_no_external_requests(app):
     page = app.page
     page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
     page.wait_for("document.fonts.status === 'loaded'", "the fonts to settle")
-    assert page.eval("document.fonts.check(\"12px 'IBM Plex Sans'\")"), "the bundled IBM Plex Sans font did not load"
+    assert page.eval("document.fonts.check(\"12px 'Source Sans 3 Variable'\")"), "the bundled Source Sans 3 font did not load"
     entries = json.loads(page.eval(
         "JSON.stringify([...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')]"
         ".map(e => e.name))"))
     assert entries, "no navigation or resource entries: the check would pass on nothing"
-    assert any("ibm-plex" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
+    assert any("source-sans-3" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
     app_origin = page.eval("location.origin")
     foreign = [url for url in entries
                if not (url.startswith(app_origin + "/") or re.match(r"^https?://127\.0\.0\.1(:\d+)?/", url)
