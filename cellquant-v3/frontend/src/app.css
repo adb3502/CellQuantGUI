@@ -59,9 +59,7 @@
    screen migrates, they get the primary button's dark-on-amber text (mockup #1B1606), disabled
    ones too (they stay amber, only faded).
    !important: Svelte's scoped selectors are more specific than anything global here. */
-/* accent-buttons */ html.dark :is(.btn-primary, .login-btn, .btn-apply, .collapsible-header .badge,
-  .style-btn.active, .toggle-btn.active, .play-btn, .player-btn.play, .btn-export.primary,
-  .ol-zoom button:hover) {
+/* accent-buttons */ html.dark :is(.login-btn, .style-btn.active, .btn-export.primary) {
   color: var(--cq-on-accent) !important;
 }
 
@@ -92,14 +90,6 @@ body {
 /* ══════════════════════════════════════════════════════════════
    UTILITY CLASSES
    ══════════════════════════════════════════════════════════════ */
-.font-display {
-  font-family: var(--font-display);
-}
-
-.font-body {
-  font-family: var(--font-body);
-}
-
 .font-ui {
   font-family: var(--font-ui);
 }
@@ -142,62 +132,6 @@ body {
   height: 14px;
   background: var(--accent);
   border-radius: var(--cq-r);
-}
-
-/* Stat cards */
-.stat-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px 20px;
-  box-shadow: var(--shadow-card);
-  transition: var(--transition-theme);
-}
-
-.stat-card:hover {
-  transform: translate(-1px, -1px);
-  box-shadow: var(--shadow-hover);
-}
-
-.dark .stat-card {
-  box-shadow: none;
-  border-radius: 0;
-}
-
-.dark .stat-card:hover {
-  transform: none;
-  background: var(--bg-hover);
-}
-
-/* Status badges */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border-radius: var(--radius-pill);
-  font-family: var(--font-ui);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.badge-success {
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.badge-warning {
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-
-.badge-error {
-  background: var(--error-soft);
-  color: var(--error);
-}
-
-.badge-accent {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 /* Progress bar */
