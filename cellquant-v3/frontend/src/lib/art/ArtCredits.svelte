@@ -9,8 +9,9 @@
 <section class="credits" aria-labelledby="credits-title" data-testid="image-credits">
 	<h3 id="credits-title">Image credits</h3>
 	<p class="lead">
-		The micrographs on the start, sign-in, empty and tour screens and in the sample images are public
-		images used under their licences. Outlines were drawn by Cellpose (cpsam) on reduced copies.
+		The micrographs on the start, sign-in, empty and tour screens and the sample images are public
+		images used under their licences. Outlines on the screens were drawn by Cellpose (cpsam) on
+		reduced copies.
 	</p>
 	<table>
 		<thead>
@@ -24,6 +25,14 @@
 					<td>{a.licence}{#if a.notes}<span class="src">{a.notes}</span>{/if}</td>
 				</tr>
 			{/each}
+			<tr>
+				<td>
+					<span class="title">Sample images: U2OS cells, DNA, actin and mitochondria (cpg0000-jump-pilot)</span>
+					<span class="src">https://registry.opendata.aws/cellpainting-gallery/</span>
+				</td>
+				<td>Chandrasekaran et al. 2024; JUMP Cell Painting Consortium; Cell Painting Gallery</td>
+				<td>CC0 1.0</td>
+			</tr>
 			<tr>
 				<td><span class="title">Source Sans 3 and Source Code Pro</span></td>
 				<td>Adobe</td>

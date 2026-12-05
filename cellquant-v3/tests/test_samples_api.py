@@ -35,10 +35,10 @@ def client(tmp_path, monkeypatch):
 @pytest.fixture
 def fake_sample(tmp_path, monkeypatch):
     root = tmp_path / "bundled sample"
-    for cond in ("Condition A", "Condition B"):
+    for cond in ("DMSO", "BAY-87-2243"):
         (root / cond).mkdir(parents=True)
-        for ch in ("DAPI", "Actin"):
-            tifffile.imwrite(root / cond / f"bpae1_{ch}.tif", np.zeros((8, 8), np.uint8))
+        for ch in ("DNA", "Actin", "Mito"):
+            tifffile.imwrite(root / cond / f"u2os1_{ch}.tif", np.zeros((8, 8), np.uint16))
     (root / "README.txt").write_text("credit", encoding="utf-8")
     monkeypatch.setattr(samples, "SAMPLE_ROOT", root)
     return root
@@ -51,8 +51,8 @@ def test_copy_makes_a_new_folder_each_time(client, fake_sample, tmp_path):
     assert r.status_code == 200, r.text
     body = r.json()
     assert Path(body["path"]) == dest / "CellQuant sample images"
-    assert body["conditions"] == 2 and body["files"] == 4
-    assert (dest / "CellQuant sample images" / "Condition B" / "bpae1_Actin.tif").is_file()
+    assert body["conditions"] == 2 and body["files"] == 6
+    assert (dest / "CellQuant sample images" / "BAY-87-2243" / "u2os1_Mito.tif").is_file()
 
     again = client.post(f"{API}/samples/copy", json={"destination": str(dest)})
     assert again.status_code == 200
@@ -76,12 +76,16 @@ def test_copy_needs_a_signed_in_user(client, fake_sample, tmp_path):
 def test_the_bundled_sample_is_laid_out_as_an_experiment():
     root = samples.SAMPLE_ROOT
     conditions = sorted(p.name for p in root.iterdir() if p.is_dir())
-    assert conditions == ["Condition A", "Condition B"]
+    assert conditions == ["BAY-87-2243", "DMSO"]
     for cond in conditions:
-        tiffs = sorted(p.name for p in (root / cond).glob("*.tif"))
-        assert len(tiffs) == 9  # three image sets x DAPI, Actin, Mito
-        assert {t.rsplit("_", 1)[1] for t in tiffs} == {"DAPI.tif", "Actin.tif", "Mito.tif"}
-    assert "CC BY 4.0" in (root / "README.txt").read_text(encoding="utf-8")
+        tiffs = sorted((root / cond).glob("*.tif"))
+        assert len(tiffs) == 9  # three image sets x DNA, Actin, Mito
+        assert {t.name.rsplit("_", 1)[1] for t in tiffs} == {"DNA.tif", "Actin.tif", "Mito.tif"}
+        for t in tiffs:
+            a = tifffile.imread(t)
+            # 16-bit on disk, so the Inspector reports the true bit depth; fields of about 1024 px.
+            assert a.dtype == np.uint16 and a.shape == (1024, 1024), (t.name, a.dtype, a.shape)
+    assert "CC0" in (root / "README.txt").read_text(encoding="utf-8")
 
 
 def test_the_copied_sample_scans_as_two_conditions_of_three_channels(client, tmp_path):
@@ -94,11 +98,14 @@ def test_the_copied_sample_scans_as_two_conditions_of_three_channels(client, tmp
     try:
         assert r.status_code == 200, r.text
         body = r.json()
-        assert sorted(c["name"] for c in body["conditions"]) == ["Condition A", "Condition B"]
+        assert sorted(c["name"] for c in body["conditions"]) == ["BAY-87-2243", "DMSO"]
         assert all(c["n_image_sets"] == 3 for c in body["conditions"])
         det = body["detection"]
-        assert sorted(det["channel_suffixes"]) == ["Actin", "DAPI", "Mito"]
+        assert sorted(det["channel_suffixes"]) == ["Actin", "DNA", "Mito"]
         assert det["n_incomplete"] == 0
-        assert det["suggested_nuclear"] == "DAPI"
+        assert det["suggested_nuclear"] == "DNA"
+        assert det["suggested_cyto"] == "Actin"
+        # A marker channel: the default run quantifies the channels with the marker role.
+        assert det["suggested_markers"] == ["Mito"]
     finally:
         get_session_manager().release_all_locks()

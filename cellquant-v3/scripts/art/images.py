@@ -68,7 +68,7 @@ IMAGES = [
                   (RED, 'Mitochondrial stain', 'Mitochondria', '#FF7A3D')),
         nucleus_channel=BLUE,
         display=1600,
-        tags=('hero', 'sample'),
+        tags=('hero',),
     ),
     ArtImage(
         id='bpae-rod-2',
@@ -81,7 +81,6 @@ IMAGES = [
                   (RED, 'Mitochondrial stain', 'Mitochondria', '#FF7A3D')),
         nucleus_channel=BLUE,
         layers=True,
-        tags=('sample',),
     ),
     ArtImage(
         id='bpae-rod-3',
@@ -93,7 +92,6 @@ IMAGES = [
         channels=((BLUE, 'Nuclear stain', 'Nuclei', '#5A8CFF'), (GREEN, 'Phalloidin', 'F-actin', '#6FD46A'),
                   (RED, 'Mitochondrial stain', 'Mitochondria', '#FF7A3D')),
         nucleus_channel=BLUE,
-        tags=('sample',),
     ),
     ArtImage(
         id='muntjac',

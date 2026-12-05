@@ -70,8 +70,8 @@ foreach ($Needed in @("cellquant/ai/kb/params.toml", "cellquant/ai/kb/concepts.t
     if ($Entries -notcontains $Needed) { throw "the wheel lacks $Needed" }
 }
 # The bundled sample experiment ("Try it with sample images"): README plus 2 conditions x 3 sets x 3 channels.
-if ($Entries -notcontains "cellquant/samples/bpae/README.txt") { throw "the wheel lacks the sample images' README" }
-$SampleTiffs = @($Entries | Where-Object { $_ -like "cellquant/samples/bpae/*/*.tif" }).Count
+if ($Entries -notcontains "cellquant/samples/u2os/README.txt") { throw "the wheel lacks the sample images' README" }
+$SampleTiffs = @($Entries | Where-Object { $_ -like "cellquant/samples/u2os/*/*.tif" }).Count
 if ($SampleTiffs -ne 18) { throw "the wheel has $SampleTiffs sample TIFFs, expected 18" }
 Invoke-Native uv @("pip", "install", "--python", $Python, "--link-mode", "copy", "--break-system-packages", "--no-deps", $Wheel.FullName)
 # The only tolerated incompatibility is nellie's declared napari dependency (never imported by the engine).

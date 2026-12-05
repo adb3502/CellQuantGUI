@@ -43,11 +43,16 @@ the image in the app. Per-channel layers (where present) keep one RGB channel ea
 - Channels: Nuclei (DAPI), F-actin (Alexa Fluor 488 phalloidin), Mitochondria (MitoTracker Red CMXRos)
 - Further changes: Cropped to remove the burned-in scale bar.
 
-## Sample experiment (`src/cellquant/samples/bpae`)
+## Sample experiment (`src/cellquant/samples/u2os`)
 
-Built from the three images by Erin Rod above (CC BY 4.0): each cropped to two 960 x 960 px
-halves, resized to 512 x 512 px and split into one 8-bit TIFF per channel. The two
-"conditions" are halves of the same images, not treatments. See README.txt there.
+- Human U2OS cells, Cell Painting stains (DNA, actin/Golgi/plasma membrane, mitochondria):
+  Cell Painting Gallery dataset cpg0000-jump-pilot, plate BR00117011, wells G09 (DMSO) and
+  G23 (BAY-87-2243) (Chandrasekaran et al., Nature Methods, 2024),
+  https://registry.opendata.aws/cellpainting-gallery/
+- Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+- Six fields (three per well): the centre 1024 x 1024 px of each 1080 x 1080 px field;
+  intensities divided by 128 (DNA, Actin) or 32 (Mito), the same for every image; still
+  16-bit. Built by scripts/art/make_sample.py. See README.txt there.
 
 ## Typefaces
 

@@ -1,6 +1,6 @@
 """The bundled sample experiment: copy it into a folder the person chose, then open it like any other.
 
-The images are public micrographs (see samples/bpae/README.txt for the credit and licence). The
+The images are public micrographs (see samples/u2os/README.txt for the credit and licence). The
 copy goes into a new sub-folder, so nothing the person already has is overwritten.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from cellquant.auth.middleware import CurrentUser, get_current_user
 
 router = APIRouter(prefix="/samples", tags=["samples"])
 
-SAMPLE_ROOT = Path(__file__).resolve().parents[2] / "samples" / "bpae"
+SAMPLE_ROOT = Path(__file__).resolve().parents[2] / "samples" / "u2os"
 FOLDER_NAME = "CellQuant sample images"
 
 

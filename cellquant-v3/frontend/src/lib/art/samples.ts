@@ -18,7 +18,7 @@ export async function trySampleImages(open: (path: string) => void): Promise<voi
 	try {
 		const done = await copySampleImages(parent);
 		showToast(
-			`Copied ${done.files} sample TIFFs (bovine endothelial cells, CC BY 4.0) to ${done.path}`,
+			`Copied ${done.files} sample TIFFs (U2OS cells from the Cell Painting Gallery, CC0) to ${done.path}`,
 			'info'
 		);
 		open(done.path);

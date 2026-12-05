@@ -721,7 +721,7 @@
 			motif="merge"
 			title="No experiment open"
 			body="Choose a folder of TIFFs. Each sub-folder becomes a condition."
-			note="The sample is 18 public TIFFs of bovine endothelial cells (Erin Rod, CC BY 4.0) in two conditions, copied into a folder you choose."
+			note="The sample is 18 public TIFFs of U2OS cells (Cell Painting Gallery, CC0): DMSO and BAY-87-2243, three fields each, copied into a folder you choose."
 			data-testid="setup-empty"
 		>
 			<Button variant="primary" icon={FolderOpen} onclick={() => openFolderPicker('experiment')}>Open folder…</Button>

@@ -8,16 +8,15 @@ Writes, for every image in images.py:
   frontend/static/art/<id>.webp                 the merged image (display size)
   frontend/static/art/<id>-<structure>.webp     one coloured layer per channel (layers=True only)
   frontend/src/lib/art/data/<id>.json           cell and nucleus outlines as SVG path data
-plus frontend/src/lib/art/catalog.json (titles, credits, channels, scale) and the sample
-experiment under src/cellquant/samples/bpae/. With a preview dir, also writes an overlay
-PNG per image for checking the masks by eye.
+plus frontend/src/lib/art/catalog.json (titles, credits, channels, scale) and
+frontend/static/art/CREDITS.md. With a preview dir, also writes an overlay PNG per image for
+checking the masks by eye. The sample experiment is scripts/art/make_sample.py.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 
 import numpy as np
@@ -31,7 +30,6 @@ Image.MAX_IMAGE_PIXELS = 60_000_000
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 STATIC = os.path.join(ROOT, 'frontend', 'static', 'art')
 DATA = os.path.join(ROOT, 'frontend', 'src', 'lib', 'art', 'data')
-SAMPLES = os.path.join(ROOT, 'src', 'cellquant', 'samples', 'bpae')
 
 # Cells smaller than this fraction of the image area are dropped (debris, fragments).
 MIN_CELL_FRACTION = 0.0008
@@ -79,7 +77,9 @@ def outline(mask: np.ndarray, tolerance: float) -> np.ndarray | None:
 
 def path_d(pts: np.ndarray) -> str:
     q = np.round(pts, 1)
-    fmt = lambda v: ('%g' % v)
+    def fmt(v):
+        return '%g' % v
+
     body = ' '.join(f'{fmt(x)},{fmt(y)}' for x, y in q)
     return f'M{body}Z'
 
@@ -149,40 +149,19 @@ def preview(rgb: np.ndarray, cells: list[dict], path: str):
     im.save(path)
 
 
-def write_samples(src: str):
-    """Two conditions x three image sets x three single-channel 8-bit TIFFs, from Erin Rod's BPAE images."""
-    import tifffile
-
-    if os.path.isdir(SAMPLES):
-        shutil.rmtree(SAMPLES)
-    names = {0: 'Mito', 1: 'Actin', 2: 'DAPI'}  # rgb index -> channel token
-    sources = [i for i in IMAGES if 'sample' in i.tags]
-    for n, img in enumerate(sources, start=1):
-        im = original(img, src)  # 1920 x 1452
-        top = (im.height - 960) // 2
-        for cond, left in (('Condition A', 0), ('Condition B', 960)):
-            tile = im.crop((left, top, left + 960, top + 960)).resize((512, 512), Image.LANCZOS)
-            a = np.asarray(tile)
-            folder = os.path.join(SAMPLES, cond)
-            os.makedirs(folder, exist_ok=True)
-            for k, token in names.items():
-                tifffile.imwrite(os.path.join(folder, f'bpae{n}_{token}.tif'), a[..., k], compression='zlib')
-    with open(os.path.join(SAMPLES, 'README.txt'), 'w', encoding='utf-8', newline='\r\n') as f:
-        f.write(
-            'CellQuant sample images\n\n'
-            'Bovine pulmonary artery endothelial cells, three channels per image set:\n'
-            '  DAPI  - nuclei (blue in the source images)\n'
-            '  Actin - F-actin, phalloidin (green)\n'
-            '  Mito  - mitochondria (red)\n\n'
-            'Condition A and Condition B are the left and right halves of the same three\n'
-            'micrographs. The cells were not treated differently: the two conditions only\n'
-            'show how CellQuant compares conditions.\n\n'
-            'Source: Erin Rod, "Bovine Pulmonary Artery Endothelial Cells Fluorescent Image"\n'
-            '(1, 2 and 3), Wikimedia Commons, CC BY 4.0\n'
-            'https://creativecommons.org/licenses/by/4.0/\n'
-            'Modified: cropped to 960 x 960 px, resized to 512 x 512 px, split into one\n'
-            '8-bit TIFF per channel. The originals are JPEG files, so these are not raw data.\n'
-        )
+SAMPLE_CREDIT = [
+    '## Sample experiment (`src/cellquant/samples/u2os`)',
+    '',
+    '- Human U2OS cells, Cell Painting stains (DNA, actin/Golgi/plasma membrane, mitochondria):',
+    '  Cell Painting Gallery dataset cpg0000-jump-pilot, plate BR00117011, wells G09 (DMSO) and',
+    '  G23 (BAY-87-2243) (Chandrasekaran et al., Nature Methods, 2024),',
+    '  https://registry.opendata.aws/cellpainting-gallery/',
+    '- Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/',
+    '- Six fields (three per well): the centre 1024 x 1024 px of each 1080 x 1080 px field;',
+    '  intensities divided by 128 (DNA, Actin) or 32 (Mito), the same for every image; still',
+    '  16-bit. Built by scripts/art/make_sample.py. See README.txt there.',
+    '',
+]
 
 
 def write_credits():
@@ -211,11 +190,7 @@ def write_credits():
             lines.append(f'- Further changes: {img.notes}')
         lines.append('')
     lines += [
-        '## Sample experiment (`src/cellquant/samples/bpae`)',
-        '',
-        'Built from the three images by Erin Rod above (CC BY 4.0): each cropped to two 960 x 960 px',
-        'halves, resized to 512 x 512 px and split into one 8-bit TIFF per channel. The two',
-        '"conditions" are halves of the same images, not treatments. See README.txt there.',
+        *SAMPLE_CREDIT,
         '',
         '## Typefaces',
         '',
@@ -273,7 +248,6 @@ def main(src: str, cache: str, preview_dir: str | None) -> int:
         print(f'{img.id:18} {w}x{h} cells {len(cells):3} with nucleus {catalog[-1]["nuclei"]:3}')
     with open(os.path.join(ROOT, 'frontend', 'src', 'lib', 'art', 'catalog.json'), 'w', encoding='utf-8') as f:
         json.dump(catalog, f, indent=1, ensure_ascii=False)
-    write_samples(src)
     write_credits()
     print('static art bytes', total)
     return 0
