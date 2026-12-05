@@ -791,6 +791,9 @@ EXEMPT_ROUTES = {
     # Needs a login, which this test's client lacks (401 before the check); its
     # 423 on a read-only project is asserted in tests/ai/test_chat_api.py.
     ("POST", "/api/v1/ai/proposals/{proposal_id}/apply"),
+    # Computes statistics from the results in memory and writes nothing; a read-only
+    # project gets them too (tests/test_stats_api.py).
+    ("POST", "/api/v1/quantification/statistics/{session_id}"),
 }
 # Requests whose shape cannot be derived from the signature.
 RAW_BODIES: dict = {}

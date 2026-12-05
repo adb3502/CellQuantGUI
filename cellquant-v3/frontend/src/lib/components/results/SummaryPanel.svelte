@@ -4,11 +4,14 @@
 	 * SD, a 95% CI, median and IQR, or for the SuperPlot the mean ± SEM of field medians),
 	 * computed by the same function as the chart, in the chart's order and colours, so the line on
 	 * the chart and the row here are the same number. The header says which statistic it is.
+	 * Beside it, the field level from the engine (`cellquant/core/stats`): the number of fields and
+	 * the mean ± SEM of the field medians (or means), so cell and field summaries sit side by side.
 	 * Rows can be dragged (or moved with Alt+Up/Down) to reorder the conditions everywhere.
 	 */
 	import { GripVertical } from 'lucide-svelte';
 	import Panel from '$lib/ui/Panel.svelte';
-	import { formatPercent } from '$lib/components/charts/figure/format';
+	import { formatMeanError, formatPercent } from '$lib/components/charts/figure/format';
+	import type { EngineStats } from '$lib/components/charts/figure/engine-stats';
 	import { moveCondition } from '$lib/components/charts/figure/conditions';
 	import type { SummaryTable } from '$lib/components/charts/figure/summary';
 
@@ -18,7 +21,8 @@
 		order,
 		reference,
 		colors,
-		onorder
+		onorder,
+		engine = null
 	}: {
 		table: SummaryTable | null;
 		/** The value's axis title with its unit: "Mito CTCF (a.u.)". */
@@ -27,7 +31,27 @@
 		reference: string | null;
 		colors: Map<string, string>;
 		onorder: (order: string[]) => void;
+		/** The engine's statistics for the same cells: the field-level summary. */
+		engine?: EngineStats | null;
 	} = $props();
+
+	const fieldsOf = $derived(new Map((engine?.summary ?? []).map((s) => [s.condition, s])));
+	const fieldWord = $derived(engine?.field_value === 'mean' ? 'means' : 'medians');
+	/**
+	 * The cell columns: the graph's statistic when the graph summarises cells; when it summarises
+	 * fields (SuperPlot, per-field view), the engine's mean ± SEM of the cells.
+	 */
+	const fromEngine = $derived(table?.statistic === 'fields-sem' || !(table?.label ?? '').endsWith(' of cells'));
+	const cellLabel = $derived(fromEngine ? 'Mean ± SEM of cells' : (table?.label ?? ''));
+	function cellText(r: { name: string; text: string }): string {
+		if (!fromEngine) return r.text;
+		const s = fieldsOf.get(r.name)?.cells;
+		return s && s.mean !== null ? formatMeanError(s.mean, s.sem ?? NaN) : '–';
+	}
+	function fieldText(name: string): string {
+		const s = fieldsOf.get(name)?.fields;
+		return s && s.mean !== null ? formatMeanError(s.mean, s.sem ?? NaN) : '–';
+	}
 
 	const shown = $derived.by(() => {
 		const rows = table?.rows ?? [];
@@ -37,7 +61,6 @@
 		};
 		return [...rows].sort((a, b) => rank(a.name) - rank(b.name));
 	});
-	const cvOf = $derived(table?.statistic === 'fields-sem' ? 'field medians' : 'cells');
 
 	let dragging = $state<string | null>(null);
 	let over = $state<string | null>(null);
@@ -61,18 +84,24 @@
 	}
 </script>
 
-<Panel id="summary" title="Summary by condition" size={150} min={70} collapsible meta={table?.label ?? ''} data-testid="results-summary">
+<Panel id="summary" title="Summary by condition" size={150} min={70} collapsible meta={valueTitle} data-testid="results-summary">
 	<div class="cq-scroll">
 		{#if shown.length}
 			<table class="cq-table summary" aria-label="Summary by condition">
 				<thead>
 					<tr>
-						<th class="grip" aria-label="Drag to reorder"></th>
-						<th>Condition</th>
-						<th class="n">Cells</th>
-						<th class="n">Fields</th>
-						<th class="n" title={table?.label}>{valueTitle}</th>
-						<th class="n" title="Coefficient of variation of the {cvOf}">CV (%)</th>
+						<th class="grip" rowspan="2" aria-label="Drag to reorder"></th>
+						<th rowspan="2">Condition</th>
+						<th class="grp" colspan="3" scope="colgroup">Cells</th>
+						<th class="grp" colspan="3" scope="colgroup">Field {fieldWord}</th>
+					</tr>
+					<tr class="sub">
+						<th class="n" title="Number of cells">n</th>
+						<th class="n" title="{cellLabel}, {valueTitle}">{cellLabel.replace(/ of cells$/, '')}</th>
+						<th class="n" title="Coefficient of variation of the cells">CV (%)</th>
+						<th class="n" title="Number of fields of view">n</th>
+						<th class="n" title="Mean ± SEM of the field {fieldWord}, {valueTitle}">Mean ± SEM</th>
+						<th class="n" title="Coefficient of variation of the field {fieldWord}">CV (%)</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -110,10 +139,12 @@
 								<span>{name}</span>
 								{#if name === reference}<span class="ref">reference</span>{/if}
 							</td>
-							<td class="n">{r.nCells.toLocaleString('en-US')}</td>
-							<td class="n">{r.fields.length}</td>
-							<td class="n">{r.text}</td>
-							<td class="n">{formatPercent(r.cv)}</td>
+							<td class="n">{fromEngine ? (fieldsOf.get(name)?.n_cells.toLocaleString('en-US') ?? '–') : r.nCells.toLocaleString('en-US')}</td>
+							<td class="n">{cellText(r)}</td>
+							<td class="n">{formatPercent(fromEngine ? (fieldsOf.get(name)?.cells.cv_percent ?? NaN) : r.cv)}</td>
+							<td class="n">{fieldsOf.get(name)?.n_fields ?? r.fields.length}</td>
+							<td class="n">{fieldText(name)}</td>
+							<td class="n">{formatPercent(fieldsOf.get(name)?.fields.cv_percent ?? NaN)}</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -132,6 +163,13 @@
 	}
 	.summary th.n {
 		font-family: var(--cq-font-ui);
+	}
+	.summary th.grp {
+		text-align: center;
+		border-bottom-color: var(--cq-line-2);
+	}
+	.summary tr.sub th {
+		top: var(--cq-h-th);
 	}
 	.grip {
 		width: 14px;

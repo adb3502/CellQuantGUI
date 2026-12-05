@@ -5,6 +5,8 @@
 
 import { saveExport, suggestedName, FILTERS, type SaveOutcome } from '$lib/shell/export';
 import { projectName } from '$lib/shell/project';
+import type { StatsRequest } from '$lib/components/charts/figure/cells';
+import type { EngineStats } from '$lib/components/charts/figure/engine-stats';
 import { experimentPath, outputPath } from '$stores/experiment';
 import { get } from 'svelte/store';
 import { authToken } from '$stores/auth';
@@ -778,8 +780,8 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 // ── Export ────────────────────────────────────────────────
 
 /** An export's bytes from the engine (the engine also keeps its own copy in the output folder). */
-export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST'): Promise<ArrayBuffer> {
-	const res = await engineFetch(path, { method });
+export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST', body?: unknown): Promise<ArrayBuffer> {
+	const res = await engineFetch(path, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 	if (!res.ok) throw new ApiError(res.status, await res.text());
 	return res.arrayBuffer();
 }
@@ -798,12 +800,32 @@ export async function exportCsv(sessionId: string, includeOutliers = false): Pro
 	});
 }
 
-export async function exportExcel(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+/**
+ * Save as, then the engine's Excel export: the results, then the summary by condition and the
+ * statistics at the cell and field level (for the figure's measurement and filters when given,
+ * and for every CTCF column).
+ */
+export async function exportExcel(sessionId: string, includeOutliers = false, statistics?: StatsRequest | null): Promise<SaveOutcome> {
 	return saveExport({
 		suggestedName: suggestedName('xlsx', { project: exportProject() }),
 		filters: FILTERS.xlsx,
 		defaultDir: get(outputPath),
-		bytes: () => fetchExportBytes(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`)
+		bytes: () => fetchExportBytes(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`, 'POST', statistics ?? undefined)
+	});
+}
+
+/** The statistics of a Results figure at every level (cells, fields, and replicates if any). */
+export async function getStatistics(sessionId: string, req: StatsRequest, signal?: AbortSignal): Promise<EngineStats> {
+	return request(`/quantification/statistics/${sessionId}`, { method: 'POST', body: JSON.stringify(req), signal });
+}
+
+/** Save as, then the figure's statistics as one CSV table (summary by condition, cells, fields). */
+export async function exportStatistics(sessionId: string, req: StatsRequest, title: string): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: `${(title || exportProject() || 'cellquant').replace(/\s+/g, '_')}_statistics.csv`,
+		filters: FILTERS.csv,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/statistics/${sessionId}`, 'POST', req)
 	});
 }
 

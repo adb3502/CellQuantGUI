@@ -105,3 +105,27 @@ class QCSummaryResponse(BaseModel):
 
     summary: List[dict]
     fov_data: List[dict]
+
+
+class StatisticsMeasurement(BaseModel):
+    """One results column, or a ratio of two (the JC-1 red / green CTCF ratio)."""
+
+    column: Optional[str] = None
+    numerator: Optional[str] = None
+    denominator: Optional[str] = None
+
+
+class StatisticsRequest(BaseModel):
+    """The cells of a Results figure and how to compare its conditions.
+
+    ``exclude_zeros`` and ``positive_only`` are the figure's "No zeros" and log axis; the
+    statistics then use exactly the cells the figure draws (``cellquant.core.stats.selection``).
+    """
+
+    measurement: StatisticsMeasurement = StatisticsMeasurement()
+    exclude_zeros: bool = False
+    positive_only: bool = False
+    order: List[str] = []
+    reference: Optional[str] = None
+    field_value: Literal["median", "mean"] = "median"
+    adjust: Literal["bonferroni", "holm"] = "bonferroni"

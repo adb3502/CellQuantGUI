@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { beeswarm, strideSample } from './beeswarm';
 import { axisTitleRuns, exactP, linearAxis, logAxis, stars } from './format';
-import { ci95, kruskalWallis, mannWhitney, t975 } from './stats';
+import { ci95, t975 } from './stats';
 import { buildColumnFigure, boxStats, stackBrackets, type ColumnGroup, type ColumnOptions } from './column';
 import { buildFrequencyFigure } from './frequency';
 import { colourConditions, forDark, hexToOklab, isOrderedSeries, PALETTES, resolvePalette } from './palettes';
@@ -126,13 +126,7 @@ describe('Prism numbers', () => {
 		expect(exactP(0.123)).toBe('P = 0.12');
 	});
 
-	it('two groups: Mann-Whitney is Kruskal-Wallis (z² = H, same P); t quantiles for the 95% CI', () => {
-		const a = [1, 3, 5, 7, 9, 11, 2];
-		const b = [2, 4, 6, 8, 10, 12, 14, 14];
-		const mw = mannWhitney(a, b)!;
-		const kw = kruskalWallis([a, b])!;
-		expect(mw.z ** 2).toBeCloseTo(kw.H, 9);
-		expect(mw.p).toBeCloseTo(kw.p, 9);
+	it('t quantiles for the 95% CI error bar', () => {
 		expect(t975(1)).toBe(12.706);
 		expect(t975(30)).toBe(2.042);
 		expect(t975(120)).toBeCloseTo(1.9799, 3);
@@ -160,23 +154,30 @@ describe('significance brackets', () => {
 		expect(b.find((x) => x.a === 2)!.y).toBe(85);
 	});
 
-	it('in a figure: stars by default, exact P on request, none when off; the test is in the caption only', () => {
+	it('in a figure: the given P values as stars by default, exact P on request, none when off; the test is in the caption only', () => {
 		const g = groups(['DMSO', 'FCCP', 'Oligomycin', 'Rotenone']);
-		const fig = buildColumnFigure(g, base);
+		const stats = {
+			comparisons: [
+				{ a: 'DMSO', b: 'FCCP', p: 2e-7 },
+				{ a: 'DMSO', b: 'Oligomycin', p: 0.003 },
+				{ a: 'DMSO', b: 'Rotenone', p: 0.2 }
+			],
+			caption: "Kruskal-Wallis test on cells: H(3) = 42.1, P < 0.0001. Brackets on cells: Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted."
+		};
+		const fig = buildColumnFigure(g, { ...base, stats });
 		const t = texts(fig.scene).map(textOf);
-		expect(t.filter((s) => /^(\*+|ns)$/.test(s))).toHaveLength(3);
+		expect(t.filter((s) => /^(\*+|ns)$/.test(s)).sort()).toEqual(['**', '****', 'ns']);
 		expect(t.some((s) => /Dunn|Kruskal|Mann/.test(s))).toBe(false);
-		expect(fig.caption).toContain("Dunn's multiple comparisons test against DMSO");
-		expect(fig.caption).toMatch(/Kruskal-Wallis test on cells: H\(3\) = [\d.,]+, P [<=] /);
+		expect(fig.caption).toContain(stats.caption);
 		expect(fig.caption).toContain('****P < 0.0001');
-		const exact = buildColumnFigure(g, { ...base, significance: 'exact' });
-		expect(texts(exact.scene).map(textOf).filter((s) => /^P [<=] /.test(s))).toHaveLength(3);
-		const off = buildColumnFigure(g, { ...base, significance: 'off' });
+		const exact = buildColumnFigure(g, { ...base, stats, significance: 'exact' });
+		expect(texts(exact.scene).map(textOf).filter((s) => /^P [<=] /.test(s)).sort()).toEqual(['P < 0.0001', 'P = 0.0030', 'P = 0.20']);
+		const off = buildColumnFigure(g, { ...base, stats, significance: 'off' });
 		expect(texts(off.scene).map(textOf).filter((s) => /^(\*+|ns|P [<=].*)$/.test(s))).toHaveLength(0);
-		// No reference: the omnibus result only; no invented pairwise P values.
-		const none = buildColumnFigure(g, { ...base, reference: null });
+		// While the engine is computing (or with no reference): no brackets, nothing invented.
+		const none = buildColumnFigure(g, { ...base, stats: null });
 		expect(texts(none.scene).map(textOf).filter((s) => /^(\*+|ns)$/.test(s))).toHaveLength(0);
-		expect(none.caption).toContain('no pairwise comparisons are drawn');
+		expect(none.caption).not.toMatch(/Dunn|Kruskal|Mann/);
 	});
 });
 
@@ -266,7 +267,7 @@ describe('the column figure (Prism conventions)', () => {
 		// The summary drawn equals the summary table: mean ± SEM of cells.
 		expect(fig.summary.label).toBe('Mean ± SEM of cells');
 		expect(fig.summary.rows[0].nCells).toBe(319);
-		expect(fig.caption).toMatch(/^Each symbol is one cell; line, mean; error bars, SEM\. n = 319 \(DMSO\), 319 \(BAY-87-2243\) cells\. Two-tailed Mann-Whitney test on cells: P/);
+		expect(fig.caption).toMatch(/^Each symbol is one cell; line, mean; error bars, SEM\. n = 319 \(DMSO\), 319 \(BAY-87-2243\) cells\.$/);
 		// Hits carry the row so a click selects the cell in the table.
 		expect(fig.scene.hits.filter((h) => h.row !== undefined)).toHaveLength(638);
 	});
