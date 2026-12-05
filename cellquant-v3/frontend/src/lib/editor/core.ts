@@ -20,6 +20,7 @@ import {
 	type MemStats,
 	type OpenInfo,
 	type OpenRequest,
+	type PyramidEvent,
 	type SaveEvent,
 	type SaveStatus,
 	type TileBatch,
@@ -29,6 +30,7 @@ import {
 export const CELLS_EVENT = 'editor://cells';
 export const SAVE_EVENT = 'editor://save';
 export const JOURNAL_EVENT = 'editor://journal';
+export const PYRAMID_EVENT = 'editor://pyramid';
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	try {
@@ -76,6 +78,11 @@ export function closeImage(handle: number): Promise<void> {
 
 export function memStats(): Promise<MemStats> {
 	return call('editor_mem_stats', {});
+}
+
+/** Hear how far each store's image pyramids are built; callers ignore other handles. */
+export function onPyramidProgress(cb: (e: PyramidEvent) => void): Promise<UnlistenFn> {
+	return listen<PyramidEvent>(PYRAMID_EVENT, (e) => cb(e.payload));
 }
 
 /** Hear every store's cell-scan result; callers ignore other handles. */

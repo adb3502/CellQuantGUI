@@ -68,6 +68,8 @@ export class EditorRenderer {
 	readonly supported: boolean;
 	/** Whether the last frame drew every visible layer from tiles of the target level. */
 	lastDrawComplete = false;
+	/** Whether the last frame drew every visible layer everywhere, from tiles of any level. */
+	lastDrawCovered = false;
 	/** The last draw left tiles it could have drawn un-uploaded (the frame's budget ran out): draw again. */
 	uploadsDeferred = false;
 	/** Tile bytes the last draw uploaded (perf marks). */
@@ -329,6 +331,7 @@ export class EditorRenderer {
 		const level = levelFor(v.zoom, info.levels);
 		const span = T * 2 ** level;
 		let complete = true;
+		let covered = true;
 		for (const q of visibleTiles(v, info.width, info.height, T, level, 0)) {
 			const x0 = q.tx * span;
 			const y0 = q.ty * span;
@@ -337,6 +340,7 @@ export class EditorRenderer {
 			visible.forEach(({ i }, k) => {
 				const placed = this.find(1 + i, level, q.tx, q.ty);
 				complete &&= placed?.level === level;
+				covered &&= placed !== null;
 				gl.activeTexture(gl.TEXTURE0 + k);
 				if (placed) {
 					gl.bindTexture(gl.TEXTURE_2D, placed.tex);
@@ -350,6 +354,7 @@ export class EditorRenderer {
 
 			const labels = this.find(0, level, q.tx, q.ty);
 			complete &&= labels?.level === level;
+			covered &&= labels !== null;
 			gl.activeTexture(gl.TEXTURE0 + LABEL_UNIT);
 			if (labels) {
 				gl.bindTexture(gl.TEXTURE_2D, labels.tex);
@@ -363,6 +368,7 @@ export class EditorRenderer {
 		}
 		gl.bindVertexArray(null);
 		this.lastDrawComplete = complete;
+		this.lastDrawCovered = covered;
 	}
 
 	/** Redraw the last view and read it back: RGBA, row 0 at the top. */

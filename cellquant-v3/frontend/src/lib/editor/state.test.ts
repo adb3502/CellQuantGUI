@@ -27,7 +27,8 @@ import {
 	setOpened,
 	tileCache,
 	unhide,
-	updateCells
+	updateCells,
+	preparingLabel
 } from './state';
 import { tileKey } from './tilecache';
 
@@ -38,7 +39,7 @@ function info(over: Partial<OpenInfo> = {}): OpenInfo {
 		height: 700,
 		tile: 512,
 		levels: 3,
-		channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 100, plane_min: 0, plane_max: 200 }],
+		channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 100, plane_min: 0, plane_max: 200, ready_from: 0 }],
 		editable: true,
 		view_only_reason: null,
 		available_kinds: ['cell'],
@@ -382,5 +383,13 @@ describe('editBlockedReason', () => {
 		setCells({ ready: true, max_id: 5, cells: [{ id: 5, index: 1, area: 3, bbox: [0, 0, 2, 2] }], error: null });
 		expect(editBlockedReason(get(editor))).toBeNull();
 		expect(indexToId[1]).toBe(5);
+	});
+});
+
+describe('preparingLabel', () => {
+	it('is a plain percentage that never claims 100 before the image is complete', () => {
+		expect(preparingLabel(0)).toBe('Preparing image… 0%');
+		expect(preparingLabel(42.7)).toBe('Preparing image… 42%');
+		expect(preparingLabel(100)).toBe('Preparing image… 99%');
 	});
 });

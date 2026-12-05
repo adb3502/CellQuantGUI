@@ -15,6 +15,7 @@
 		getCells,
 		idsInRect,
 		onCellsReady,
+		onPyramidProgress,
 		openImage,
 		redo,
 		runOp,
@@ -24,7 +25,7 @@
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
 	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
 	import { carryDisplay, centreOnCell, inOrder, takePreloaded } from '$lib/editor/nav';
-	import { installEditorHooks, markFrame, markInput, markPhases, markPress, markTileBatch, markTilesComplete, perfEnabled } from '$lib/editor/perf';
+	import { installEditorHooks, markAt, markFrame, markInput, markPhases, markPress, markTileBatch, markTilesComplete, perfEnabled } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -33,6 +34,7 @@
 		type MaskKind,
 		type MenuOp,
 		type OpenInfo,
+		type PyramidEvent,
 		type TileReq
 	} from '$lib/editor/protocol';
 	import { EditorRenderer, NO_WEBGL2 } from '$lib/editor/renderer';
@@ -65,6 +67,7 @@
 		clientToDevice,
 		fit,
 		imageToScreen,
+		limitToReady,
 		oneToOne,
 		panBy,
 		screenToImage,
@@ -145,6 +148,14 @@
 	let zoomChangedAt = -Infinity;
 	let settleTimer: ReturnType<typeof setTimeout> | null = null;
 	let tilesMarked = false;
+	let firstPixelsMarked = false;
+	/**
+	 * Per channel, the finest pyramid level that can be read: while a large image's fine levels are
+	 * still being built, its tiles are asked for at this level (and drawn finer once they land).
+	 */
+	let readyFrom: number[] = [];
+	/** The latest pyramid progress of each store, kept for an open that has not answered yet. */
+	const pyramidEvents = new Map<number, PyramidEvent>();
 	/** A tile load failed for this image: stop asking until it is opened again. */
 	let loadFailed = false;
 	const inflight = new Set<string>();
@@ -192,6 +203,10 @@
 		renderer.draw(view);
 		drawOverlay();
 		markFrame(start, renderer.lastUploadBytes);
+		if (info && renderer.lastDrawCovered && !firstPixelsMarked) {
+			firstPixelsMarked = true;
+			markAt('first-pixels');
+		}
 		// Tiles left for the next frames by the per-frame upload budget.
 		if (renderer.uploadsDeferred) requestDraw();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
@@ -223,7 +238,7 @@
 	 */
 	function requestTiles() {
 		if (!info || handle === null || view.width <= 0) return;
-		const needed = tilesForView(view, info, layers());
+		const needed = limitToReady(tilesForView(view, info, layers()), readyFrom);
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
@@ -315,6 +330,9 @@
 		info = null;
 		inflight.clear();
 		tilesMarked = false;
+		firstPixelsMarked = false;
+		readyFrom = [];
+		pyramidEvents.clear();
 		loadFailed = false;
 		viewOnlyToastShown = false;
 		message = null;
@@ -329,7 +347,9 @@
 
 		let opened: OpenInfo;
 		try {
+			markAt('open-sent');
 			opened = await openImage({ ...req, preview: false });
+			markAt('open-answered');
 		} catch (e) {
 			if (gen === generation) {
 				report(e, 'Could not open the image');
@@ -345,7 +365,10 @@
 		opening = false;
 		info = opened;
 		handle = opened.handle;
+		readyFrom = opened.channels.map((c) => c.ready_from);
 		setOpened(opened);
+		const progress = pyramidEvents.get(opened.handle);
+		if (progress) applyPyramid(progress);
 		setCurrentImage(req, cellCount, opened.editable && !opened.preview);
 		if (!opened.preview) {
 			// The editor page's JournalNotice says the rest (and offers to undo them).
@@ -378,6 +401,17 @@
 		} catch (e) {
 			if (gen === generation) report(e, 'Could not index the cells');
 		}
+	}
+
+	/** The open image's pyramid moved on: draw the levels that landed, and say how far it is. */
+	function applyPyramid(ev: PyramidEvent) {
+		if (ev.handle !== handle) return;
+		pyramidEvents.delete(ev.handle);
+		readyFrom = ev.ready_from;
+		const preparing = ev.complete || ev.error ? null : ev.percent;
+		editor.update((s) => (s.handle === ev.handle ? { ...s, preparing, preparingError: ev.error } : s));
+		if (ev.complete) markAt('full-quality');
+		requestDraw();
 	}
 
 	function fitIfSized() {
@@ -1080,6 +1114,7 @@
 	// ── lifecycle ──────────────────────────────────────────
 
 	let unlistenCells: (() => void) | null = null;
+	let unlistenPyramid: (() => void) | null = null;
 	let uninstallHooks = () => {};
 	let resizer: ResizeObserver | null = null;
 	let stopDprWatch = () => {};
@@ -1147,6 +1182,15 @@
 				else unlistenCells = fn;
 			})
 			.catch(() => {});
+		onPyramidProgress((ev) => {
+			pyramidEvents.set(ev.handle, ev); // until its open has answered
+			applyPyramid(ev);
+		})
+			.then((fn) => {
+				if (stopped) fn();
+				else unlistenPyramid = fn;
+			})
+			.catch(() => {});
 
 
 
@@ -1192,6 +1236,7 @@
 		setCurrentImage(null);
 		handle = null;
 		unlistenCells?.();
+		unlistenPyramid?.();
 		uninstallHooks();
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);

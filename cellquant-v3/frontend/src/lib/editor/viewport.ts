@@ -136,6 +136,27 @@ export function tilesForView(v: Viewport, grid: ImageGrid, layers: number[], mar
 }
 
 /**
+ * `needed` with each channel tile of a level not built yet (finer than its
+ * channel's `readyFrom`) replaced by the tile covering it at the finest level
+ * that is, once each: the renderer draws that until the finer one lands.
+ * Label tiles (layer 0) are read from the mask and always ready.
+ */
+export function limitToReady(needed: readonly TileReq[], readyFrom: readonly number[]): TileReq[] {
+	const out: TileReq[] = [];
+	const seen = new Set<string>();
+	for (const r of needed) {
+		const from = r.layer === 0 ? 0 : (readyFrom[r.layer - 1] ?? 0);
+		const shift = Math.max(0, from - r.level);
+		const t = shift ? { layer: r.layer, level: from, tx: r.tx >> shift, ty: r.ty >> shift } : r;
+		const key = `${t.layer}/${t.level}/${t.tx}/${t.ty}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(t);
+	}
+	return out;
+}
+
+/**
  * The tiles of `needed` to fetch now: those not held (`held`), and while the
  * zoom is still changing (`settling`) only the coarsest level's, so a zoom
  * does not stream every level it passes through.
