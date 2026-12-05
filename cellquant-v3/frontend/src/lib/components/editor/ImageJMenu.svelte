@@ -184,7 +184,7 @@
 <div class="imagej-menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
 	<button
 		bind:this={trigger}
-		class="tool-btn font-ui"
+		class="tool-btn"
 		class:active={open}
 		aria-haspopup="true"
 		aria-expanded={open}
@@ -193,11 +193,11 @@
 		onclick={toggle}
 		title="ImageJ / Fiji: import ROIs, write the RoiSet, open in Fiji"
 	>
-		<Microscope size={16} /> <span class="tool-label">ImageJ</span>
+		<Microscope size={13} /> <span class="tool-label">ImageJ</span>
 	</button>
 
 	{#if open}
-		<div class="panel font-ui" id="imagej-menu-panel" role="group" aria-label="ImageJ and Fiji">
+		<div class="panel" id="imagej-menu-panel" role="group" aria-label="ImageJ and Fiji">
 			{#if preview !== null}
 				<p class="scope">
 					{preview.mode === 'replace' ? 'Replace the cells with' : 'Add to the cells'} <strong>{preview.file}</strong>:
@@ -251,69 +251,69 @@
 		gap: 8px;
 	}
 	.tool-btn {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		padding: 5px 8px;
+		gap: 5px;
+		height: var(--cq-h-control);
+		padding: 0 var(--cq-s3);
 		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		font-size: 11px;
-		cursor: pointer;
-		transition: all var(--transition-fast);
+		border: 0;
+		border-radius: var(--cq-r);
+		color: var(--cq-ink);
+		font: inherit;
+		cursor: default;
 	}
-	.tool-btn:hover {
-		color: var(--text);
-		background: var(--bg-hover);
-	}
+	.tool-btn:hover:not(:disabled),
 	.tool-btn.active {
-		color: var(--accent);
-		border-color: var(--accent-soft);
-		background: var(--accent-soft);
+		background: var(--cq-p3);
 	}
 	.tool-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
+		color: var(--cq-faint);
 	}
-	.tool-label {
-		font-weight: 500;
-	}
+	/* The Studio menu look (lib/ui MenuItems): a floating p2 panel, 24 px items. */
 	.panel {
 		position: absolute;
 		top: 100%;
 		left: 0;
-		z-index: 20;
+		z-index: var(--cq-z-menu);
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: 1px;
 		min-width: 240px;
 		margin-top: 4px;
-		padding: 10px 12px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
-		font-size: 12px;
-		color: var(--text);
+		padding: 4px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r);
+		background: var(--cq-p2);
+		box-shadow: var(--cq-e1);
+		color: var(--cq-ink);
+		font: var(--cq-fs-base) / 1.35 var(--cq-font-ui);
 	}
 	.run {
-		padding: 4px 8px;
+		display: flex;
+		align-items: center;
+		height: 24px;
+		padding: 0 8px;
 		text-align: left;
-		background: var(--bg-hover);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		cursor: pointer;
+		background: transparent;
+		border: 0;
+		border-radius: var(--cq-r);
+		color: var(--cq-ink);
+		font: inherit;
+		white-space: nowrap;
+		cursor: default;
+	}
+	.run:hover:not(:disabled),
+	.run:focus-visible {
+		background: var(--cq-sel-soft);
+		outline: none;
 	}
 	.run:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
+		color: var(--cq-faint);
 	}
-	.scope,
 	.note {
 		margin: 0;
-		color: var(--text-muted);
+		color: var(--cq-muted);
 	}
 	.summary {
 		margin: 0;
@@ -333,14 +333,14 @@
 	.problem {
 		margin: 0;
 		max-width: 320px;
-		color: var(--danger, var(--text));
+		color: var(--cq-bad);
 	}
 	.status {
 		max-width: 360px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 11px;
-		color: var(--warning, var(--text-muted));
+		font-size: var(--cq-fs-base);
+		color: var(--cq-warn);
 	}
 </style>

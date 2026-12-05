@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 
 /*
  * The "avoid the AI-generated look" audit, pinned so it does not drift back (ui-audit report,
- * 2026-12-05). Scans the Studio screens and shared components; the ROI editor, the login screen
- * and lib/art are owned elsewhere and are not scanned.
+ * 2026-12-05). Scans the Studio screens and shared components, the ROI editor included (it is
+ * mounted in the Edit workspace); the login screen and lib/art are owned elsewhere and are not
+ * scanned.
  */
 const sources = import.meta.glob<string>(
 	['/src/routes/**/*.svelte', '/src/lib/**/*.svelte', '/src/lib/**/*.css', '/src/app.css'],
 	{ query: '?raw', import: 'default', eager: true }
 );
-const OWNED_ELSEWHERE = [/^\/src\/routes\/editor\//, /^\/src\/routes\/login\//, /^\/src\/lib\/art\//, /^\/src\/lib\/components\/editor\//];
+const OWNED_ELSEWHERE = [/^\/src\/routes\/login\//, /^\/src\/lib\/art\//];
 const scanned = Object.entries(sources).filter(([file]) => !OWNED_ELSEWHERE.some((re) => re.test(file)));
 
 function styleOf(file: string, text: string): string {

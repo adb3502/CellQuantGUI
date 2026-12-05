@@ -1,24 +1,30 @@
 <script lang="ts">
-	import {
-		PenTool, Eye, EyeOff, ExternalLink, Undo2,
-		Expand, Shrink, Sparkles, CircleDot, Eraser, Save
-	} from 'lucide-svelte';
+	/**
+	 * The Edit workspace: the desktop ROI editor (Rust core + WebGL canvas) in the Studio dock.
+	 * The canvas fills the centre column under the edit strip; Images, Tools and Channels sit
+	 * on the left, the Inspector and the cell list on the right. In a browser the editor is
+	 * not available: it is part of the desktop app.
+	 */
 	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { sessionId } from '$stores/session';
-	import { conditions, selectedCondition, projectAccess } from '$stores/experiment';
-	import {
-		getMaskStats, launchNapari,
-		undoMaskEdit, dilateCells, erodeCells, smoothMasks,
-		fillHoles, cleanSmall
-	} from '$api/client';
+	import { conditions, selectedCondition } from '$stores/experiment';
 	import { isDesktop } from '$api/base';
 	import { onMount } from 'svelte';
 	import { closeAll } from '$lib/editor/core';
 	import { watchJournalEvents } from '$lib/editor/recovery';
 	import JournalNotice from '$components/editor/JournalNotice.svelte';
-	import ImageJViewer from '$components/viewer/ImageJViewer.svelte';
 	import ThumbnailGrid from '$components/viewer/ThumbnailGrid.svelte';
+	import EditFrame from '$lib/shell/EditFrame.svelte';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import { PLATES } from '$lib/art/catalog';
+	import { countOf } from '$lib/ui/number';
+	import EditorTools from '$components/editor/EditorTools.svelte';
+	import CellInspector from '$components/editor/CellInspector.svelte';
+	import { conflictReason, editBlockedReason } from '$lib/editor/state';
+	import '$lib/components/studio/studio.css';
 	import EditorCanvas from '$components/editor/EditorCanvas.svelte';
 	import EditorToolbar from '$components/editor/EditorToolbar.svelte';
 	import ChannelPanel from '$components/editor/ChannelPanel.svelte';
@@ -38,22 +44,21 @@
 		cellKey, FrameCoalescer, NavGuard, StepCoalescer, STEPPING_OFF, STEPPING_ON,
 		type LeavePath, type LeaveTarget
 	} from '$lib/editor/nav-guard';
+	import { useControls } from '$lib/shell/controls';
 	import type { CellStat, OpenInfo } from '$lib/editor/protocol';
 	import { editor, saveStates, select, setFlagState } from '$lib/editor/state';
 	// Task 11: mask kinds and deep links.
 	import KindSwitcher from '$components/editor/KindSwitcher.svelte';
 	import { KIND_LABELS, type EditorKind } from '$lib/editor/kinds';
 
-	let showMasks = $state(true);
 	let selectedImage = $state<string | null>(null);
-	let maskStats = $state<{ n_cells: number } | null>(null);
-	let operationPending = $state(false);
-	let ijViewer = $state<any>(null);
 
-	// Desktop: the app's own editor (Rust core + WebGL canvas). ImageJ.JS is a third-party
-	// origin and is never given an engine URL (those carry the launch token).
+	// Desktop only: the app's own editor (Rust core + WebGL canvas).
 	const desktop = isDesktop();
 	let canvasRef = $state<EditorCanvas | null>(null);
+	// The assistant can point at the canvas (KB control `editor.canvas`). The tools have no KB
+	// entries, so they are not registered.
+	useControls({ 'editor.canvas': {} });
 	let switcherRef = $state<KindSwitcher | null>(null);
 
 	/** Which mask of the image is open: Cells, Nuclei, Video ROIs or Tracked. */
@@ -112,111 +117,15 @@
 		currentCondition?.image_sets.map((s) => s.base_name) ?? []
 	);
 
-	function getFirstChannel(baseName: string): string {
-		const imgSet = currentCondition?.image_sets.find((s) => s.base_name === baseName);
-		if (imgSet && Object.keys(imgSet.channels).length > 0) {
-			return Object.keys(imgSet.channels)[0];
-		}
-		return 'w1';
-	}
-
-	let selectedChannel = $state('w1');
-
 	async function handleImageSelect(baseName: string) {
-		if (!$sessionId || !$selectedCondition) return;
+		if (!$sessionId || !$selectedCondition || !desktop) return;
 		linkMessage = null;
-		if (desktop) {
-			void navigate({ condition: $selectedCondition, base: baseName }, 'thumbnail');
-			return;
-		}
-		selectedImage = baseName;
-		selectedChannel = getFirstChannel(baseName);
-		if (!desktop) loadMaskStats();
-	}
-
-	async function loadMaskStats() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		try {
-			maskStats = await getMaskStats($sessionId, $selectedCondition, selectedImage);
-		} catch {
-			maskStats = null;
-		}
-	}
-
-	function handleMaskChanged() {
-		loadMaskStats();
-	}
-
-	async function handleUndo() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		try {
-			await undoMaskEdit($sessionId, $selectedCondition, selectedImage);
-			handleMaskChanged();
-		} catch { /* Nothing to undo */ }
-	}
-
-	async function handleDilate() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		operationPending = true;
-		try {
-			// Dilate all cells (no selection in ImageJ mode)
-			await dilateCells($sessionId, $selectedCondition, selectedImage, [], 1);
-			handleMaskChanged();
-		} finally { operationPending = false; }
-	}
-
-	async function handleErode() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		operationPending = true;
-		try {
-			await erodeCells($sessionId, $selectedCondition, selectedImage, [], 1);
-			handleMaskChanged();
-		} finally { operationPending = false; }
-	}
-
-	async function handleSmooth() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		operationPending = true;
-		try {
-			await smoothMasks($sessionId, $selectedCondition, selectedImage);
-			handleMaskChanged();
-		} finally { operationPending = false; }
-	}
-
-	async function handleFillHoles() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		operationPending = true;
-		try {
-			await fillHoles($sessionId, $selectedCondition, selectedImage);
-			handleMaskChanged();
-		} finally { operationPending = false; }
-	}
-
-	async function handleCleanSmall() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		operationPending = true;
-		try {
-			await cleanSmall($sessionId, $selectedCondition, selectedImage, 50);
-			handleMaskChanged();
-		} finally { operationPending = false; }
-	}
-
-	async function handleLaunchNapari() {
-		if (!$sessionId || !$selectedCondition || !selectedImage) return;
-		try { await launchNapari($sessionId, $selectedCondition, selectedImage); } catch {}
+		void navigate({ condition: $selectedCondition, base: baseName }, 'thumbnail');
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (desktop) {
-			// The desktop editor owns its keys (lib/editor/keys.ts); moving between cells, images and conditions is here.
-			handleNavKey(e);
-			return;
-		}
-		if (e.ctrlKey && e.key === 'z') {
-			e.preventDefault();
-			if ($projectAccess.readOnly) return;
-			handleUndo();
-		}
+		// The desktop editor owns its keys (lib/editor/keys.ts); moving between cells, images and conditions is here.
+		if (desktop) handleNavKey(e);
 	}
 
 	// ── Task 9: cell list, flags, and moving between cells, images and conditions ──
@@ -468,6 +377,20 @@
 		stepper.press(target, e.repeat); // the guard refuses it mid-drawing
 	}
 
+	// ── the Studio panels ──
+
+	let imageLabel = $derived($selectedCondition && selectedImage ? `${$selectedCondition} / ${selectedImage}` : null);
+	/** The Inspector's Editing row: the edit gate, said plainly. */
+	let editState = $derived.by(() => {
+		const s = $editor;
+		if (s.info === null) return 'No image open';
+		if (s.viewOnly) return `View only: ${s.viewOnly}`;
+		const conflict = conflictReason(s.handle, $saveStates);
+		if (conflict) return conflict;
+		if (s.opRunning) return 'A mask operation is running';
+		return editBlockedReason(s) ?? 'Editable';
+	});
+
 	/** The open image's two neighbours, once its own view is drawn complete. */
 	function preloadNeighbours(opened: OpenInfo) {
 		if (!$sessionId || !$selectedCondition || !selectedImage) return;
@@ -487,67 +410,39 @@
 
 <svelte:window onkeydown={handleKeydown} onkeyup={() => desktop && stepper.release()} />
 
-<div class="page-editor">
-	{#if !desktop}
-	<!-- Toolbar (browser: ImageJ.JS) -->
-	<div class="editor-toolbar">
-		<!-- Undo -->
-		<button class="tool-btn font-ui" onclick={handleUndo} title={$projectAccess.readOnly ? 'Read-only project' : "Undo (Ctrl+Z)"} disabled={!selectedImage || $projectAccess.readOnly}>
-			<Undo2 size={16} />
-		</button>
-
-		<div class="tool-separator"></div>
-
-		<!-- Batch operations -->
-		<button class="tool-btn font-ui" onclick={handleDilate} title={$projectAccess.readOnly ? 'Read-only project' : "Dilate all cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
-			<Expand size={16} /> <span class="tool-label">Dilate</span>
-		</button>
-		<button class="tool-btn font-ui" onclick={handleErode} title={$projectAccess.readOnly ? 'Read-only project' : "Erode all cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
-			<Shrink size={16} /> <span class="tool-label">Erode</span>
-		</button>
-		<button class="tool-btn font-ui" onclick={handleSmooth} title={$projectAccess.readOnly ? 'Read-only project' : "Smooth boundaries"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
-			<Sparkles size={16} /> <span class="tool-label">Smooth</span>
-		</button>
-		<button class="tool-btn font-ui" onclick={handleFillHoles} title={$projectAccess.readOnly ? 'Read-only project' : "Fill holes in cells"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
-			<CircleDot size={16} /> <span class="tool-label">Fill</span>
-		</button>
-		<button class="tool-btn font-ui" onclick={handleCleanSmall} title={$projectAccess.readOnly ? 'Read-only project' : "Remove small objects"} disabled={!selectedImage || operationPending || $projectAccess.readOnly}>
-			<Eraser size={16} /> <span class="tool-label">Clean</span>
-		</button>
-
-		<div class="tool-separator"></div>
-
-		<button class="tool-btn font-ui" onclick={() => showMasks = !showMasks} title={showMasks ? 'Hide masks' : 'Show masks'}>
-			{#if showMasks}<Eye size={16} />{:else}<EyeOff size={16} />{/if}
-		</button>
-
-		<button class="tool-btn font-ui" onclick={handleLaunchNapari} title="Open in Napari" disabled={!selectedImage}>
-			<ExternalLink size={16} />
-		</button>
-
-		{#if maskStats}
-			<div class="mask-info font-mono">{maskStats.n_cells} cells</div>
-		{/if}
-	</div>
-	{/if}
-
-	<!-- Main content: sidebar + viewer -->
-	<div class="editor-content">
-		<!-- Image sidebar -->
-		<div class="image-sidebar">
-			<div class="sidebar-section">
-				<label class="sidebar-label font-ui">Condition</label>
-				<select class="sidebar-select font-ui" value={$selectedCondition} onchange={onConditionPicked}>
-					<option value={null}>Select...</option>
-					{#each $conditions as cond}
-						<option value={cond.name}>{cond.name}</option>
-					{/each}
-				</select>
-			</div>
-
-			{#if $selectedCondition && $sessionId}
-				<div class="sidebar-section thumbnail-section">
-					<label class="sidebar-label font-ui">Images</label>
+{#if !desktop}
+	<Workspace id="edit">
+		<div class="browser-only" data-cq-control="editor.canvas">
+			<PanelState
+				state="empty"
+				art={{ id: PLATES.edit, motif: 'static' }}
+				empty={{
+					title: 'The ROI editor is part of the CellQuant desktop app',
+					body: 'Open this project in the desktop app to edit its masks. Segmentation, quantification and results work here as usual.',
+					action: { label: 'Go to Results', run: () => void goto('/results') }
+				}}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
+		</div>
+	</Workspace>
+{:else}
+	<EditFrame
+		imagesMeta={currentImages.length ? countOf(currentImages.length, 'image') : undefined}
+		cellsMeta={$editor.info ? `${cells.length.toLocaleString()}` : undefined}
+	>
+		{#snippet images()}
+			<div class="images">
+				<label class="field">
+					<span class="cq-ctx-label">Condition</span>
+					<select class="sidebar-select" value={$selectedCondition} onchange={onConditionPicked}>
+						<option value={null}>Select…</option>
+						{#each $conditions as cond (cond.name)}
+							<option value={cond.name}>{cond.name}</option>
+						{/each}
+					</select>
+				</label>
+				{#if $selectedCondition && $sessionId}
 					<div class="thumbnail-scroll">
 						<ThumbnailGrid
 							sessionId={$sessionId}
@@ -557,41 +452,79 @@
 							onSelect={handleImageSelect}
 						/>
 					</div>
-				</div>
-			{/if}
-		</div>
-
-		{#if desktop}
-			<div class="editor-main">
-				{#if selectedImage && $sessionId && $selectedCondition}
-					<KindSwitcher bind:this={switcherRef} {kind} onSwitch={switchKind} />
 				{/if}
+			</div>
+		{/snippet}
+		{#snippet tools()}
+			<EditorTools />
+		{/snippet}
+		{#snippet channels()}
+			<ChannelPanel />
+		{/snippet}
+		{#snippet inspector()}
+			<CellInspector
+				image={$editor.info ? imageLabel : null}
+				kindLabel={KIND_LABELS[kind]}
+				{editState}
+				{cells}
+				{selection}
+				{flags}
+			/>
+		{/snippet}
+		{#snippet cellList()}
+			{#if $editor.info}
+				<div class="cell-list-host">
+					<CellList
+						rows={order}
+						total={cells.length}
+						{flaggedCount}
+						{flags}
+						selected={selection}
+						bind:sort={cellSort}
+						bind:onlyFlagged
+						status={listStatus}
+						note={listNote}
+						onselect={selectFromList}
+						onactivate={activateCell}
+					/>
+				</div>
+			{:else}
+				<p class="cq-note">The cells of the open image are listed here.</p>
+			{/if}
+		{/snippet}
+		{#snippet canvas()}
+			<div class="editor-main">
 				{#if $sessionId}
-					<!-- Results out of date after edits (Task 10): Update measures just those images again. -->
+					<!-- Results out of date after edits: Update measures just those images again. -->
 					<StaleBanner
 						kind={kind === 'video' || kind === 'tracked' ? 'video' : 'ctcf'}
 						sessionId={$sessionId}
 						onupdated={afterResultsUpdate}
 					/>
 				{/if}
-				<EditorToolbar
-					onAction={(a) => canvasRef?.runAction(a)}
-					onMaskOp={(req) => canvasRef?.runMaskOp(req)}
-					onDiscarded={() => canvasRef?.reloadLabels()}
-					onPreviewImport={(path, mode) => canvasRef?.previewImport(path, mode) ?? Promise.resolve(null)}
-					onImportRois={(token) => canvasRef?.importRois(token)}
-					onWriteRoiset={() => canvasRef?.writeRoisetNow()}
-					onOpenInFiji={() => canvasRef?.openInFiji() ?? Promise.resolve()}
-				/>
+				<div class="strip">
+					{#if selectedImage && $sessionId && $selectedCondition}
+						<KindSwitcher bind:this={switcherRef} {kind} onSwitch={switchKind} />
+					{/if}
+					<EditorToolbar
+						onAction={(a) => canvasRef?.runAction(a)}
+						onMaskOp={(req) => canvasRef?.runMaskOp(req)}
+						onDiscarded={() => canvasRef?.reloadLabels()}
+						onPreviewImport={(path, mode) => canvasRef?.previewImport(path, mode) ?? Promise.resolve(null)}
+						onImportRois={(token) => canvasRef?.importRois(token)}
+						onWriteRoiset={() => canvasRef?.writeRoisetNow()}
+						onOpenInFiji={() => canvasRef?.openInFiji() ?? Promise.resolve()}
+					/>
+				</div>
 				<!-- Two notices, stacked (never over each other): the open image's recovery
 				     notice, then images left behind whose edits wait in their journals. -->
 				<JournalNotice handle={$editor.handle} onUndone={() => canvasRef?.reloadLabels()} />
 				{#if leaveNotices.length}
-					<div class="nav-notice font-ui" role="status" data-testid="nav-notice">
+					<div class="nav-notice" role="status" data-testid="nav-notice">
 						{#each leaveNotices as text}<p>{text}</p>{/each}
 					</div>
 				{/if}
-				<div class="editor-stage" data-editor-area>
+				<div class="editor-stage" data-editor-area data-cq-control="editor.canvas">
 					{#if selectedImage && $sessionId && $selectedCondition}
 						<EditorCanvas
 							bind:this={canvasRef}
@@ -604,18 +537,19 @@
 							onKindStep={(d) => switcherRef?.step(d)}
 						/>
 					{:else}
-						<div class="placeholder font-ui">
-							<PenTool size={48} strokeWidth={1} />
+						<div class="placeholder">
 							{#if linkMessage}
 								<p role="alert" data-testid="editor-link-message">{linkMessage}</p>
+							{:else if !$sessionId}
+								<p>No experiment open. Open a folder in Setup first.</p>
 							{:else}
-								<p>Select a condition and image to begin editing</p>
+								<p>Choose a condition and an image on the left to start editing.</p>
 							{/if}
 						</div>
 					{/if}
 				</div>
 				{#if selectedImage}
-					<div class="canvas-hints font-ui" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'} data-brushing={brushing ? 'on' : 'off'}>
+					<div class="canvas-hints" data-testid="canvas-hints" data-stepping={cellStepping ? 'on' : 'off'} data-brushing={brushing ? 'on' : 'off'}>
 						{#if cellStepping}
 							Cell stepping — Tab / Shift+Tab: next / previous cell · Esc: stop (Tab then moves between controls)
 						{:else if brushing}
@@ -627,116 +561,72 @@
 				{/if}
 				<div class="sr-only" role="status" aria-live="polite" data-testid="stepping-status">{steppingAnnouncement}</div>
 			</div>
-			<div class="channel-sidebar">
-				<ChannelPanel />
-				{#if $editor.info}
-					<div class="cell-list-host">
-						<CellList
-							rows={order}
-							total={cells.length}
-							{flaggedCount}
-							{flags}
-							selected={selection}
-							bind:sort={cellSort}
-							bind:onlyFlagged
-							status={listStatus}
-							note={listNote}
-							onselect={selectFromList}
-							onactivate={activateCell}
-						/>
-					</div>
-				{/if}
-			</div>
-		{:else}
-		<!-- ImageJ.JS Viewer -->
-		<div class="editor-viewer">
-			{#if selectedImage && $sessionId && $selectedCondition}
-				<ImageJViewer
-					bind:this={ijViewer}
-					sessionId={$sessionId}
-					condition={$selectedCondition}
-					baseName={selectedImage}
-					channel={selectedChannel}
-					{showMasks}
-					onMaskChanged={handleMaskChanged}
-				/>
-			{:else}
-				<div class="placeholder font-ui">
-					<PenTool size={48} strokeWidth={1} />
-					<p>Select a condition and image to begin editing</p>
-					<p class="hint">ImageJ.JS provides full editing tools: ROI, brush, wand, etc.</p>
-				</div>
-			{/if}
-		</div>
-		{/if}
-	</div>
-</div>
+		{/snippet}
+	</EditFrame>
+{/if}
 
 <style>
+	.browser-only {
+		height: 100%;
+		display: flex;
+	}
 	.editor-main {
-		flex: 1;
-		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		overflow: hidden;
+		flex: 1;
+		min-height: 0;
+		min-width: 0;
 	}
-
+	.strip {
+		display: flex;
+		align-items: stretch;
+		background: var(--cq-p1);
+		border-bottom: 1px solid var(--cq-gutter);
+	}
+	.strip > :global(.editor-toolbar) {
+		flex: 1;
+		border-bottom: 0;
+	}
 	.editor-stage {
+		position: relative;
 		flex: 1;
 		min-height: 0;
 		display: flex;
-		background: var(--bg-sunken);
 	}
-
 	.editor-stage > .placeholder {
-		margin: auto;
-	}
-
-	.channel-sidebar {
-		width: 220px;
-		flex-shrink: 0;
-		overflow-y: auto;
-		background: var(--bg-elevated);
-		border-left: 1px solid var(--border);
-		display: flex;
-		flex-direction: column;
-	}
-
-	.cell-list-host {
 		flex: 1;
-		min-height: 200px;
-		border-top: 1px solid var(--border);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		color: var(--cq-muted);
 	}
-
+	.placeholder p {
+		margin: 0;
+	}
 	.nav-notice {
-		padding: 6px 12px;
-		border-bottom: 1px solid var(--warning, #d29922);
-		background: var(--bg-elevated);
-		color: var(--text);
-		font-size: 12px;
-		line-height: 1.4;
-		overflow-wrap: anywhere;
+		padding: var(--cq-s3) var(--cq-s5);
+		background: var(--cq-warn-banner);
+		border-bottom: 1px solid var(--cq-gutter);
+		color: var(--cq-ink);
 	}
-
 	.nav-notice p {
 		margin: 0;
 	}
-
 	.canvas-hints {
-		padding: 4px 12px;
-		border-top: 1px solid var(--border);
-		background: var(--bg-elevated);
-		color: var(--text-muted);
-		font-size: 11px;
-		white-space: nowrap;
+		flex: none;
+		padding: 0 var(--cq-s5);
+		height: 22px;
+		line-height: 22px;
+		background: var(--cq-p1);
+		border-top: 1px solid var(--cq-gutter);
+		color: var(--cq-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
-
 	.canvas-hints[data-stepping='on'] {
-		color: var(--text);
+		color: var(--cq-ink);
 	}
-
 	.sr-only {
 		position: absolute;
 		width: 1px;
@@ -745,125 +635,43 @@
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
 	}
-
-	.page-editor {
+	.images {
 		display: flex;
 		flex-direction: column;
-		height: calc(100vh - var(--header-height) - 28px);
-		gap: 0;
-		margin: -14px -16px -14px -12px;
+		height: 100%;
+		min-height: 0;
 	}
-
-	.editor-toolbar {
+	.field {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 6px 12px;
-		background: var(--bg-elevated);
-		border-bottom: 1px solid var(--border);
-		flex-shrink: 0;
-		flex-wrap: wrap;
+		gap: var(--cq-s4);
+		padding: var(--cq-s3) var(--cq-s4);
+		border-bottom: 1px solid var(--cq-line-2);
 	}
-
-	.tool-btn {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		padding: 5px 8px;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		font-size: 11px;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-
-	.tool-btn:hover { color: var(--text); background: var(--bg-hover); }
-	.tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-	.tool-label { font-weight: 500; }
-
-	.tool-separator {
-		width: 1px;
-		height: 24px;
-		background: var(--border);
-		margin: 0 4px;
-	}
-
-	.mask-info {
-		font-size: 11px;
-		color: var(--text-muted);
-		margin-left: auto;
-		padding: 4px 8px;
-	}
-
-	.editor-content {
-		flex: 1;
-		display: flex;
-		overflow: hidden;
-	}
-
-	.image-sidebar {
-		width: 220px;
-		background: var(--bg-elevated);
-		border-right: 1px solid var(--border);
-		display: flex;
-		flex-direction: column;
-		overflow: hidden;
-		flex-shrink: 0;
-	}
-
-	.sidebar-section { padding: 12px; }
-
-	.sidebar-label {
-		display: block;
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		margin-bottom: 6px;
-	}
-
 	.sidebar-select {
-		width: 100%;
-		padding: 8px 10px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 12px;
-	}
-
-	.sidebar-select:focus { border-color: var(--accent); outline: none; }
-
-	.thumbnail-section {
 		flex: 1;
-		overflow: hidden;
-		display: flex;
-		flex-direction: column;
+		min-width: 0;
+		height: var(--cq-h-control);
+		padding: 0 var(--cq-s3);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r);
+		background: var(--cq-p0);
+		color: var(--cq-ink);
+		font: inherit;
 	}
-
+	.sidebar-select:hover {
+		border-color: var(--cq-p3);
+	}
 	.thumbnail-scroll {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
+		padding: var(--cq-s3);
 	}
-
-	.editor-viewer {
-		flex: 1;
-		overflow: hidden;
-		position: relative;
+	.cell-list-host {
+		height: 100%;
+		min-height: 0;
 		display: flex;
-		align-items: center;
-		justify-content: center;
-		background: var(--bg-sunken);
+		flex-direction: column;
 	}
-
-	.placeholder {
-		text-align: center;
-		color: var(--text-faint);
-	}
-
-	.placeholder p { margin-top: 12px; font-size: 13px; }
-	.placeholder .hint { font-size: 11px; margin-top: 4px; }
 </style>

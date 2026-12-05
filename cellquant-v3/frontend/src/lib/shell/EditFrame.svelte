@@ -1,9 +1,11 @@
 <script lang="ts">
 	/**
-	 * The Edit workspace's dock frame (spec §14.4), built ahead of Task 13 so integrating the
-	 * ROI editor is a mount, not a redesign. The editor route passes its canvas as `canvas` and
-	 * fills the side panels when Task 13 lands; until then each side panel shows a placeholder.
-	 * Nothing here touches the editor's state, IPC or canvas.
+	 * The Edit workspace's dock frame (spec §14.4). The editor route passes its canvas as
+	 * `canvas` (it fills the centre column) and fills the side panels: Images, Tools and
+	 * Channels on the left, Inspector and Cells on the right. Nothing here touches the editor's
+	 * state, IPC or canvas.
+	 *
+	 * The navigator panel is shown only when a navigator is given: the editor has none yet.
 	 */
 	import type { Snippet } from 'svelte';
 	import DockColumn from '$lib/ui/DockColumn.svelte';
@@ -15,32 +17,41 @@
 	let {
 		canvas,
 		images,
+		tools,
 		channels,
 		navigator,
 		inspector,
-		cells,
+		cellList,
+		imagesMeta,
+		cellsMeta,
 		narrow
 	}: {
 		canvas: Snippet;
 		images?: Snippet;
+		tools?: Snippet;
 		channels?: Snippet;
 		navigator?: Snippet;
 		inspector?: Snippet;
-		cells?: Snippet;
+		cellList?: Snippet;
+		imagesMeta?: string;
+		cellsMeta?: string;
 		narrow?: boolean;
 	} = $props();
 </script>
 
 {#snippet placeholder(what: string)}
-	<p class="placeholder">{what} arrives with the editor integration.</p>
+	<p class="placeholder">{what} appears when an image is open.</p>
 {/snippet}
 
 <Workspace id="edit">
 	<WorkspaceDock id="edit" sides={['left', 'right']} {narrow} data-testid="edit-frame">
-		<DockColumn id="left" size={240} min={180} max={360} collapsible label="Images and channels">
+		<DockColumn id="left" size={240} min={180} max={360} collapsible label="Images, tools and channels">
 			<DockStack id="left">
-				<Panel id="images" title="Images" fill collapsible>
+				<Panel id="images" title="Images" meta={imagesMeta} fill collapsible>
 					{#if images}{@render images()}{:else}{@render placeholder('The image list')}{/if}
+				</Panel>
+				<Panel id="tools" title="Tools" size={176} min={60} collapsible data-testid="edit-tools">
+					{#if tools}{@render tools()}{:else}{@render placeholder('The tools')}{/if}
 				</Panel>
 				<Panel id="channels" title="Channels" size={180} min={80} collapsible>
 					{#if channels}{@render channels()}{:else}{@render placeholder('Channel controls')}{/if}
@@ -50,16 +61,18 @@
 		<DockColumn id="centre" fill label="Canvas">
 			<div class="canvas-slot" data-testid="edit-canvas-slot">{@render canvas()}</div>
 		</DockColumn>
-		<DockColumn id="right" size={300} min={240} max={420} collapsible label="Navigator and inspector">
+		<DockColumn id="right" size={300} min={240} max={420} collapsible label="Inspector and cells">
 			<DockStack id="right">
-				<Panel id="navigator" title="Navigator" size={168} min={80} collapsible>
-					{#if navigator}{@render navigator()}{:else}{@render placeholder('The navigator')}{/if}
-				</Panel>
-				<Panel id="inspector" title="Inspector" size={220} min={100} collapsible>
+				{#if navigator}
+					<Panel id="navigator" title="Navigator" size={168} min={80} collapsible>
+						{@render navigator()}
+					</Panel>
+				{/if}
+				<Panel id="inspector" title="Inspector" size={220} min={100} collapsible data-testid="edit-inspector">
 					{#if inspector}{@render inspector()}{:else}{@render placeholder('The cell inspector')}{/if}
 				</Panel>
-				<Panel id="cells" title="Cells" fill collapsible>
-					{#if cells}{@render cells()}{:else}{@render placeholder('The cell list')}{/if}
+				<Panel id="cells" title="Cells" meta={cellsMeta} fill collapsible data-testid="edit-cells">
+					{#if cellList}{@render cellList()}{:else}{@render placeholder('The cell list')}{/if}
 				</Panel>
 			</DockStack>
 		</DockColumn>
@@ -71,6 +84,8 @@
 		position: relative;
 		height: 100%;
 		min-height: 0;
+		display: flex;
+		flex-direction: column;
 		background: var(--cq-canvas);
 		overflow: hidden;
 	}

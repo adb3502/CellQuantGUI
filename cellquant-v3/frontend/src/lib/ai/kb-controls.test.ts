@@ -22,9 +22,7 @@ const cwd = (globalThis as unknown as { process: { cwd(): string } }).process.cw
 const SRC = `${cwd}/src/`;
 
 /** KB controls no page registers yet, and why. */
-const NOT_REGISTERED: Record<string, string> = {
-	'editor.canvas': 'the ROI editor is integrated on another branch and mounts into Edit in a later pass'
-};
+const NOT_REGISTERED: Record<string, string> = {};
 
 function sources(dir: string, out: string[] = []): string[] {
 	for (const name of readdirSync(dir)) {

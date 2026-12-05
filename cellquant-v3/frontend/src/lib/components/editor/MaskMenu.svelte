@@ -68,7 +68,7 @@
 <div class="mask-menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
 	<button
 		bind:this={trigger}
-		class="tool-btn font-ui"
+		class="tool-btn"
 		class:active={open}
 		aria-haspopup="true"
 		aria-expanded={open}
@@ -77,11 +77,11 @@
 		onclick={() => (open = !open)}
 		title="Mask operations on the selected cells, or all cells"
 	>
-		<SlidersHorizontal size={16} /> <span class="tool-label">Mask</span>
+		<SlidersHorizontal size={13} /> <span class="tool-label">Mask</span>
 	</button>
 
 	{#if open}
-		<div class="panel font-ui" id="mask-menu-panel" role="group" aria-label="Mask operations">
+		<div class="panel" id="mask-menu-panel" role="group" aria-label="Mask operations">
 			<p class="scope" aria-live="polite">Acts on: <strong>{scopeLabel(selected)}</strong></p>
 
 			{#each MASK_OPS as info (info.op)}
@@ -167,55 +167,71 @@
 		align-items: center;
 		gap: 8px;
 	}
-
 	.tool-btn {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		padding: 5px 8px;
+		gap: 5px;
+		height: var(--cq-h-control);
+		padding: 0 var(--cq-s3);
 		background: transparent;
-		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		font-size: 11px;
-		cursor: pointer;
-		transition: all var(--transition-fast);
+		border: 0;
+		border-radius: var(--cq-r);
+		color: var(--cq-ink);
+		font: inherit;
+		cursor: default;
 	}
-	.tool-btn:hover {
-		color: var(--text);
-		background: var(--bg-hover);
-	}
+	.tool-btn:hover:not(:disabled),
 	.tool-btn.active {
-		color: var(--accent);
-		border-color: var(--accent-soft);
-		background: var(--accent-soft);
+		background: var(--cq-p3);
 	}
 	.tool-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
+		color: var(--cq-faint);
 	}
-	.tool-label {
-		font-weight: 500;
-	}
-
+	/* The Studio menu look (lib/ui MenuItems): a floating p2 panel, 24 px items. */
 	.panel {
 		position: absolute;
 		top: 100%;
 		left: 0;
-		z-index: 20;
-		min-width: 320px;
+		z-index: var(--cq-z-menu);
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		min-width: 240px;
 		margin-top: 4px;
-		padding: 10px 12px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
-		font-size: 12px;
-		color: var(--text);
+		padding: 4px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r);
+		background: var(--cq-p2);
+		box-shadow: var(--cq-e1);
+		color: var(--cq-ink);
+		font: var(--cq-fs-base) / 1.35 var(--cq-font-ui);
 	}
+	.run {
+		display: flex;
+		align-items: center;
+		height: 24px;
+		padding: 0 8px;
+		text-align: left;
+		background: transparent;
+		border: 0;
+		border-radius: var(--cq-r);
+		color: var(--cq-ink);
+		font: inherit;
+		white-space: nowrap;
+		cursor: default;
+	}
+	.run:hover:not(:disabled),
+	.run:focus-visible {
+		background: var(--cq-sel-soft);
+		outline: none;
+	}
+	.run:disabled {
+		color: var(--cq-faint);
+	}
+
 	.scope {
 		margin: 0 0 8px;
-		color: var(--text-muted);
+		color: var(--cq-muted);
 	}
 	.row {
 		display: grid;
@@ -226,49 +242,36 @@
 	}
 	.row .error {
 		grid-column: 1 / -1;
-		color: var(--error);
-		font-size: 11px;
-	}
-	.run {
-		padding: 4px 8px;
-		text-align: left;
-		background: var(--bg-hover);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		cursor: pointer;
-	}
-	.run:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
+		color: var(--cq-bad);
+		font-size: var(--cq-fs-base);
 	}
 	label {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		color: var(--text-muted);
+		color: var(--cq-muted);
 	}
 	input {
 		width: 70px;
 		padding: 3px 5px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
+		background: var(--cq-p0);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r);
+		color: var(--cq-ink);
 	}
 	input[aria-invalid='true'] {
-		border-color: var(--error);
+		border-color: var(--cq-bad);
 	}
 	.note {
 		margin: 8px 0 0;
-		color: var(--text-muted);
+		color: var(--cq-muted);
 	}
 	.working {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 11px;
-		color: var(--text-muted);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-muted);
 	}
 	progress {
 		width: 70px;

@@ -1358,11 +1358,11 @@ def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project)
     # The Video page says so (Task 10's banner). No video run recorded its settings here, so it gives the
     # guidance instead of an Update button.
     page.eval("document.querySelector('a[href=\"/video\"]').click()")
-    banner = page.wait_for("document.querySelector('.page-video [data-testid=\"stale-banner\"]')?.innerText",
+    banner = page.wait_for("document.querySelector('[data-workspace=\"video\"] [data-testid=\"stale-banner\"]')?.innerText",
                            "the Video page's stale banner", timeout=30)
-    assert "1 video ROI set(s) edited since traces were computed" in banner
+    assert "1 video ROI set edited since the traces were computed" in banner
     assert "Run the video analysis once from this page" in banner
-    assert not page.eval("!!document.querySelector('.page-video button.stale-update')")
+    assert not page.eval("!!document.querySelector('[data-workspace=\"video\"] button.stale-update')")
     # Not this task's (reported): the Video page asks for results of a video analysis this project never ran
     # (404). (The frame preload's CORS failure from a cached <img> copy is fixed: every engine answer varies
     # on Origin, so it is no longer exempt.)
@@ -1405,13 +1405,13 @@ def test_results_page_updates_just_the_edited_images(app, project):
     page.events.clear()
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
     # The Results page's own banner: the editor's (left behind while its last save finishes) is not it.
-    banner = "document.querySelector('.page-results [data-testid=\"stale-banner\"]')"
+    banner = "document.querySelector('[data-workspace=\"results\"] [data-testid=\"stale-banner\"]')"
     text = page.wait_for(f"{banner}?.innerText", "the stale-results banner", timeout=30)
     assert re.search(r"\d+ image\(s\) edited since the last quantification", text)
     assert "Every other image keeps its results" in text
     results = project.output / "results" / "ctcf_results.parquet"
     before = results.stat().st_mtime_ns
-    page.click_text(".page-results button.stale-update", "Update")
+    page.click_text("[data-workspace=\"results\"] button.stale-update", "Update")
     page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=300)
     assert results.stat().st_mtime_ns != before
     runs = json.loads((project.output / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
@@ -1422,25 +1422,25 @@ def test_results_page_updates_just_the_edited_images(app, project):
 
 
 def test_resegmenting_asks_before_touching_edited_masks(app, project):
-    """Run Analysis again: the edited images are listed, Skip is the default, and Cancel runs nothing."""
+    """Run analysis again: the edited images are listed, Skip is the default, and Cancel runs nothing."""
     page = app.page
     page.events.clear()
     masks = sorted((project.output / "masks").glob("*/*_masks.npy"))
     before = {m: m.read_bytes() for m in masks}
     page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
-                  "the Run Analysis button")
-    page.click_text("button", "Run Analysis")
-    page.wait_for("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Run Analysis').length > 1"
-                  " || [...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Re-run All')",
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run analysis' && !b.disabled)",
+                  "the Run analysis button")
+    page.click_text("button", "Run analysis")
+    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => ['Run analysis', 'Re-run all'].includes(b.innerText.trim()))",
                   "the confirmation dialog")
-    page.click_text(".dialog-card button", "Re-run All" if page.eval(
-        "[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Re-run All')") else "Run Analysis")
-    text = page.wait_for("document.querySelector('.edited-masks')?.innerText", "the edited-masks dialog", timeout=30)
-    assert re.search(r"\d+ image\(s\) have masks edited by hand\.", text)
+    page.click_text("[role=alertdialog] button", "Re-run all" if page.eval(
+        "[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Re-run all')") else "Run analysis")
+    edited = "document.querySelector('[data-testid=\"edited-masks\"]')"
+    text = page.wait_for(f"{edited}?.innerText", "the edited-masks dialog", timeout=30)
+    assert re.search(r"\d+ images? (has a mask|have masks) edited by hand", text)
     assert page.eval("document.activeElement?.innerText.trim()") == "Skip edited images"
-    page.click_text(".edited-masks button", "Cancel")
-    page.wait_for("!document.querySelector('.edited-masks')", "the dialog to close")
+    page.click_text("[data-testid=\"edited-masks\"] button", "Cancel")
+    page.wait_for(f"!{edited}", "the dialog to close")
     page.pump(2)
     assert not page.responses(r"/segmentation/status/")
     assert [s for s, _ in page.responses(r"/segmentation/run$")] == [409]   # asked, nothing queued

@@ -16,14 +16,15 @@ describe('narrow windows', () => {
 });
 
 describe('EditFrame', () => {
-	it('mounts the canvas in the centre of the Edit dock, with placeholder side panels', () => {
+	it('mounts the canvas in the centre of the Edit dock, with placeholder side panels and no navigator', () => {
 		const { target } = render(EditFrame, { canvas: html('<canvas class="probe-canvas"></canvas>') });
 		const ws = target.querySelector('.cq-workspace') as HTMLElement;
 		expect(ws.dataset.workspace).toBe('edit');
 		expect(target.querySelector('[data-testid=edit-canvas-slot] canvas.probe-canvas')).not.toBeNull();
 		const titles = [...target.querySelectorAll('section[data-region=panel][aria-labelledby]')];
+		// Images, Tools, Channels | Inspector, Cells (no navigator unless one is given).
 		expect(titles.length).toBe(5);
-		expect(target.textContent).toContain('arrives with the editor integration');
+		expect(target.textContent).toContain('appears when an image is open');
 	});
 
 	it('collapses its side columns in a narrow window', () => {

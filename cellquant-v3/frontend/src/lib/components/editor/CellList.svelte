@@ -269,7 +269,7 @@
 	.swatch {
 		width: 10px;
 		height: 10px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 	}
 
 	.id,
