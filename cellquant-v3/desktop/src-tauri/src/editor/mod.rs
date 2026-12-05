@@ -529,14 +529,13 @@ impl Store {
 
     /// Encode the requested tiles as one `editor_tiles` batch.
     fn encode_tiles(&self, reqs: &[TileReq]) -> Result<Vec<u8>, EditorError> {
-        let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::new();
-        let mut indices = Vec::new();
+        // Image channel tiles first, without the lock: they never change, and
+        // reading them from disk under it held up any edit sent meanwhile (a
+        // grow took 95 ms against its 2 ms while tiles streamed in).
+        let mut channel_tiles = Vec::with_capacity(reqs.len());
         for r in reqs {
             if r.layer == 0 {
-                let tile = self.labels.tile(r.level, r.tx, r.ty)?;
-                self.index().map_into(&tile.ids, &mut indices);
-                protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
+                channel_tiles.push(None);
                 continue;
             }
             let pyr = self
@@ -544,12 +543,27 @@ impl Store {
                 .get(r.layer as usize - 1)
                 .ok_or_else(|| EditorError::Invalid(format!("no channel for layer {}", r.layer)))?;
             let (w, h) = pyr.tile_size(r.level, r.tx, r.ty)?;
-            match pyr.read_tile(r.level, r.tx, r.ty)? {
-                TileData::U16(d) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
-                TileData::F32(d) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
+            channel_tiles.push(Some((w as u16, h as u16, pyr.read_tile(r.level, r.tx, r.ty)?)));
+        }
+        // Label tiles carry dense indices: those, and the closing record that
+        // announces new ones, are taken under the lock. A batch of channel
+        // tiles alone carries none and announces none.
+        let has_labels = channel_tiles.iter().any(Option::is_none);
+        let _batch = has_labels.then(|| self.batch.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut out = Vec::new();
+        let mut indices = Vec::new();
+        for (r, channel) in reqs.iter().zip(channel_tiles) {
+            match channel {
+                None => {
+                    let tile = self.labels.tile(r.level, r.tx, r.ty)?;
+                    self.index().map_into(&tile.ids, &mut indices);
+                    protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
+                }
+                Some((w, h, TileData::U16(d))) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
+                Some((w, h, TileData::F32(d))) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
             }
         }
-        let pairs = self.index().take_new();
+        let pairs = if has_labels { self.index().take_new() } else { Vec::new() };
         protocol::push_index_pairs(&mut out, &pairs);
         Ok(out)
     }

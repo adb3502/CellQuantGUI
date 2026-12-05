@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::engine_api::{CommitRequest, Committed, EngineApi, OpRequest, Prepared, Staged};
+use super::engine_api::{CommitRequest, Committed, EngineApi, OpRequest, Prepared, PreparedChannel, Staged};
 use super::labels::{fingerprint_of, MemBudget};
 use super::ops::EditOp;
 use super::save::npy_header;
@@ -19,11 +19,14 @@ struct Fake {
     prepares: AtomicUsize,
     /// What a menu operation answers (none: refused).
     op: Mutex<Option<OpFn>>,
+    /// The image channels `prepare` answers, and the image size.
+    channels: Vec<PreparedChannel>,
+    size: (u32, u32),
 }
 
 impl Fake {
     fn new(mask: &Path) -> Fake {
-        Fake { mask: mask.to_path_buf(), prepares: AtomicUsize::new(0), op: Mutex::new(None) }
+        Fake { mask: mask.to_path_buf(), prepares: AtomicUsize::new(0), op: Mutex::new(None), channels: Vec::new(), size: (600, 300) }
     }
 }
 
@@ -31,8 +34,8 @@ impl EngineApi for Fake {
     fn prepare(&self, _req: &OpenRequest) -> Result<Prepared, EditorError> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
         Ok(Prepared {
-            width: 600,
-            height: 300,
+            width: self.size.0,
+            height: self.size.1,
             kind: MaskKind::Cell,
             editable: true,
             view_only_reason: None,
@@ -45,7 +48,7 @@ impl EngineApi for Fake {
             roiset_path: None,
             fiji_image_path: None,
             staged_dir: self.mask.parent().unwrap().to_path_buf(),
-            channels: Vec::new(),
+            channels: self.channels.clone(),
         })
     }
 
@@ -213,4 +216,60 @@ fn a_base_copy_is_exact_and_one_of_a_changed_file_is_thrown_away() {
     write_mask(&mask, &other);
     assert!(matches!(make_copy(&store.source(), &staged), Err(EditorError::Conflict(_))));
     assert_eq!(std::fs::read_dir(&staged).unwrap().count(), 0);
+}
+
+/// A tile batch reads image channel tiles from disk without the lock edits
+/// take: an edit sent while channel tiles streamed in waited for those reads
+/// (a grow took 95 ms against its 2 ms in the perf run).
+#[test]
+fn channel_tiles_are_read_without_holding_the_edit_lock() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    use super::TileReq;
+
+    let dir = tempfile::Builder::new().prefix("cq tiles lock ").tempdir().unwrap();
+    let mask = dir.path().join("A1_masks.npy");
+    // The fixture pyramid's size, one cell.
+    let (w, h) = (1300, 700);
+    let mut bytes = npy_header(LabelDtype::U16, w, h);
+    for y in 0..h {
+        for x in 0..w {
+            bytes.extend(u16::from((10..40).contains(&x) && (10..40).contains(&y)).to_le_bytes());
+        }
+    }
+    std::fs::write(&mask, bytes).unwrap();
+    let mut fake = Fake::new(&mask);
+    fake.size = (w, h);
+    fake.channels = vec![PreparedChannel {
+        name: "DAPI".into(),
+        source_path: dir.path().join("A1 DAPI.tif"),
+        dtype: "u16".into(),
+        pyramid_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/pyramid_small"),
+        levels: 3,
+        display_min: 0.0,
+        display_max: 1.0,
+        plane_min: 0.0,
+        plane_max: 1.0,
+    }];
+    let events: EventSink = Arc::new(|_: &str, _| {});
+    let host = EditorHost::new(Arc::new(fake) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), events);
+    let h = host.open(request()).unwrap().handle;
+    let store = host.store(h).unwrap();
+    store.stats.wait_ready().unwrap();
+
+    // An edit holds the lock; the channel-only batch still completes.
+    let held = store.batch.lock().unwrap();
+    let (tx, rx) = channel();
+    let reader = host.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(reader.tiles(h, &[TileReq { layer: 1, level: 0, tx: 0, ty: 0 }]).map(|b| b.len()));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    drop(held);
+    let bytes = got.expect("a channel tile batch waited for the edit lock").unwrap();
+    assert!(bytes > 256 * 188 * 2, "the tile came back ({bytes} bytes)");
+
+    // Label tiles and channel tiles together still come back in the order asked.
+    let both = host.tiles(h, &[TileReq { layer: 1, level: 0, tx: 0, ty: 0 }, TileReq { layer: 0, level: 0, tx: 0, ty: 0 }]).unwrap();
+    assert_eq!(both[0], 1, "the channel tile first, as requested: {:?}", &both[..8]);
 }

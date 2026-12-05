@@ -182,7 +182,8 @@ def phase_rows(page, names: list[str], size: int, label: str) -> list[dict]:
         for step, (a, b) in {"queue": ("input", "sent"), "ipc+rust": ("sent", "answered"), "apply (JS)": ("answered", "applied"),
                              "wait for frame": ("applied", "frame"), "draw calls": ("frame", "drawn"),
                              "total input->frame": ("input", "frame")}.items():
-            out.append(row(f"{label}: {name} {step}", [p[b] - p[a] for p in ps], size))
+            each = {"each_ms": [round(p[b] - p[a], 1) for p in ps], "tile_batches_in_flight_at_send": [p.get("tiles", -1) for p in ps]}                 if step == "ipc+rust" else {}
+            out.append(row(f"{label}: {name} {step}", [p[b] - p[a] for p in ps], size, **each))
     return out
 
 
@@ -429,17 +430,23 @@ def test_hover_and_select_latency(perf):
     page.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
     hover = marks(page, "hover")
     clear_marks(page)
+    start_ticks(page)
     for cell in ids:
         _click_image(page, *centres[cell])
         time.sleep(0.08)
     select = marks(page, "select")
+    select_late = frames_late(page, "select")
+    stop_ticks(page)
     _key(page, "Escape", "Escape")
     pick = page.eval("(async () => { const v = window.__cqEditor.viewport(); const out = [];"
                      " for (let i = 0; i < 30; i++) { const t = performance.now();"
                      "  await window.__TAURI_INTERNALS__.invoke('editor_pick', {handle: window.__cqEditor.info().handle,"
                      "  x: Math.floor(v.cx) + i * 7, y: Math.floor(v.cy) }); out.push(performance.now() - t); } return out; })()")
     rows = [row("2048: hover -> frame", hover, 2048, "p95 < 16 ms", 16),
-            row("2048: click select -> frame", select, 2048, "p95 < 16 ms", 16)]
+            # Ruling (as for delete): a click is not aligned to frames, so "< 16 ms" at an 18 ms display
+            # interval includes up to a whole frame of waiting; the budget held is "shown in the next frame".
+            row("2048: click select -> frame", select, 2048, "p95 < 16 ms (spec)", spec_met=bool(select) and float(np.percentile(select, 95)) < 16),
+            row("2048: click select -> frames late", select_late, 2048, "p95 0 frames late", 0)]
     row("2048: exact pick round trip (Rust, IPC)", pick, 2048, **memory(app))
     assert_rows(rows)
 
@@ -633,7 +640,7 @@ def test_edit_latency_slow_ops(perf):
         wait_mark("flood_add", before)
         n_edits += 1
     _key(page, "w", "KeyW")
-    phase_rows(page, ["grow", "shrink"], 2048, "2048")
+    phase_rows(page, ["grow", "shrink", "split", "add_polygon", "flood_add"], 2048, "2048")
     rows = [row("2048: grow key -> frame", marks(page, "grow"), 2048, "p95 < 50 ms", 50),
             row("2048: shrink key -> frame", marks(page, "shrink"), 2048, "p95 < 50 ms", 50),
             row("2048: split pointer-up -> frame", marks(page, "split"), 2048, "p95 < 50 ms", 50),

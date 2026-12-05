@@ -497,6 +497,7 @@
 		editQueue = editQueue
 			.then(() => {
 				t.sent = performance.now();
+				t.tiles = flights.gen === generation ? flights.n : 0; // perf: tile answers it may wait behind
 				return run();
 			})
 			.then(({ r, selection }) => {
