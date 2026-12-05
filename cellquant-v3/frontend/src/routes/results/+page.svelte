@@ -29,6 +29,7 @@
 	import { buildColumns, editorLink, formatValue, NO_FILTERS, resultsSource, ROW_KEY, toQuery, type ViewFilters } from '$lib/components/results/results-query';
 	import '$lib/components/studio/studio.css';
 	import ChartCard from '$components/charts/ChartCard.svelte';
+	import { bracketY, kwLayout, plottedTop } from './kw-bracket';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
 	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
 	import {
@@ -164,40 +165,29 @@
 		}).filter((g) => g.values.length > 0);
 	}
 
-	function buildDistributionAnnotations(groups: DistributionGroup[], yLabel: string) {
-		if (groups.length !== 2) return [];
+	/** The two-group Kruskal-Wallis label and its bracket (kw-bracket.ts places them). On the
+	 *  violin, box and strip charts the bracket joins the two groups above everything drawn and the
+	 *  label sits on it; density and histogram charts have no group positions, so the label goes
+	 *  above the plot area and there is no bracket. */
+	function buildDistributionKw(groups: DistributionGroup[], traces: { y?: ArrayLike<unknown> }[]) {
+		if (groups.length !== 2) return { annotations: [], shapes: [] };
 		const theme = getChartTheme();
 		const pair = computeKwPair(groups[0].values, groups[1].values);
 		const nPairs = (groups.length * (groups.length - 1)) / 2;
 		const pAdj = Math.min(1, pair.pRaw * nPairs);
 		const label = `KW p=${pAdj.toExponential(2)}, ε²=${pair.eps.toFixed(2)}`;
-		const maxY = Math.max(...groups.flatMap((g) => g.values));
-		const y = maxY * 1.08 || 1;
-		return [
-			{
-				xref: 'x',
-				yref: 'y',
-				x: (groups[0].xPos + groups[1].xPos) / 2,
-				y,
-				text: label,
-				showarrow: false,
-				font: { size: 11, color: theme.textMuted },
-			},
-		];
-	}
-
-	/** The line joining the two compared groups under the KW label. A layout shape, not an annotation:
-	 *  an annotation with no text and no arrow gets Plotly's placeholder text ("new text"). */
-	function buildDistributionBracket(groups: DistributionGroup[]) {
-		if (groups.length !== 2) return [];
-		const theme = getChartTheme();
-		const maxY = Math.max(...groups.flatMap((g) => g.values));
-		const y = maxY * 1.08 || 1;
-		return [{
-			type: 'line', xref: 'x', yref: 'y',
-			x0: groups[0].xPos, x1: groups[1].xPos, y0: y, y1: y,
-			line: { color: theme.textMuted, width: 1 },
-		}];
+		if (distType === 'density' || distType === 'histogram') {
+			return {
+				annotations: [{
+					xref: 'paper', yref: 'paper', x: 0.5, y: 1, yanchor: 'bottom', yshift: 2,
+					text: label, showarrow: false, font: { size: 11, color: theme.textMuted },
+				}],
+				shapes: [],
+			};
+		}
+		const y = bracketY(plottedTop(traces), Math.min(0, ...groups.flatMap((g) => g.values)));
+		const kw = kwLayout([groups[0].xPos, groups[1].xPos], y, label, theme.textMuted);
+		return { annotations: [kw.annotation], shapes: [kw.shape] };
 	}
 
 	function buildDistributionTraces(groups: DistributionGroup[], chartType: ChartType, yLabel: string) {
@@ -333,6 +323,7 @@
 			return vals;
 		}, conditions);
 		const traces = buildDistributionTraces(groups, distType, yLabel);
+		const kw = buildDistributionKw(groups, traces);
 
 		const distLayout = {
 			...layout,
@@ -352,8 +343,8 @@
 				range: distType === 'density' || distType === 'histogram' ? undefined : [-0.6, groups.length - 0.4],
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
-			annotations: buildDistributionAnnotations(groups, yLabel),
-			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
+			annotations: kw.annotations,
+			shapes: kw.shapes,
 			violingap: 0.35,
 			violingroupgap: 0.15,
 			boxgap: 0.3,
@@ -559,6 +550,7 @@
 			return { label: cond, values: vals, n: vals.length, xPos: i, color: getColor(i, palette) };
 		}).filter((g) => g.values.length > 0);
 		const distTraces = buildDistributionTraces(groups, distType, yLabel);
+		const kw = buildDistributionKw(groups, distTraces);
 
 		Plotly.newPlot('plotly-jc1', distTraces, {
 			...layout,
@@ -576,8 +568,8 @@
 				range: distType === 'density' || distType === 'histogram' ? undefined : [-0.6, groups.length - 0.4],
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
-			annotations: buildDistributionAnnotations(groups, yLabel),
-			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
+			annotations: kw.annotations,
+			shapes: kw.shapes,
 			violingap: 0.35, violingroupgap: 0.15,
 			boxgap: 0.3, boxgroupgap: 0.15,
 		}, distType === 'histogram' ? INTERACTIVE_CONFIG : CLEAN_CONFIG);
