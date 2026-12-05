@@ -158,7 +158,15 @@
 	function onFocusOut(e: FocusEvent) {
 		if (open && e.relatedTarget instanceof Node && !root.contains(e.relatedTarget)) open = false;
 	}
+
+	/** A press elsewhere (the image: the canvas takes no focus) closes it, as the Mask menu does. Left
+	 * open, the panel lay over the image and took the next drag meant for a drawing tool. */
+	function onWindowPointer(e: PointerEvent) {
+		if (open && e.target instanceof Node && !root.contains(e.target)) open = false;
+	}
 </script>
+
+<svelte:window onpointerdown={onWindowPointer} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="imagej-menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
