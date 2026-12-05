@@ -61,9 +61,10 @@ def _stale() -> str | None:
 
 def running_instances() -> list[str]:
     """Pids of every CellQuant.exe on the machine (tasklist, not psutil.process_iter: enumerating every
-    process through psutil can take minutes on a busy machine)."""
+    process through psutil can take minutes on a busy machine). tasklist itself has taken over 30 s on a
+    loaded machine: it gets 180 s."""
     listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CellQuant.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, text=True, timeout=180).stdout
     return re.findall(r'"CellQuant\.exe","(\d+)"', listing, re.IGNORECASE)
 
 

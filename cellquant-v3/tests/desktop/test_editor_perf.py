@@ -149,6 +149,14 @@ def clear_marks(page):
     page.eval("window.__cqPerf.marks.length = 0")
 
 
+def time_ipc(page, command: str):
+    """From now on, every `command` invoke's round trip (call -> answer, ms) is pushed to `window.__cqIpc`.
+    The editor's IPC goes through `window.__TAURI_INTERNALS__.invoke` at call time, so a wrapper sees it."""
+    page.eval("((cmd) => { const I = window.__TAURI_INTERNALS__; window.__cqIpc = []; if (!I.__cqInvoke) I.__cqInvoke = I.invoke;"
+              " const orig = I.__cqInvoke; I.invoke = (c, args, opts) => { const t = performance.now(); const p = orig.call(I, c, args, opts);"
+              " if (c === cmd) p.then(() => window.__cqIpc.push(performance.now() - t), () => {}); return p; }; })(%s)" % json.dumps(command))
+
+
 def idle_raf(page) -> float:
     """The median requestAnimationFrame interval over 1 s with nothing happening: the display's frame time."""
     return page.eval("(async () => { const t = []; const end = performance.now() + 1000;"
@@ -220,9 +228,11 @@ def canvas_centre(page) -> tuple[float, float]:
 
 
 def labels_of(project: Path, base: str = "field1"):
+    """The saved mask, read into memory (1 GB at 16k). Never a memory map: on Windows a live map of the
+    mask blocks the engine's replace, so every save of that image would fail (503) while the test holds it."""
     import numpy as np
 
-    return np.load(project.parent / f"{project.name}_output" / "masks" / CONDITION / f"{base}_masks.npy", mmap_mode="r")
+    return np.load(project.parent / f"{project.name}_output" / "masks" / CONDITION / f"{base}_masks.npy")
 
 
 def cell_centres(labels, ids) -> dict[int, tuple[int, int]]:
@@ -347,7 +357,7 @@ def test_hover_and_select_latency(perf):
     page = app.page
     folder = project(2048)
     open_image(page)
-    labels = np.asarray(labels_of(folder))
+    labels = labels_of(folder)
     _key(page, "1", "Digit1")  # 1:1 at the centre
     page.wait_for("window.__cqPerf.marks.some(m => m.name === 'one-to-one')", "1:1")
     time.sleep(1.0)  # its tiles fetched
@@ -395,10 +405,11 @@ def test_edit_latency_fast_ops(perf):
     page = app.page
     folder = project(2048)
     open_image(page)
-    labels = np.asarray(labels_of(folder))
+    labels = labels_of(folder)
     ids = [int(i) for i in np.unique(labels) if i][:60]
     centres = cell_centres(labels, ids)
     clear_marks(page)
+    time_ipc(page, "editor_edit")
     edits = 0
     for cell in ids[:20]:
         _click_image(page, *centres[cell])
@@ -406,6 +417,7 @@ def test_edit_latency_fast_ops(perf):
         _key(page, "Delete", "Delete")
         page.wait_for(f"{len(marks(page, 'delete'))} < window.__cqPerf.marks.filter(m => m.name === 'delete').length", "deleted", timeout=10)
         edits += 1
+    delete_ipc = page.eval("window.__cqIpc.splice(0)")
     for k in range(0, 20, 2):
         a, b = ids[20 + k], ids[21 + k]
         _click_image(page, *centres[a])
@@ -433,14 +445,17 @@ def test_edit_latency_fast_ops(perf):
     _key(page, "b", "KeyB")
     page.wait_for("document.querySelector('[data-tool=\"brush\"]')?.classList.contains('active')", "the brush")
     clear_marks(page)
+    time_ipc(page, "editor_edit")
     t0 = now(page)
     _drag_image(page, [(x0 + 2 * i, y + (i % 7) - 3) for i in range(300)])
     page.eval("new Promise(r => setTimeout(r, 500))")
     t1 = now(page)
     brush = marks(page, "brush")
+    row("2048: brush segment editor_edit IPC round trip (reported)", page.eval("window.__cqIpc.splice(0)"), 2048)
     stroke_gaps = intervals(frames_in(page, t0, t1))
     _key(page, "b", "KeyB")
     idle = idle_raf(page)
+    row("2048: delete editor_edit IPC round trip (reported)", delete_ipc, 2048)
     rows = [row("2048: delete key -> frame", delete, 2048, "p95 < 16 ms", 16),
             row("2048: merge key -> frame", merge, 2048, "p95 < 16 ms", 16),
             row("2048: undo key -> frame", undo, 2048, "p95 < 16 ms", 16),
@@ -461,7 +476,7 @@ def test_edit_latency_slow_ops(perf):
     page = app.page
     folder = project(2048)
     open_image(page)
-    labels = np.asarray(labels_of(folder))
+    labels = labels_of(folder)
     _key(page, "1", "Digit1")
     time.sleep(1.0)
     view = page.eval("window.__cqEditor.viewport()")
