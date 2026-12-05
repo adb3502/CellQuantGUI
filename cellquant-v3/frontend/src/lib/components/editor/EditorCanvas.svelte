@@ -96,14 +96,14 @@
 		onKindStep?: (dir: 1 | -1) => void;
 	} = $props();
 
-	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
 	/**
 	 * Tile bytes per IPC call. The webview's main thread is held while an
 	 * answer is handed over, about 5 ms per MB (measured: 2 MB 12 ms, 4 MB
-	 * 22 ms), so 8-tile batches of 5 MB dropped frames at 16k; about 1 MB
-	 * passes within a frame.
+	 * 22 ms), so 8-tile batches of 5 MB dropped frames at 16k, and 1.1 MB
+	 * batches still pushed the pan p95 to 23-24 ms; half a megabyte (two
+	 * label tiles) holds it about 3 ms.
 	 */
-	const BATCH_BYTES = 1.1 * 1024 * 1024;
+	const BATCH_BYTES = 0.55 * 1024 * 1024;
 	/**
 	 * While the zoom keeps changing, only the coarsest level is fetched: each
 	 * wheel step can show a new pyramid level, and streaming every level the
@@ -116,9 +116,10 @@
 	/**
 	 * Tile batches in flight at once. Every batch the view needed used to go
 	 * out together (48 tiles, ~40 MB, after a zoom at fit), and their answers
-	 * landed in a burst. The next batch goes when one lands.
+	 * landed in a burst. The next batch goes when one lands; three small
+	 * ones keep the IPC busy (each answer takes ~20-50 ms to arrive).
 	 */
-	const MAX_BATCHES_IN_FLIGHT = 2;
+	const MAX_BATCHES_IN_FLIGHT = 3;
 	let flights = { gen: -1, n: 0 };
 	/** A press that moves less than this (CSS pixels) is a click. */
 	const CLICK_SLOP = 4;
@@ -157,6 +158,8 @@
 	let labelEpoch = 0;
 	/** Edits run one after another, so their results apply in order. */
 	let editQueue: Promise<void> = Promise.resolve();
+	/** Edits queued or in flight: tile fetches wait for them (see `requestTiles`). */
+	let editsPending = 0;
 	/** The view-only toast is shown for the first edit shortcut of an image only. */
 	let viewOnlyToastShown = false;
 
@@ -224,9 +227,9 @@
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
-		// A stroke in progress goes first: its segments share the IPC with the tiles, and a tile batch
-		// landing between two segments delays the stroke's pixels by frames. Only the coarsest level then.
-		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS || gesture?.kind === 'tool';
+		// A stroke in progress, and any edit, goes first: they share the IPC with the tiles, and tile
+		// batches answered ahead of an edit delayed it by tens of ms. Only the coarsest level then.
+		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS || gesture?.kind === 'tool' || editsPending > 0;
 		if (settling && settleTimer === null) {
 			settleTimer = setTimeout(() => {
 				settleTimer = null;
@@ -490,6 +493,7 @@
 		const gen = generation;
 		const h = handle!;
 		const t: Record<string, number> = { input: t0, queued: performance.now() };
+		editsPending++;
 		editQueue = editQueue
 			.then(() => {
 				t.sent = performance.now();
@@ -522,6 +526,10 @@
 				if (gen !== generation) return;
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, failure), 'error');
+			})
+			.finally(() => {
+				editsPending--;
+				requestDraw(); // the tiles the edit held back
 			});
 		return editQueue;
 	}

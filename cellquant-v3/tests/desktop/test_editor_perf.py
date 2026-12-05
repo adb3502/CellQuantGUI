@@ -633,6 +633,7 @@ def test_edit_latency_slow_ops(perf):
         wait_mark("flood_add", before)
         n_edits += 1
     _key(page, "w", "KeyW")
+    phase_rows(page, ["grow", "shrink"], 2048, "2048")
     rows = [row("2048: grow key -> frame", marks(page, "grow"), 2048, "p95 < 50 ms", 50),
             row("2048: shrink key -> frame", marks(page, "shrink"), 2048, "p95 < 50 ms", 50),
             row("2048: split pointer-up -> frame", marks(page, "split"), 2048, "p95 < 50 ms", 50),
