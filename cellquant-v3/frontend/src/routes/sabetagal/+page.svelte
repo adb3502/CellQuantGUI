@@ -27,6 +27,7 @@
 	import ParamRow from '$lib/components/workspace/ParamRow.svelte';
 	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
 	import JobProgress from '$lib/components/workspace/JobProgress.svelte';
+	import { conditionPrefs, conditionSetKey, viewOf } from '$lib/components/charts/figure/conditions';
 
 	let running = $state(false);
 	let wsProgress = $state(0);
@@ -143,7 +144,11 @@
 		}
 	];
 	const source = $derived(arraySource($sabetagalSummary));
-	const maxPct = $derived(Math.max(1, ...$sabetagalSummary.map((r) => Number(r.percent_positive) || 0)));
+	// Bars on a 0-100 % scale (a share is read against the whole, not against the largest bar),
+	// in the conditions' shared order and colours (reference first, in the neutral).
+	const sbNames = $derived($sabetagalSummary.map((r) => String(r.Condition)));
+	const sbView = $derived(viewOf(sbNames, $conditionPrefs[conditionSetKey(sbNames)], 'dark'));
+	const sbRows = $derived([...$sabetagalSummary].sort((a, b) => sbView.order.indexOf(String(a.Condition)) - sbView.order.indexOf(String(b.Condition))));
 
 	useContextBar(contextBar);
 </script>
@@ -223,11 +228,11 @@
 							empty={{ title: 'No results yet', body: 'Set the parameters and run SA-β-gal.' }}
 						>
 							<div class="bars" aria-hidden="true">
-								{#each $sabetagalSummary as r (r.Condition)}
+								{#each sbRows as r (r.Condition)}
 									<div class="bar-row">
 										<span class="bar-label">{r.Condition}</span>
-										<span class="bar-track"><span class="bar-fill" style:width="{((Number(r.percent_positive) || 0) / maxPct) * 100}%"></span></span>
-										<span class="bar-value">{r.percent_positive?.toFixed(1)}%</span>
+										<span class="bar-track"><span class="bar-fill" style:width="{Math.min(100, Math.max(0, Number(r.percent_positive) || 0))}%" style:background={sbView.colors.get(String(r.Condition))}></span></span>
+										<span class="bar-value">{(Number(r.percent_positive) || 0).toFixed(1)} %</span>
 									</div>
 								{/each}
 							</div>
@@ -311,8 +316,7 @@
 	}
 	.bar-value {
 		text-align: right;
-		font-family: var(--cq-font-mono);
-		font-size: var(--cq-fs-mono);
+		font-variant-numeric: tabular-nums;
 	}
 	.table {
 		flex: 1;

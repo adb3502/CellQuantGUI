@@ -20,6 +20,10 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Tag from '$lib/ui/Tag.svelte';
 	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
+	import ScaleBar from '$lib/components/charts/figure/ScaleBar.svelte';
+	import { saveExport, FILTERS } from '$lib/shell/export';
+	import { outputPath } from '$stores/experiment';
+	import { get } from 'svelte/store';
 
 	// ── Selectors ─────────────────────────────────────────────────
 	let conditionNames = $derived($conditionsStore.map(c => c.name));
@@ -209,9 +213,10 @@
 	let selectedCell = $derived(selectedCellId > 0 ? (cellData[String(selectedCellId)] ?? null) : null);
 
 	// ── Range tracking ────────────────────────────────────────────
-	let meanRange = $state('');
-	let bgRange = $state('');
-	let ctcfRange = $state('');
+	type Range = { min: number; max: number } | null;
+	let meanRange = $state<Range>(null);
+	let bgRange = $state<Range>(null);
+	let ctcfRange = $state<Range>(null);
 	let loadingMean = $state(false);
 	let loadingBg = $state(false);
 	let loadingCtcf = $state(false);
@@ -226,7 +231,7 @@
 			if (res.ok) {
 				const vmin = res.headers.get('X-Vmin');
 				const vmax = res.headers.get('X-Vmax');
-				const range = vmin && vmax ? `${Number(vmin).toFixed(1)} – ${Number(vmax).toFixed(1)}` : '';
+				const range: Range = vmin && vmax && Number.isFinite(Number(vmin)) && Number.isFinite(Number(vmax)) ? { min: Number(vmin), max: Number(vmax) } : null;
 				if (metric === 'mean') meanRange = range;
 				if (metric === 'background') bgRange = range;
 				if (metric === 'ctcf') ctcfRange = range;
@@ -240,7 +245,7 @@
 
 	function reload() {
 		version++;
-		meanRange = ''; bgRange = ''; ctcfRange = '';
+		meanRange = null; bgRange = null; ctcfRange = null;
 		hoveredCellId = 0; selectedCellId = 0;
 		// Snapshot URLs now (after version bump) so async fetches don't read reactive state
 		const urlMean = heatmapUrl('mean');
@@ -258,13 +263,20 @@
 		if (_c && _i && _ch && _sid) untrack(() => reload());
 	});
 
+	/** The engine's rendered heatmap, saved through the native Save as dialog like every export. */
 	function downloadImage(metric: string) {
 		const url = heatmapUrl(metric);
 		if (!url) return;
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = `${selectedCondition}_${selectedImageSet}_${selectedChannel}_${metric}.png`;
-		a.click();
+		void saveExport({
+			suggestedName: `${selectedCondition}_${selectedImageSet}_${selectedChannel}_${metric}.png`.replace(/\s+/g, '_'),
+			filters: FILTERS.png,
+			defaultDir: get(outputPath),
+			bytes: async () => {
+				const res = await fetch(url, { headers: launchHeaders() });
+				if (!res.ok) throw new Error(`the engine answered ${res.status}`);
+				return res.arrayBuffer();
+			}
+		});
 	}
 
 	// ── Format helpers ────────────────────────────────────────────
@@ -291,10 +303,13 @@
 
 	const channelOptions = $derived((quantifiedChannels.length > 0 ? quantifiedChannels : channels()).map((c) => ({ value: c, label: c })));
 
+	// The engine's LUTs (data, not chrome): viridis for intensity, RdYlBu for background.
+	const VIRIDIS_CSS = 'linear-gradient(to right, #440154, #482878, #3e4989, #31688e, #26828e, #1f9e89, #35b779, #6dcd59, #b4de2c, #fde725)';
+	const RDYLBU_CSS = 'linear-gradient(to right, #4575b4, #74add1, #abd9e9, #e0f3f8, #ffffbf, #fee090, #fdae61, #f46d43, #d73027)';
 	const PANELS = [
-		{ metric: 'mean', label: 'Mean intensity', cmap: 'cb-viridis' },
-		{ metric: 'ctcf', label: 'CTCF', cmap: 'cb-viridis' },
-		{ metric: 'background', label: 'Background regions', cmap: 'cb-rdylbu' }
+		{ metric: 'mean', label: 'Mean intensity', gradient: VIRIDIS_CSS, measure: 'mean intensity' },
+		{ metric: 'ctcf', label: 'CTCF', gradient: VIRIDIS_CSS, measure: 'CTCF' },
+		{ metric: 'background', label: 'Background regions', gradient: RDYLBU_CSS, measure: 'background' }
 	] as const;
 	const rangeOf = (m: string) => (m === 'mean' ? meanRange : m === 'ctcf' ? ctcfRange : bgRange);
 	const loadingOf = (m: string) => (m === 'mean' ? loadingMean : m === 'ctcf' ? loadingCtcf : loadingBg);
@@ -362,10 +377,7 @@
 								<Button variant="ghost" icon={Download} onclick={() => downloadImage(panel.metric)} disabled={!panelUrl}>Save PNG…</Button>
 							{/snippet}
 							<div class="legend-strip">
-								<span class="range">{range || '—'}</span>
-								<span class="colorbar-row" aria-hidden="true">
-									<span>low</span><span class="colorbar {panel.cmap}"></span><span>high</span>
-								</span>
+								<ScaleBar gradient={panel.gradient} min={range?.min ?? null} max={range?.max ?? null} title="{selectedChannel} {panel.measure} (a.u.)" />
 							</div>
 							<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 							<div
@@ -453,40 +465,11 @@
 	.legend-strip {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: var(--cq-s4);
-		height: var(--cq-h-th);
+		height: 34px;
 		padding: 0 8px;
 		border-bottom: 1px solid var(--cq-line-2);
 		flex: none;
 		min-width: 0;
-	}
-	.range {
-		color: var(--cq-muted);
-		font-family: var(--cq-font-mono);
-		font-size: var(--cq-fs-mono);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.colorbar-row {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		color: var(--cq-faint-aa);
-		font-size: var(--cq-fs-xs);
-	}
-	.colorbar {
-		width: 40px;
-		height: 8px;
-		border-radius: var(--cq-r);
-	}
-	/* Colormap legends are data (the engine's LUTs), not chrome. */
-	.cb-viridis {
-		background: linear-gradient(to right, #440154, #482878, #3e4989, #31688e, #26828e, #1f9e89, #35b779, #6dcd59, #b4de2c, #fde725);
-	}
-	.cb-rdylbu {
-		background: linear-gradient(to right, #4575b4, #74add1, #abd9e9, #e0f3f8, #ffffbf, #fee090, #fdae61, #f46d43, #d73027);
 	}
 	.heat-body {
 		flex: 1;

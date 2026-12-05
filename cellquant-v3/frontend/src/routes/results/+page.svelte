@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { Download, Grid3x3, RefreshCw } from 'lucide-svelte';
+	import { Download, RefreshCw } from 'lucide-svelte';
 	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel, exportRois } from '$api/client';
 	import { sessionId } from '$stores/session';
 	import { quantSummary, qcSummary } from '$stores/quantification';
@@ -28,16 +28,17 @@
 	import QualityPanel from '$lib/components/results/QualityPanel.svelte';
 	import { buildColumns, editorLink, formatValue, NO_FILTERS, resultsSource, ROW_KEY, toQuery, type ViewFilters } from '$lib/components/results/results-query';
 	import '$lib/components/studio/studio.css';
-	import ChartCard from '$components/charts/ChartCard.svelte';
-	import { bracketY, kwLayout, plottedTop } from './kw-bracket';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
 	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
+	import Figure from '$lib/components/charts/figure/Figure.svelte';
+	import FigureExport from '$lib/components/charts/figure/FigureExport.svelte';
+	import type { FigureBuilder } from '$lib/components/charts/figure/export';
+	import { buildDistribution, type Cell, type DistributionKind } from '$lib/components/charts/figure/distribution';
+	import { buildScatter, buildSpatial } from '$lib/components/charts/figure/maps';
+	import { metricName, metricTitle } from '$lib/components/charts/figure/format';
 	import {
-		type ChartType, COLOR_PALETTES, type PaletteId, getColor,
-		getChartTheme, baseLayout, computeKDE, removeOutliersIQR, computeKwPair,
-		deterministicJitter, buildDensityScales,
-		CLEAN_CONFIG, INTERACTIVE_CONFIG, VIRIDIS,
-	} from '$components/charts/chart-theme';
+		conditionColors, conditionPrefs, conditionSetKey, naturalCompare, setConditionPrefs, viewOf
+	} from '$lib/components/charts/figure/conditions';
 
 	type TabId = 'table' | 'distribution' | 'scatter' | 'spatial' | 'background' | 'qcsummary' | 'perfov' | 'jc1';
 	let activeTab = $state<TabId>('distribution');
@@ -45,12 +46,10 @@
 	let exportIncludeOutliers = $state(false);
 	let selectedCtcfCol = $state('');
 
-	// Chart options
-	let distType = $state<ChartType>('violin');
-	let palette = $state<PaletteId>('default');
+	// Figure options. Points on by default: the cells are the data (SuperPlot).
+	let distType = $state<DistributionKind>('violin');
 	let showOutliers = $state(false);
-	let showPoints = $state(false);
-	let showGrid = $state(false);
+	let showPoints = $state(true);
 	let logScale = $state(false);
 	let excludeZeros = $state(false);
 
@@ -59,17 +58,6 @@
 	let jc1GreenCol = $state('');
 	const JC1_RED_KW = ['red','cy3','555','561','mcherry','tritc','rfp'];
 	const JC1_GREEN_KW = ['green','gfp','fitc','488','alexa488'];
-	let jc1RedActive = $derived(
-		(jc1RedCol && ctcfColumns.includes(jc1RedCol)) ? jc1RedCol
-			: ctcfColumns.find(c => JC1_RED_KW.some(k => c.toLowerCase().includes(k)))
-				?? ctcfColumns[1] ?? ctcfColumns[0] ?? ''
-	);
-	let jc1GreenActive = $derived(
-		(jc1GreenCol && ctcfColumns.includes(jc1GreenCol)) ? jc1GreenCol
-			: ctcfColumns.find(c => JC1_GREEN_KW.some(k => c.toLowerCase().includes(k)))
-				?? ctcfColumns[0] ?? ''
-	);
-
 	// Table: every row, from the engine's sorted and filtered view (results-query.ts)
 	let tableColumns = $state<string[]>([]);
 	let firstRow = $state<Row | undefined>(undefined);
@@ -92,6 +80,17 @@
 		? selectedCtcfCol
 		: ctcfColumns[0] || 'CTCF');
 
+	let jc1RedActive = $derived(
+		(jc1RedCol && ctcfColumns.includes(jc1RedCol)) ? jc1RedCol
+			: ctcfColumns.find(c => JC1_RED_KW.some(k => c.toLowerCase().includes(k)))
+				?? ctcfColumns[1] ?? ctcfColumns[0] ?? ''
+	);
+	let jc1GreenActive = $derived(
+		(jc1GreenCol && ctcfColumns.includes(jc1GreenCol)) ? jc1GreenCol
+			: ctcfColumns.find(c => JC1_GREEN_KW.some(k => c.toLowerCase().includes(k)))
+				?? ctcfColumns[0] ?? ''
+	);
+
 	// Fallback: use table columns if chart data not loaded yet
 	let ctcfColumnsFromTable = $derived(tableColumns.filter(c => c.endsWith('_CTCF')));
 	let effectiveCtcfColumns = $derived(ctcfColumns.length > 0 ? ctcfColumns : ctcfColumnsFromTable);
@@ -102,23 +101,11 @@
 	let activeBgCol = $derived(selectedBgCol && bgColumns.includes(selectedBgCol)
 		? selectedBgCol
 		: bgColumns[0] || '');
-	// Selector for background spatial: which metric to use
 	type BgView = 'distribution' | 'spatial';
 	let bgView = $state<BgView>('distribution');
 
-	const tabs: { id: TabId; label: string }[] = [
-		{ id: 'distribution', label: 'Distribution' },
-		{ id: 'scatter', label: 'Scatter' },
-		{ id: 'spatial', label: 'Spatial map' },
-		{ id: 'background', label: 'Background' },
-		{ id: 'qcsummary', label: 'QC Summary' },
-		{ id: 'perfov', label: 'Per-FOV' },
-		{ id: 'jc1', label: 'JC-1 Ratio' },
-	];
-
 	// QC Summary data
 	let summaryRows = $derived($qcSummary?.summary ?? []);
-	let fovRows = $derived($qcSummary?.fov_data ?? []);
 
 	onMount(() => {
 		if ($sessionId) {
@@ -147,454 +134,144 @@
 		try { $qcSummary = await getQCSummary($sessionId); } catch {}
 	}
 
-	type DistributionGroup = { label: string; values: number[]; n: number; xPos: number; color: string };
+	// ── Conditions: one order, one reference, one colour each, for every chart and the table ──
 
-	function buildDistributionGroups(
-		valueForCondition: (cond: string) => number[],
-		conditions: string[],
-	): DistributionGroup[] {
-		return conditions.map((cond, i) => {
-			const values = valueForCondition(cond);
-			return {
-				label: cond,
-				values,
-				n: values.length,
-				xPos: i,
-				color: getColor(i, palette),
-			};
-		}).filter((g) => g.values.length > 0);
+	const condCol = $derived(chartColumns.includes('Condition') ? 'Condition' : (chartColumns[0] ?? 'Condition'));
+	const condNames = $derived([...new Set(chartRows.map((r) => String(r[condCol] ?? '')))].filter(Boolean));
+	const condPrefs = $derived($conditionPrefs[conditionSetKey(condNames)]);
+	const condView = $derived(viewOf(condNames, condPrefs, 'dark'));
+
+	function setReference(name: string) {
+		setConditionPrefs(condNames, (p) => ({
+			...p,
+			reference: name === '__none__' ? '' : name,
+			// A newly chosen reference moves to the front; the rest keep their places.
+			order: name === '__none__' ? p.order : [name, ...condView.order.filter((n) => n !== name)]
+		}));
+	}
+	function setOrder(order: string[]) {
+		setConditionPrefs(condNames, (p) => ({ ...p, order }));
 	}
 
-	/** The two-group Kruskal-Wallis label and its bracket (kw-bracket.ts places them). On the
-	 *  violin, box and strip charts the bracket joins the two groups above everything drawn and the
-	 *  label sits on it; density and histogram charts have no group positions, so the label goes
-	 *  above the plot area and there is no bracket. */
-	function buildDistributionKw(groups: DistributionGroup[], traces: { y?: ArrayLike<unknown> }[]) {
-		if (groups.length !== 2) return { annotations: [], shapes: [] };
-		const theme = getChartTheme();
-		const pair = computeKwPair(groups[0].values, groups[1].values);
-		const nPairs = (groups.length * (groups.length - 1)) / 2;
-		const pAdj = Math.min(1, pair.pRaw * nPairs);
-		const label = `KW p=${pAdj.toExponential(2)}, ε²=${pair.eps.toFixed(2)}`;
-		if (distType === 'density' || distType === 'histogram') {
-			return {
-				annotations: [{
-					xref: 'paper', yref: 'paper', x: 0.5, y: 1, yanchor: 'bottom', yshift: 2,
-					text: label, showarrow: false, font: { size: 11, color: theme.textMuted },
-				}],
-				shapes: [],
-			};
+	/** Cells of one condition for a column (zeros dropped when asked). */
+	function cellsFor(value: (r: Record<string, unknown>) => number): Map<string, Cell[]> {
+		const by = new Map<string, Cell[]>();
+		for (const r of chartRows) {
+			const v = value(r);
+			if (!Number.isFinite(v) || (excludeZeros && v === 0)) continue;
+			const k = String(r[condCol] ?? '');
+			let a = by.get(k);
+			if (!a) by.set(k, (a = []));
+			a.push({ value: v, field: String(r.ImageSet ?? '') });
 		}
-		const y = bracketY(plottedTop(traces), Math.min(0, ...groups.flatMap((g) => g.values)));
-		const kw = kwLayout([groups[0].xPos, groups[1].xPos], y, label, theme.textMuted);
-		return { annotations: [kw.annotation], shapes: [kw.shape] };
+		return by;
 	}
 
-	function buildDistributionTraces(groups: DistributionGroup[], chartType: ChartType, yLabel: string) {
-		const shapeTraces: any[] = [];
-		const pointTraces: any[] = [];
+	const num = (v: unknown) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
-		groups.forEach((g, groupIndex) => {
-			const densityScales = buildDensityScales(g.values);
-			const isHalfViolin = chartType === 'half-violin';
-			const pointOffset = isHalfViolin ? -0.15 : 0;
-			const pointSpread = isHalfViolin ? 0.15 : 0.3;
-
-			if (chartType === 'violin' || chartType === 'half-violin') {
-				shapeTraces.push({
-					type: 'violin',
-					name: g.label,
-					x: g.values.map(() => g.xPos),
-					y: g.values,
-					scalegroup: g.label,
-					width: isHalfViolin ? 0.55 : 0.6,
-					side: isHalfViolin ? 'positive' : undefined,
-					box: { visible: true },
-					meanline: { visible: true },
-					points: false,
-					marker: { color: g.color, size: 4, opacity: 0.7 },
-					line: { color: g.color },
-					fillcolor: `${g.color}33`,
-					hovertemplate: `<b>${g.label}</b><br>N: ${g.n}<extra></extra>`,
-				});
-			} else if (chartType === 'box') {
-				shapeTraces.push({
-					type: 'box',
-					name: g.label,
-					x: g.values.map(() => g.xPos),
-					y: g.values,
-					width: 0.5,
-					boxpoints: false,
-					marker: { color: g.color, size: 4, opacity: 0.7 },
-					line: { color: g.color, width: 1.5 },
-					fillcolor: `${g.color}33`,
-					hovertemplate: `<b>${g.label}</b><br>N: ${g.n}<extra></extra>`,
-				});
-			} else if (chartType === 'density') {
-				const kde = computeKDE(g.values);
-				if (kde.x.length > 0) {
-					shapeTraces.push({
-						type: 'scatter',
-						mode: 'lines',
-						name: g.label,
-						x: kde.x,
-						y: kde.y,
-						fill: 'tozeroy',
-						line: { color: g.color, width: 2 },
-						fillcolor: `${g.color}22`,
-						hovertemplate: `<b>${g.label}</b><br>${yLabel}: %{x:.3f}<br>Density: %{y:.4f}<extra></extra>`,
-					});
-				}
-			} else if (chartType === 'histogram') {
-				shapeTraces.push({
-					type: 'histogram',
-					name: g.label,
-					x: g.values,
-					opacity: 0.7,
-					marker: { color: g.color },
-					hovertemplate: `<b>${g.label}</b><br>${yLabel}: %{x:.3f}<br>Count: %{y}<extra></extra>`,
-				});
-			}
-
-			if (showPoints && (chartType === 'violin' || chartType === 'half-violin' || chartType === 'box')) {
-				pointTraces.push({
-					type: 'scatter',
-					mode: 'markers',
-					name: `${g.label} points`,
-					showlegend: false,
-					x: g.values.map((_, pointIndex) =>
-						g.xPos + deterministicJitter(pointIndex, groupIndex, pointOffset, pointSpread, densityScales[pointIndex] ?? 1)
-					),
-					y: g.values,
-					marker: {
-						color: g.color,
-						size: 4,
-						opacity: 0.55,
-					},
-					hovertemplate: `<b>${g.label}</b><br>${yLabel}: %{y:.3f}<extra></extra>`,
-				});
-			}
-		});
-
-		return [...shapeTraces, ...pointTraces];
-	}
-
-	// ── Chart rendering ──────────────────────────────────
-
-	async function renderChart(tab: string) {
-		if (chartRows.length === 0) return;
-
-		const Plotly = await import('plotly.js-dist-min');
-		const theme = getChartTheme();
-		const layout = baseLayout(theme);
-		layout.xaxis = { ...(layout.xaxis as object), showgrid: showGrid };
-		layout.yaxis = { ...(layout.yaxis as object), showgrid: showGrid };
-
-		const allRows = chartRows;
-		const allCols = chartColumns;
-		const ctcfCol = activeCtcfCol;
-		const condCol = allCols.includes('Condition') ? 'Condition' : allCols[0];
-		const conditions = [...new Set(allRows.map((r) => String(r[condCol])))];
-
-		if (tab === 'distribution') {
-			renderDistribution(Plotly, layout, theme, ctcfCol, condCol, conditions);
-		} else if (tab === 'scatter') {
-			renderScatter(Plotly, layout, theme, ctcfCol, condCol, conditions);
-		} else if (tab === 'spatial') {
-			renderSpatial(Plotly, layout, theme, ctcfCol);
-		} else if (tab === 'background') {
-			renderBackground(Plotly, layout, theme, condCol, conditions);
-		} else if (tab === 'perfov') {
-			renderPerFov(Plotly, layout, theme);
-		} else if (tab === 'jc1') {
-			renderJC1(Plotly, layout, theme, condCol, conditions);
-		}
-	}
-
-	function renderDistribution(Plotly: any, layout: any, theme: any, ctcfCol: string, condCol: string, conditions: string[]) {
-		const yLabel = logScale
-			? (distType === 'density' || distType === 'histogram' ? `log₁₀(${ctcfCol} + 1)` : `log₁₀(${ctcfCol} + 1)`)
-			: ctcfCol;
-		const groups = buildDistributionGroups((cond) => {
-			let vals = chartRows.filter((r) => String(r[condCol]) === cond).map((r) => Number(r[ctcfCol]) || 0);
-			if (!showOutliers) vals = removeOutliersIQR(vals).filtered;
-			if (excludeZeros) vals = vals.filter((v) => v > 0);
-			if (logScale) vals = vals.map((v) => Math.log10(Math.max(0, v) + 1));
-			return vals;
-		}, conditions);
-		const traces = buildDistributionTraces(groups, distType, yLabel);
-		const kw = buildDistributionKw(groups, traces);
-
-		const distLayout = {
-			...layout,
-			margin: { l: 60, r: 20, t: 20, b: 80 },
-			yaxis: {
-				...(layout.yaxis as object),
-				title: { text: distType === 'density' ? 'Density' : yLabel, font: { size: 12, color: theme.textMuted } },
-				rangemode: (distType !== 'density' && distType !== 'histogram' && !logScale) ? 'nonnegative' as const : undefined,
-			},
-			xaxis: {
-				...(layout.xaxis as object),
-				title: distType === 'density' || distType === 'histogram'
-					? { text: yLabel, font: { size: 12, color: theme.textMuted } }
-					: undefined,
-				tickvals: groups.map((g) => g.xPos),
-				ticktext: groups.map((g) => g.label),
-				range: distType === 'density' || distType === 'histogram' ? undefined : [-0.6, groups.length - 0.4],
-			},
-			barmode: distType === 'histogram' ? 'overlay' : undefined,
-			annotations: kw.annotations,
-			shapes: kw.shapes,
-			violingap: 0.35,
-			violingroupgap: 0.15,
-			boxgap: 0.3,
-			boxgroupgap: 0.15,
+	/** A distribution figure of `byCond` in the conditions' order and colours, for any ink. */
+	function distributionBuilder(byCond: Map<string, Cell[]>, kind: DistributionKind, valueTitle: string, points: boolean): FigureBuilder {
+		const order = condView.order.filter((n) => byCond.has(n));
+		const reference = condView.reference;
+		const opts = { log: logScale, showOutliers, showPoints: points, reference };
+		return (o) => {
+			const colors = conditionColors(condNames, reference, o.mode);
+			const groups = order.map((name) => ({ name, color: colors.get(name) ?? '#888888', cells: byCond.get(name) ?? [] }));
+			return buildDistribution(groups, { ...opts, ...o, kind, valueTitle });
 		};
-
-		Plotly.newPlot('plotly-distribution', traces, distLayout, distType === 'histogram' ? INTERACTIVE_CONFIG : CLEAN_CONFIG);
 	}
 
-	function renderScatter(Plotly: any, layout: any, theme: any, ctcfCol: string, condCol: string, conditions: string[]) {
-		const traces = conditions.map((cond, i) => {
-			const condRows = chartRows.filter((r) => String(r[condCol]) === cond);
-			const color = getColor(i, palette);
-			return {
-				x: condRows.map((r) => Number(r['Area']) || 0),
-				y: condRows.map((r) => Number(r[ctcfCol]) || 0),
-				mode: 'markers',
-				type: 'scattergl',
-				name: cond,
-				marker: {
-					color: color + '80',
-					size: 4,
-					line: { color, width: 0.5 },
-				},
-				hovertemplate: `<b>${cond}</b><br>Area: %{x:.0f} px<br>${ctcfCol}: %{y:.1f}<extra></extra>`,
-			};
-		});
-
-		Plotly.newPlot('plotly-scatter', traces, {
-			...layout,
-			margin: { l: 60, r: 20, t: 20, b: 80 },
-			xaxis: { ...(layout.xaxis as object), title: { text: 'Area (px)', font: { size: 12, color: theme.textMuted } } },
-			yaxis: { ...(layout.yaxis as object), title: { text: ctcfCol, font: { size: 12, color: theme.textMuted } }, rangemode: 'nonnegative' },
-		}, INTERACTIVE_CONFIG);
-	}
-
-	function renderSpatial(Plotly: any, layout: any, theme: any, ctcfCol: string) {
-		const hasXY = chartColumns.includes('x_centroid') && chartColumns.includes('y_centroid');
-		if (!hasXY) return;
-
-		const ctcfValues = chartRows.map(r => Number(r[ctcfCol]) || 0);
-		const trace = {
-			x: chartRows.map((r) => Number(r['x_centroid']) || 0),
-			y: chartRows.map((r) => Number(r['y_centroid']) || 0),
-			mode: 'markers',
-			type: 'scattergl',
-			marker: {
-				color: ctcfValues,
-				colorscale: VIRIDIS,
-				size: 4,
-				opacity: 0.85,
-				colorbar: {
-					title: { text: ctcfCol, font: { size: 11, color: theme.textMuted } },
-					thickness: 14,
-					len: 0.6,
-					tickfont: { size: 10, color: theme.textMuted },
-					outlinewidth: 0,
-				},
-			},
-			text: chartRows.map((r) => `Cell ${r['CellID']}`),
-			hovertemplate: `<b>%{text}</b><br>x: %{x:.0f}, y: %{y:.0f}<br>${ctcfCol}: %{marker.color:.1f}<extra></extra>`,
-			showlegend: false,
-		};
-
-		Plotly.newPlot('plotly-spatial', [trace], {
-			...layout,
-			margin: { l: 60, r: 20, t: 20, b: 60 },
-			xaxis: { ...(layout.xaxis as object), title: { text: 'X (px)', font: { size: 12, color: theme.textMuted } }, scaleanchor: 'y' },
-			yaxis: { ...(layout.yaxis as object), title: { text: 'Y (px)', font: { size: 12, color: theme.textMuted } }, autorange: 'reversed' },
-			showlegend: false,
-		}, INTERACTIVE_CONFIG);
-	}
-
-	function renderBackground(Plotly: any, layout: any, theme: any, condCol: string, conditions: string[]) {
-		const bgCol = activeBgCol;
-		if (!bgCol) return;
-
-		if (bgView === 'distribution') {
-			const traces = conditions.map((cond, i) => {
-				const vals = chartRows
-					.filter(r => String(r[condCol]) === cond)
-					.map(r => Number(r[bgCol]) || 0);
-				const color = getColor(i, palette);
-				return {
-					type: 'violin',
-					name: cond,
-					x: vals.map(() => cond),
-					y: vals,
-					width: 0.6,
-					spanmode: 'soft',
-					box: { visible: true },
-					meanline: { visible: true },
-					points: showPoints ? 'all' : false,
-					marker: { color, size: 3, opacity: 0.5 },
-					line: { color, width: 1.5 },
-					fillcolor: color + '33',
-					hovertemplate: `<b>${cond}</b><br>Background: %{y:.2f}<extra></extra>`,
-				};
-			});
-
-			Plotly.newPlot('plotly-background', traces, {
-				...layout,
-				margin: { l: 60, r: 20, t: 20, b: 80 },
-				yaxis: {
-					...(layout.yaxis as object),
-					title: { text: bgCol, font: { size: 12, color: theme.textMuted } },
-					rangemode: 'nonnegative',
-				},
-				violingap: 0.35,
-				violingroupgap: 0.15,
-			}, CLEAN_CONFIG);
-
-		} else {
-			// Spatial map colored by background
-			const hasXY = chartColumns.includes('x_centroid') && chartColumns.includes('y_centroid');
-			if (!hasXY) return;
-
-			const bgValues = chartRows.map(r => Number(r[bgCol]) || 0);
-			const trace = {
-				x: chartRows.map(r => Number(r['x_centroid']) || 0),
-				y: chartRows.map(r => Number(r['y_centroid']) || 0),
-				mode: 'markers',
-				type: 'scattergl',
-				marker: {
-					color: bgValues,
-					colorscale: 'RdYlBu',
-					reversescale: true,
-					size: 5,
-					opacity: 0.85,
-					colorbar: {
-						title: { text: 'Background', font: { size: 11, color: theme.textMuted } },
-						thickness: 14,
-						len: 0.6,
-						tickfont: { size: 10, color: theme.textMuted },
-						outlinewidth: 0,
-					},
-				},
-				text: chartRows.map(r => `Cell ${r['CellID']}<br>${String(r[condCol] ?? '')}`),
-				hovertemplate: `<b>%{text}</b><br>x: %{x:.0f}, y: %{y:.0f}<br>Background: %{marker.color:.2f}<extra></extra>`,
-				showlegend: false,
-			};
-
-			Plotly.newPlot('plotly-background', [trace], {
-				...layout,
-				margin: { l: 60, r: 20, t: 20, b: 60 },
-				xaxis: { ...(layout.xaxis as object), title: { text: 'X (px)', font: { size: 12, color: theme.textMuted } }, scaleanchor: 'y' },
-				yaxis: { ...(layout.yaxis as object), title: { text: 'Y (px)', font: { size: 12, color: theme.textMuted } }, autorange: 'reversed' },
-				showlegend: false,
-			}, INTERACTIVE_CONFIG);
-		}
-	}
-
-	function renderPerFov(Plotly: any, layout: any, theme: any) {
-		if (fovRows.length === 0) return;
-
-		const medCols = Object.keys(fovRows[0] || {}).filter(k => k.endsWith('_median_CTCF'));
-		const medCol = medCols[0];
-		if (!medCol) return;
-
-		const fovConditions = [...new Set(fovRows.map(r => String(r['Condition'])))];
-		const traces = fovConditions.map((cond, i) => {
-			const vals = fovRows.filter(r => String(r['Condition']) === cond).map(r => Number(r[medCol]) || 0);
-			const color = getColor(i, palette);
-			return {
-				type: 'box',
-				name: cond,
-				x: vals.map(() => cond),
-				y: vals,
-				width: 0.5,
-				marker: { color, size: 6, opacity: 0.7 },
-				line: { color, width: 1.5 },
-				fillcolor: color + '30',
-				boxpoints: 'all',
-				jitter: 0.4,
-				pointpos: 0,
-				hovertemplate: `<b>${cond}</b><br>Median CTCF: %{y:.1f}<extra></extra>`,
-			};
-		});
-
-		Plotly.newPlot('plotly-perfov', traces, {
-			...layout,
-			margin: { l: 60, r: 20, t: 20, b: 80 },
-			yaxis: { ...(layout.yaxis as object), title: { text: medCol.replace('_median_CTCF', ' Median CTCF'), font: { size: 12, color: theme.textMuted } } },
-			boxgap: 0.3,
-			boxgroupgap: 0.15,
-		}, CLEAN_CONFIG);
-	}
-
-	function renderJC1(Plotly: any, layout: any, theme: any, condCol: string, conditions: string[]) {
-		const redCol = jc1RedActive;
-		const greenCol = jc1GreenActive;
-		if (!redCol || !greenCol || redCol === greenCol) return;
-
-		const yLabel = logScale ? 'log₁₀(Red/Green + 1)' : 'Red / Green ratio';
-		const groups: DistributionGroup[] = conditions.map((cond, i) => {
-			const condRows = chartRows.filter(r => String(r[condCol]) === cond);
-			let ratios = condRows
-				.filter(r => (Number(r[greenCol]) || 0) > 0)
-				.map(r => (Number(r[redCol]) || 0) / (Number(r[greenCol]) || 1));
-			if (!showOutliers) ratios = removeOutliersIQR(ratios).filtered;
-			if (excludeZeros) ratios = ratios.filter(v => v > 0);
-			const vals = logScale ? ratios.map(v => Math.log10(Math.max(0, v) + 1)) : ratios;
-			return { label: cond, values: vals, n: vals.length, xPos: i, color: getColor(i, palette) };
-		}).filter((g) => g.values.length > 0);
-		const distTraces = buildDistributionTraces(groups, distType, yLabel);
-		const kw = buildDistributionKw(groups, distTraces);
-
-		Plotly.newPlot('plotly-jc1', distTraces, {
-			...layout,
-			margin: { l: 60, r: 20, t: 20, b: 80 },
-			yaxis: {
-				...(layout.yaxis as object),
-				title: { text: distType === 'density' ? 'Density' : yLabel, font: { size: 12, color: theme.textMuted } },
-				rangemode: distType !== 'density' && distType !== 'histogram' ? 'nonnegative' as const : undefined,
-			},
-			xaxis: {
-				...(layout.xaxis as object),
-				title: distType === 'density' || distType === 'histogram' ? { text: yLabel, font: { size: 12, color: theme.textMuted } } : undefined,
-				tickvals: groups.map((g) => g.xPos),
-				ticktext: groups.map((g) => g.label),
-				range: distType === 'density' || distType === 'histogram' ? undefined : [-0.6, groups.length - 0.4],
-			},
-			barmode: distType === 'histogram' ? 'overlay' : undefined,
-			annotations: kw.annotations,
-			shapes: kw.shapes,
-			violingap: 0.35, violingroupgap: 0.15,
-			boxgap: 0.3, boxgroupgap: 0.15,
-		}, distType === 'histogram' ? INTERACTIVE_CONFIG : CLEAN_CONFIG);
-	}
-
-	// Re-render when tab, data, options, or marker changes
-	$effect(() => {
-		const _tab = activeTab;
-		const _col = activeCtcfCol;
-		const _bgCol = activeBgCol;
-		const _bgView = bgView;
-		const _len = chartRows.length;
-		const _dist = distType;
-		const _pal = palette;
-		const _out = showOutliers;
-		const _pts = showPoints;
-		const _grid = showGrid;
-		const _log = logScale;
-		const _zeros = excludeZeros;
-		const _jc1r = jc1RedActive;
-		const _jc1g = jc1GreenActive;
-		if (_tab !== 'table' && _tab !== 'qcsummary' && _len > 0) {
-			setTimeout(() => renderChart(_tab), 50);
-		}
+	let selectedField = $state('');
+	const field = $derived.by(() => {
+		const fields = [...new Set(chartRows.map((r) => `${r[condCol]} / ${r.ImageSet}`))].sort(naturalCompare);
+		return { fields, active: fields.includes(selectedField) ? selectedField : (fields[0] ?? '') };
 	});
+
+	const figure = $derived.by((): { build: FigureBuilder | null; title: string; empty: string } => {
+		if (!chartRows.length) return { build: null, title: 'Chart', empty: chartLoading ? '' : 'Run quantification to see the results drawn.' };
+		const metric = activeCtcfCol;
+		if (activeTab === 'distribution' || activeTab === 'perfov') {
+			const byCond = cellsFor((r) => num(r[metric]));
+			const kind = activeTab === 'perfov' ? 'fields' : distType;
+			return {
+				build: distributionBuilder(byCond, kind, metricTitle(metric), showPoints),
+				title: activeTab === 'perfov' ? `${metricName(metric)}, field medians by condition` : `${metricName(metric)} by condition`,
+				empty: ''
+			};
+		}
+		if (activeTab === 'jc1') {
+			const red = jc1RedActive;
+			const green = jc1GreenActive;
+			if (ctcfColumns.length < 2) return { build: null, title: 'JC-1 ratio', empty: 'The JC-1 ratio needs two quantified channels.' };
+			if (red === green) return { build: null, title: 'JC-1 ratio', empty: 'Choose different channels for red and green.' };
+			const byCond = cellsFor((r) => {
+				const g = num(r[green]);
+				const rv = num(r[red]);
+				// Zero or negative CTCF has no meaningful ratio: those cells are left out.
+				return g > 0 && rv > 0 ? rv / g : NaN;
+			});
+			return {
+				build: distributionBuilder(byCond, distType, `${red.replace('_CTCF', '')} / ${green.replace('_CTCF', '')} CTCF ratio`, showPoints),
+				title: 'JC-1 red / green ratio by condition',
+				empty: ''
+			};
+		}
+		if (activeTab === 'background') {
+			const bg = activeBgCol;
+			if (!bg) return { build: null, title: 'Background', empty: 'No background columns yet. Run quantification first.' };
+			if (bgView === 'distribution') {
+				return {
+					build: distributionBuilder(cellsFor((r) => num(r[bg])), distType, metricTitle(bg), showPoints),
+					title: `${metricName(bg)} by condition`,
+					empty: ''
+				};
+			}
+			return spatialFigure(bg);
+		}
+		if (activeTab === 'spatial') return spatialFigure(metric);
+		if (activeTab === 'scatter') {
+			const order = condView.order;
+			const reference = condView.reference;
+			const rows = chartRows;
+			return {
+				build: (o) => {
+					const colors = conditionColors(condNames, reference, o.mode);
+					const groups = order.map((name) => {
+						const rs = rows.filter((r) => String(r[condCol]) === name && Number.isFinite(num(r.Area)) && Number.isFinite(num(r[metric])));
+						return { name, color: colors.get(name) ?? '#888888', x: rs.map((r) => num(r.Area)), y: rs.map((r) => num(r[metric])) };
+					});
+					return buildScatter(groups, { ...o, xTitle: metricTitle('Area'), yTitle: metricTitle(metric) });
+				},
+				title: `Cell area and ${metricName(metric)}`,
+				empty: ''
+			};
+		}
+		return { build: null, title: 'QC summary', empty: '' };
+	});
+
+	function spatialFigure(col: string) {
+		if (!chartColumns.includes('x_centroid')) return { build: null, title: 'Spatial map', empty: 'Spatial data not available (centroid columns missing).' };
+		const active = field.active;
+		const rows = chartRows.filter((r) => `${r[condCol]} / ${r.ImageSet}` === active);
+		return {
+			build: ((o) =>
+				buildSpatial(
+					rows.map((r) => num(r.x_centroid)),
+					rows.map((r) => num(r.y_centroid)),
+					rows.map((r) => num(r[col])),
+					rows.map((r) => `Cell ${r.CellID}`),
+					{ ...o, valueTitle: metricTitle(col) }
+				)) as FigureBuilder,
+			title: `${metricName(col)}, ${active}`,
+			empty: ''
+		};
+	}
+
+	let caption = $state('');
+
+	const SHAPES: [DistributionKind, string][] = [['violin', 'Violin'], ['half-violin', 'Half'], ['box', 'Box'], ['density', 'Density'], ['histogram', 'Hist']];
+	const distLike = $derived(activeTab === 'distribution' || activeTab === 'jc1' || (activeTab === 'background' && bgView === 'distribution'));
+	const categorical = $derived(distLike && distType !== 'density' && distType !== 'histogram');
 
 	// ── Studio Panels: the table's view, context bar, commands ──
 
@@ -818,139 +495,84 @@
 				<div class="cq-scroll video"><VideoResultsSection /></div>
 			{/if}
 		</DockColumn>
-		<DockColumn id="right" size={380} min={280} max={640} collapsible label="Chart and summary">
+		<DockColumn id="right" size={460} min={300} max={760} collapsible label="Chart and summary">
 			<DockStack id="right">
-				<Panel id="chart" title="Chart" fill data-testid="results-chart">
+				<Panel id="chart" title={figure.title} fill data-testid="results-chart">
 					{#snippet actions()}
 						<Select label="Chart" value={activeTab} options={CHART_KINDS} onchange={(v) => (activeTab = v as TabId)} data-testid="results-chart-kind" />
-					{/snippet}
-					<div class="chart-opts cq-chrome">
 						{#if activeTab !== 'qcsummary'}
-							<select class="opt" aria-label="Palette" bind:value={palette}>
-								{#each Object.entries(COLOR_PALETTES) as [id, p] (id)}<option value={id}>{p.label}</option>{/each}
-							</select>
-							<label class="tog" title="Show grid lines"><input type="checkbox" bind:checked={showGrid} /><Grid3x3 size={12} aria-hidden="true" /></label>
+							<FigureExport build={figure.build} title={figure.title} {caption} disabled={!figure.build} />
 						{/if}
-						{#if activeTab === 'distribution' || activeTab === 'jc1'}
-							<span class="seg-group" role="group" aria-label="Plot type">
-								{#each [['violin', 'Violin'], ['half-violin', 'Half'], ['box', 'Box'], ['density', 'Density'], ['histogram', 'Hist']] as [k, l] (k)}
-									<button type="button" class="seg-btn" aria-pressed={distType === k} onclick={() => (distType = k as ChartType)}>{l}</button>
-								{/each}
-							</span>
-							<label class="tog"><input type="checkbox" bind:checked={showOutliers} />Outliers</label>
-							{#if distType !== 'density' && distType !== 'histogram'}<label class="tog"><input type="checkbox" bind:checked={showPoints} />Points</label>{/if}
-							<label class="tog" title="Exclude cells with ratio = 0"><input type="checkbox" bind:checked={excludeZeros} />No zeros</label>
-							<label class="tog" title="Log₁₀(x+1) transform"><input type="checkbox" bind:checked={logScale} />Log</label>
-						{/if}
-						{#if activeTab === 'background'}
-							{#if bgColumns.length > 1}
-								<select class="opt" aria-label="Background channel" bind:value={selectedBgCol}>
-									{#each bgColumns as col (col)}<option value={col}>{col.replace('_Background', '')}</option>{/each}
+					{/snippet}
+					{#if activeTab !== 'qcsummary'}
+						<div class="chart-opts cq-chrome">
+							{#if distLike}
+								<span class="seg-group" role="group" aria-label="Shape">
+									{#each SHAPES as [k, l] (k)}
+										<button type="button" class="seg-btn" aria-pressed={distType === k} onclick={() => (distType = k)}>{l}</button>
+									{/each}
+								</span>
+							{/if}
+							{#if categorical || activeTab === 'perfov'}
+								{#if categorical}<label class="tog" title="Draw every cell as a point"><input type="checkbox" bind:checked={showPoints} />Cells</label>{/if}
+							{/if}
+							{#if distLike || activeTab === 'perfov'}
+								<label class="tog" title="Draw cells beyond 1.5 × IQR (statistics always use every cell)"><input type="checkbox" bind:checked={showOutliers} />Outliers</label>
+								<label class="tog" title="Logarithmic value axis"><input type="checkbox" bind:checked={logScale} />Log</label>
+								<label class="tog" title="Leave out cells whose value is exactly 0"><input type="checkbox" bind:checked={excludeZeros} />No zeros</label>
+							{/if}
+							{#if (distLike || activeTab === 'perfov' || activeTab === 'scatter') && condNames.length > 1}
+								<span class="opt-label">Reference</span>
+								<select class="opt" aria-label="Reference condition" value={condView.reference ?? '__none__'} onchange={(e) => setReference(e.currentTarget.value)} data-testid="results-reference">
+									{#each [...condNames].sort(naturalCompare) as n (n)}<option value={n}>{n}</option>{/each}
+									<option value="__none__">None</option>
 								</select>
 							{/if}
-							<span class="seg-group" role="group" aria-label="Background view">
-								<button type="button" class="seg-btn" aria-pressed={bgView === 'distribution'} onclick={() => (bgView = 'distribution')}>Distribution</button>
-								<button type="button" class="seg-btn" aria-pressed={bgView === 'spatial'} onclick={() => (bgView = 'spatial')}>Spatial</button>
-							</span>
-							{#if bgView === 'distribution'}<label class="tog"><input type="checkbox" bind:checked={showPoints} />Points</label>{/if}
-						{/if}
-						{#if activeTab === 'jc1'}
-							<span class="cq-ctx-label">Red</span>
-							<select class="opt" aria-label="JC-1 red channel" bind:value={jc1RedCol}>
-								{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1RedActive}>{col.replace('_CTCF', '')}</option>{/each}
-							</select>
-							<span class="cq-ctx-label">÷ Green</span>
-							<select class="opt" aria-label="JC-1 green channel" bind:value={jc1GreenCol}>
-								{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1GreenActive}>{col.replace('_CTCF', '')}</option>{/each}
-							</select>
-						{/if}
-						<ExplainButton target={{ kind: 'result', id: `results.chart.${activeTab}`, label: 'Chart' }} />
-					</div>
+							{#if activeTab === 'background'}
+								{#if bgColumns.length > 1}
+									<select class="opt" aria-label="Background channel" bind:value={selectedBgCol}>
+										{#each bgColumns as col (col)}<option value={col}>{col.replace('_Background', '')}</option>{/each}
+									</select>
+								{/if}
+								<span class="seg-group" role="group" aria-label="Background view">
+									<button type="button" class="seg-btn" aria-pressed={bgView === 'distribution'} onclick={() => (bgView = 'distribution')}>By condition</button>
+									<button type="button" class="seg-btn" aria-pressed={bgView === 'spatial'} onclick={() => (bgView = 'spatial')}>Spatial</button>
+								</span>
+							{/if}
+							{#if activeTab === 'spatial' || (activeTab === 'background' && bgView === 'spatial')}
+								<span class="opt-label">Field</span>
+								<select class="opt wide" aria-label="Field of view" value={field.active} onchange={(e) => (selectedField = e.currentTarget.value)}>
+									{#each field.fields as f (f)}<option value={f}>{f}</option>{/each}
+								</select>
+							{/if}
+							{#if activeTab === 'jc1'}
+								<span class="opt-label">Red</span>
+								<select class="opt" aria-label="JC-1 red channel" bind:value={jc1RedCol}>
+									{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1RedActive}>{col.replace('_CTCF', '')}</option>{/each}
+								</select>
+								<span class="opt-label">÷ Green</span>
+								<select class="opt" aria-label="JC-1 green channel" bind:value={jc1GreenCol}>
+									{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1GreenActive}>{col.replace('_CTCF', '')}</option>{/each}
+								</select>
+							{/if}
+							<span class="grow"></span>
+							<ExplainButton target={{ kind: 'result', id: `results.chart.${activeTab}`, label: 'Chart' }} />
+						</div>
+					{/if}
 					<div class="chart-body">
-				{#if activeTab === 'distribution'}
-					<ChartCard
-						title="{activeCtcfCol} by condition"
-						subtitle="{distType === 'violin' ? 'Violin' : distType === 'box' ? 'Box' : 'Density'} plot{logScale ? ' · log₁₀(x+1)' : ''}{excludeZeros ? ' · zeros excluded' : ''}{!showOutliers ? ' · outliers removed (IQR ×1.5)' : ''}"
-						loading={chartLoading}
-					empty={chartRows.length === 0 && !chartLoading}
-						emptyMessage="Run quantification to see distributions"
-					>
-						{#snippet children()}
-							<div class="chart-plot" id="plotly-distribution"></div>
-						{/snippet}
-					</ChartCard>
-
-				{:else if activeTab === 'scatter'}
-					<ChartCard
-						title="Area vs {activeCtcfCol}"
-						subtitle="Cell area vs corrected fluorescence"
-						loading={chartLoading}
-					empty={chartRows.length === 0 && !chartLoading}
-						emptyMessage="Run quantification to see scatter plot"
-					>
-						{#snippet children()}
-							<div class="chart-plot" id="plotly-scatter"></div>
-						{/snippet}
-					</ChartCard>
-
-				{:else if activeTab === 'spatial'}
-					<ChartCard
-						title="Spatial {activeCtcfCol} Map"
-						subtitle="Cell centroids colored by fluorescence intensity"
-						loading={chartLoading}
-					empty={(chartRows.length === 0 && !chartLoading) || !chartColumns.includes('x_centroid')}
-						emptyMessage={!chartColumns.includes('x_centroid') ? 'Spatial data not available (centroid columns missing)' : 'Run quantification to see spatial map'}
-					>
-						{#snippet children()}
-							<div class="chart-plot" id="plotly-spatial"></div>
-						{/snippet}
-					</ChartCard>
-
-				{:else if activeTab === 'background'}
-				<ChartCard
-					title="Background: {activeBgCol || 'No background data'}"
-					subtitle={bgView === 'distribution'
-						? 'Per-cell background values by condition'
-						: 'Spatial distribution of background values (RdYlBu: blue = low, red = high)'}
-					loading={chartLoading}
-					empty={(chartRows.length === 0 && !chartLoading) || bgColumns.length === 0}
-					emptyMessage={bgColumns.length === 0 ? 'No background columns yet. Run quantification first.' : 'Run quantification to see background data'}
-				>
-					{#snippet children()}
-						<div class="chart-plot" id="plotly-background"></div>
-					{/snippet}
-				</ChartCard>
-
-				{:else if activeTab === 'qcsummary'}
-					{@render qcTable()}
-				{:else if activeTab === 'perfov'}
-					<ChartCard
-						title="Per-FOV Median CTCF"
-						subtitle="Each point is one field of view"
-						empty={fovRows.length === 0}
-						emptyMessage="Run quantification to see per-FOV data"
-					>
-						{#snippet children()}
-							<div class="chart-plot" id="plotly-perfov"></div>
-						{/snippet}
-					</ChartCard>
-
-				{:else if activeTab === 'jc1'}
-					<ChartCard
-						title="JC-1 red / green ratio by condition"
-						subtitle="{jc1RedActive.replace('_CTCF','')} ÷ {jc1GreenActive.replace('_CTCF','')} (mitochondrial membrane potential)"
-						loading={chartLoading}
-						empty={(chartRows.length === 0 && !chartLoading) || ctcfColumns.length < 2 || jc1RedActive === jc1GreenActive}
-						emptyMessage={ctcfColumns.length < 2 ? 'Need at least 2 quantified channels for JC-1 ratio' : jc1RedActive === jc1GreenActive ? 'Select different channels for red and green' : 'Run quantification to see JC-1 ratio'}
-					>
-						{#snippet children()}
-							<div class="chart-plot" id="plotly-jc1"></div>
-						{/snippet}
-					</ChartCard>
-				{/if}
+						{#if activeTab === 'qcsummary'}
+							{@render qcTable()}
+						{:else if chartLoading && !chartRows.length}
+							<p class="cq-note">Loading the chart…</p>
+						{:else if !figure.build}
+							<p class="cq-note">{figure.empty}</p>
+						{:else}
+							<Figure build={figure.build} label={figure.title} bind:caption data-testid="results-figure" />
+							{#if caption}<p class="caption" data-testid="results-caption">{caption}</p>{/if}
+						{/if}
 					</div>
 				</Panel>
-				<SummaryPanel rows={summaryRows} />
+				<SummaryPanel rows={summaryRows} metric={activeCtcfCol} order={condView.order} reference={condView.reference} colors={condView.colors} onorder={setOrder} />
 				<QualityPanel columns={chartColumns} rows={chartRows} />
 			</DockStack>
 		</DockColumn>
@@ -1067,8 +689,21 @@
 		overflow: auto;
 		padding: var(--cq-s3);
 	}
-	.chart-body :global(.chart-plot) {
-		width: 100%;
-		min-height: 260px;
+	.opt-label {
+		color: var(--cq-faint-aa);
+	}
+	.opt.wide {
+		max-width: 200px;
+	}
+	.grow {
+		flex: 1;
+	}
+	.caption {
+		margin: var(--cq-s3) 0 0;
+		padding: 0 var(--cq-s2);
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-xs);
+		line-height: 1.4;
+		flex: none;
 	}
 </style>

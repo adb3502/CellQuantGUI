@@ -35,7 +35,7 @@
 	} from '$lib/api/client';
 	import ResponseStatsTable from '$lib/components/video/ResponseStatsTable.svelte';
 	import MeanTraceChart from '$lib/components/video/MeanTraceChart.svelte';
-	import { baseLayout, getChartTheme } from '$lib/components/charts/chart-theme';
+	import { figureAxis, figureColors, figureLayout, SCREEN_METRICS, yTitleAnnotation } from '$lib/components/charts/figure/theme';
 	import VideoExportButtons from '$lib/components/video/VideoExportButtons.svelte';
 	import { sessionId } from '$lib/stores/session';
 	import { conditions, projectAccess } from '$lib/stores/experiment';
@@ -315,11 +315,6 @@
 	}
 
 	// ── Trace chart ────────────────────────────────────────────
-	function cssVar(name: string, fallback: string) {
-		if (typeof document === 'undefined') return fallback;
-		return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-	}
-
 	function hasTime(m: VideoTraceMatrix) {
 		return !!m.time_s && m.time_s.every((t) => t !== null);
 	}
@@ -333,7 +328,7 @@
 		const x = xs[Math.min(frame, xs.length - 1)] ?? 0;
 		return [{
 			type: 'line', x0: x, x1: x, yref: 'paper', y0: 0, y1: 1,
-			line: { color: cssVar('--cq-accent', '#F2C14E'), width: 1.5, dash: 'dot' }
+			line: { color: figureColors('dark').ink, width: 1, dash: 'dot' }
 		}];
 	}
 
@@ -380,20 +375,14 @@
 		if (!plotly) plotly = await import('plotly.js-dist-min');
 		const m = matrix;
 		const xs = xValues(m);
-		const theme = getChartTheme();
-		const studio = baseLayout(theme) as any;
-		const muted = theme.textMuted;
-		const text = theme.textMuted;
-		const accent = cssVar('--cq-chart-1', '#F2C14E');
+		// The shared figure theme: Prism axes, ink text, the categorical slots for mean and highlight.
+		const c = figureColors('dark');
+		const fm = { ...SCREEN_METRICS, tick: 11, title: 11.5, label: 11.5, margin: { l: 52, r: 12, t: 26, b: 40 } };
+		const accent = c.series[0];
 		const xTitle = hasTime(m) ? 'Time (s)' : 'Frame';
-		const base = {
-			paper_bgcolor: studio.paper_bgcolor,
-			plot_bgcolor: studio.plot_bgcolor,
-			font: { ...studio.font, size: 11 },
-			hoverlabel: studio.hoverlabel,
-			margin: { t: 10, r: 10, b: 45, l: 55 }
-		};
-		const axis = { color: text, gridcolor: theme.grid, linecolor: theme.border };
+		const base = { ...figureLayout(c, fm, true), dragmode: 'zoom' };
+		const axis = (extra: Record<string, unknown> = {}) => ({ ...figureAxis(c, fm), fixedrange: false, ...extra });
+		const xTitleObj = { text: xTitle, font: { family: fm.font, size: fm.title, color: c.ink }, standoff: 6 };
 		const config = { displaylogo: false, responsive: true };
 		const el = chartEl as any;
 
@@ -409,7 +398,7 @@
 			const traces: any[] = [
 				{
 					x: cx, y: cy, type: 'scattergl', mode: 'lines', name: `cells (${m.cells.length})`,
-					line: { color: muted, width: 0.6 }, opacity: 0.45, hoverinfo: 'skip', connectgaps: false
+					line: { color: c.muted, width: 0.6 }, opacity: 0.35, hoverinfo: 'skip', connectgaps: false
 				},
 				{
 					x: xs, y: m.mean, type: 'scatter', mode: 'lines', name: 'mean',
@@ -420,15 +409,17 @@
 			if (sel) {
 				traces.push({
 					x: xs, y: sel.dff, type: 'scatter', mode: 'lines', name: `cell ${sel.cell_id}`,
-					line: { color: cssVar('--cq-chart-4', '#FF7A84'), width: 2 }
+					line: { color: c.series[1], width: 2 }
 				});
 			}
 			await plotly.react(chartEl, traces, {
 				...base,
-				xaxis: { ...axis, title: xTitle, zeroline: false },
-				yaxis: { ...axis, title: 'ΔF/F₀', zeroline: true, zerolinecolor: muted },
+				showlegend: true,
+				xaxis: axis({ title: xTitleObj }),
+				yaxis: axis({ zeroline: true, zerolinecolor: c.grid, zerolinewidth: 1 }),
 				shapes: frameMarker(m),
-				legend: { orientation: 'h', y: 1.08, x: 0, font: { size: 11, color: theme.textMuted }, bgcolor: 'rgba(0,0,0,0)' },
+				annotations: [yTitleAnnotation('ΔF/F₀', c, fm)],
+				legend: { orientation: 'h', y: 1, yanchor: 'bottom', x: 1, xanchor: 'right', font: { family: fm.font, size: fm.label, color: c.ink }, bgcolor: 'rgba(0,0,0,0)' },
 				hovermode: 'x'
 			}, config);
 		} else {
@@ -444,11 +435,12 @@
 				await plotly.react(chartEl, [{
 					x: xs, y: rows, z, type: 'heatmap', colorscale: turboScale, zmin, zmax,
 					text: hover, hovertemplate: '%{text}<br>' + xTitle + ' %{x}<br>ΔF/F₀ %{z:.3f}<extra></extra>',
-					colorbar: { title: 'ΔF/F₀', thickness: 12 }
+					colorbar: { title: { text: 'ΔF/F₀', side: 'right', font: { family: fm.font, size: fm.small, color: c.ink } }, thickness: 10, outlinewidth: 0, tickfont: { family: fm.font, size: fm.tick, color: c.ink } }
 				}], {
 					...base,
-					xaxis: { ...axis, title: xTitle },
-					yaxis: { ...axis, title: sortLabel, autorange: 'reversed', showticklabels: false },
+					xaxis: axis({ title: xTitleObj }),
+					yaxis: axis({ autorange: 'reversed', showticklabels: false, ticks: '' }),
+					annotations: [yTitleAnnotation(sortLabel, c, fm)],
 					shapes: frameMarker(m)
 				}, config);
 			} else {
@@ -456,14 +448,14 @@
 					x: xs, y: rows, z, type: 'surface', colorscale: turboScale, cmin: zmin, cmax: zmax,
 					text: hover, hovertemplate: '%{text}<br>' + xTitle + ' %{x}<br>ΔF/F₀ %{z:.3f}<extra></extra>',
 					contours: { z: { show: true, usecolormap: true, project: { z: true } } },
-					colorbar: { title: 'ΔF/F₀', thickness: 12 }
+					colorbar: { title: { text: 'ΔF/F₀', side: 'right', font: { family: fm.font, size: fm.small, color: c.ink } }, thickness: 10, outlinewidth: 0, tickfont: { family: fm.font, size: fm.tick, color: c.ink } }
 				}], {
 					...base,
 					margin: { t: 0, r: 0, b: 0, l: 0 },
 					scene: {
-						xaxis: { title: xTitle, color: text },
-						yaxis: { title: sortLabel, color: text, showticklabels: false },
-						zaxis: { title: 'ΔF/F₀', color: text },
+						xaxis: { title: xTitle, color: c.ink, gridcolor: c.grid },
+						yaxis: { title: sortLabel, color: c.ink, gridcolor: c.grid, showticklabels: false },
+						zaxis: { title: 'ΔF/F₀', color: c.ink, gridcolor: c.grid },
 						camera: { eye: { x: 1.6, y: -1.6, z: 0.9 } },
 						aspectratio: { x: 1.6, y: 1, z: 0.6 }
 					}

@@ -5,7 +5,7 @@
 	 */
 	import { onDestroy, untrack } from 'svelte';
 	import { getMeanTrace, type MeanTrace } from '$lib/api/client';
-	import { baseLayout, getChartTheme } from '$lib/components/charts/chart-theme';
+	import { figureAxis, figureColors, figureLayout, SCREEN_METRICS, withAlpha, yTitleAnnotation } from '$lib/components/charts/figure/theme';
 
 	let {
 		sessionId,
@@ -64,43 +64,39 @@
 		const s = data.sem.map((v) => v ?? 0);
 		const upper = m.map((v, i) => v + s[i]);
 		const lower = m.map((v, i) => v - s[i]);
-		const theme = getChartTheme();
-		const base = baseLayout(theme) as any;
-		const accent = cssVar('--cq-chart-1', '#F2C14E');
-		const muted = theme.textMuted;
+		const c = figureColors('dark');
+		const fm = { ...SCREEN_METRICS, tick: 11, title: 11.5, label: 11.5, margin: { l: 52, r: 14, t: 26, b: 40 } };
+		const accent = c.series[0];
 
 		const shapes: any[] = [];
-		const annotations: any[] = [];
+		const annotations: any[] = [yTitleAnnotation('ΔF/F₀ (mean ± SEM)', c, fm)];
 		if (data.stimulus_frame !== null && data.stimulus_frame !== undefined) {
 			const idx = data.frames.indexOf(data.stimulus_frame);
 			const sx = idx >= 0 ? x[idx] : data.stimulus_frame;
+			// The stimulus as a solid hairline with a plain label, not a dashed rule.
 			shapes.push({ type: 'line', x0: sx, x1: sx, yref: 'paper', y0: 0, y1: 1,
-				line: { color: muted, width: 1.5, dash: 'dash' } });
+				line: { color: c.muted, width: 1 } });
 			annotations.push({ x: sx, yref: 'paper', y: 1, text: 'stimulus', showarrow: false,
-				xanchor: 'left', yanchor: 'top', font: { size: 11, color: muted } });
+				xanchor: 'left', yanchor: 'top', xshift: 3, font: { family: fm.font, size: fm.small, color: c.muted } });
 		}
 
 		await plotly.react(el, [
 			{ x, y: upper, mode: 'lines', line: { width: 0 }, hoverinfo: 'skip', showlegend: false },
 			{ x, y: lower, mode: 'lines', line: { width: 0 }, fill: 'tonexty',
-				fillcolor: accent + '33', hoverinfo: 'skip', showlegend: false },
-			{ x, y: m, mode: 'lines', line: { color: accent, width: 2.5 }, name: 'mean',
+				fillcolor: withAlpha(accent, 0.22), hoverinfo: 'skip', showlegend: false },
+			{ x, y: m, mode: 'lines', line: { color: accent, width: 2 }, name: 'mean',
 				customdata: s,
 				hovertemplate: `%{x}: %{y:.3f} ± %{customdata:.3f}<extra></extra>` }
 		], {
+			...figureLayout(c, fm, true),
 			height,
-			margin: { l: 56, r: 16, t: 12, b: 44 },
-			paper_bgcolor: base.paper_bgcolor,
-			plot_bgcolor: base.plot_bgcolor,
-			font: { ...base.font, size: 11 },
-			hoverlabel: base.hoverlabel,
-			xaxis: { ...base.xaxis, showgrid: true, zeroline: false,
-				title: { text: useTime ? 'Time (s)' : 'Frame', font: { size: 11, color: muted } } },
-			yaxis: { ...base.yaxis,
-				title: { text: 'ΔF/F₀', font: { size: 11, color: muted } } },
+			dragmode: 'zoom',
+			xaxis: { ...figureAxis(c, fm), fixedrange: false,
+				title: { text: useTime ? 'Time (s)' : 'Frame', font: { family: fm.font, size: fm.title, color: c.ink }, standoff: 6 } },
+			yaxis: { ...figureAxis(c, fm), fixedrange: false, zeroline: true, zerolinecolor: c.grid, zerolinewidth: 1 },
 			shapes, annotations,
 			showlegend: false
-		}, { displaylogo: false, responsive: true });
+		}, { displaylogo: false, responsive: true, displayModeBar: false });
 	}
 
 	onDestroy(() => {
