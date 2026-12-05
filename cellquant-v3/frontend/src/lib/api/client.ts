@@ -443,6 +443,28 @@ export class EditedMasksError extends ApiError {
 }
 
 /**
+ * The images a run would re-segment whose masks were edited by hand (empty:
+ * none), asked before the run so the normal path has no 409. The run itself
+ * still refuses with {@link EditedMasksError} if a mask was edited meanwhile.
+ */
+export async function getEditedInRun(
+	sessionId: string,
+	skipExisting: boolean
+): Promise<{ edited_count: number; edited: EditedImage[]; edits_unknown: EditsUnknown | null }> {
+	const body = await request<{ edited_count?: unknown; edited?: unknown; edits_unknown?: unknown }>(
+		`/segmentation/edited/${sessionId}?skip_existing=${skipExisting ? 'true' : 'false'}`
+	);
+	const edited = (Array.isArray(body.edited) ? body.edited : [])
+		.filter((e): e is EditedImage => typeof e?.condition === 'string' && typeof e?.base_name === 'string')
+		.map((e) => ({ condition: e.condition, base_name: e.base_name }));
+	return {
+		edited_count: typeof body.edited_count === 'number' ? body.edited_count : edited.length,
+		edited,
+		edits_unknown: editsUnknownOf(body.edits_unknown)
+	};
+}
+
+/**
  * Start a segmentation run. When it would overwrite masks edited in the
  * editor and `edited` is not given, rejects with {@link EditedMasksError}
  * (an `ApiError(409)` carrying `edited_count` and `edited`); nothing runs.
@@ -925,7 +947,7 @@ export async function getVideoTraceMatrix(
 
 export async function getVideoInfo(
 	sessionId: string, condition: string, baseName: string
-): Promise<{ n_frames: number; has_rois: boolean; n_cells: number }> {
+): Promise<{ n_frames: number; has_rois: boolean; n_cells: number; has_traces?: boolean }> {
 	return request(`/video/info/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`);
 }
 

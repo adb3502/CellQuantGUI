@@ -86,10 +86,12 @@ async def update_video(req: VideoUpdateRequest):
 
 @router.get("/summary/{session_id}")
 async def get_video_summary(session_id: str):
+    """Every cell's summary row. A project without a video run answers an empty list (the Video page
+    opens on such projects every time: that is a state, not a missing resource)."""
     session = get_session(session_id)
     df = session.trace_summary_df
     if df is None or df.empty:
-        raise HTTPException(404, "No video results for this session")
+        return {"rows": [], "n_cells": 0}
     return {"rows": _records(df), "n_cells": len(df)}
 
 
@@ -226,16 +228,21 @@ def _load_video_masks(session, condition: str, base_name: str):
 
 @router.get("/info/{session_id}/{condition}/{base_name}")
 async def get_video_info(session_id: str, condition: str, base_name: str):
-    """Frame count for the scrubber, and whether ROIs exist yet."""
+    """Frame count for the scrubber, and whether ROIs and traces exist yet (the page asks for the
+    traces only when there are some)."""
     from cellquant.core.io.timelapse_view import frame_count
 
     session = get_session(session_id)
     path = _video_path(session, condition, base_name)
     masks = _load_video_masks(session, condition, base_name)
+    df = session.traces_df
+    has_traces = bool(df is not None and not df.empty
+                      and ((df["Condition"] == condition) & (df["ImageSet"] == base_name)).any())
     return {
         "n_frames": frame_count(path),
         "has_rois": masks is not None,
         "n_cells": int(masks.max()) if masks is not None else 0,
+        "has_traces": has_traces,
     }
 
 

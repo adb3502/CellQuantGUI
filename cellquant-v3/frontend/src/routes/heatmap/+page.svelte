@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { sessionId } from '$stores/session';
 	import { apiUrl, launchHeaders } from '$api/base';
-	import { engineFetch } from '$api/client';
+	import { engineFetch, getMaskStatus } from '$api/client';
 	import { conditions as conditionsStore } from '$stores/experiment';
 	import { Download, RefreshCw, ChevronLeft, ChevronRight, X } from 'lucide-svelte';
 	import Workspace from '$lib/shell/Workspace.svelte';
@@ -68,11 +68,24 @@
 			selectedChannel = chs[0];
 	});
 
+	// ── Whether the project has results at all ────────────────────
+	// Without a quantification there is nothing to draw: ask once, and request no heatmap, id map or
+	// cell data the engine would only answer with 404 (null: not known yet).
+	let hasResults = $state<boolean | null>(null);
+	$effect(() => {
+		const sid = $sessionId;
+		hasResults = null;
+		if (!sid) return;
+		getMaskStatus(sid)
+			.then((s) => { if (sid === $sessionId) hasResults = s.has_results; })
+			.catch(() => { if (sid === $sessionId) hasResults = true; }); // unknown: let the requests say
+	});
+
 	// ── Version counter for cache-busting ─────────────────────────
 	let version = $state(0);
 
 	function heatmapUrl(metric: string) {
-		if (!$sessionId || !selectedCondition || !selectedImageSet || !selectedChannel) return '';
+		if (!$sessionId || hasResults !== true || !selectedCondition || !selectedImageSet || !selectedChannel) return '';
 		if (metric === 'background') {
 			// Use background-regions endpoint: shows sampled bg pixels, not cells colored by bg
 			const p = new URLSearchParams({
@@ -259,8 +272,8 @@
 	}
 
 	$effect(() => {
-		const _c = selectedCondition, _i = selectedImageSet, _ch = selectedChannel, _sid = $sessionId;
-		if (_c && _i && _ch && _sid) untrack(() => reload());
+		const _c = selectedCondition, _i = selectedImageSet, _ch = selectedChannel, _sid = $sessionId, _r = hasResults;
+		if (_c && _i && _ch && _sid && _r === true) untrack(() => reload());
 	});
 
 	/** The engine's rendered heatmap, saved through the native Save as dialog like every export. */
@@ -361,6 +374,15 @@
 			<PanelState
 				state="empty"
 				empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
+		</div>
+	{:else if hasResults === false}
+		<div class="whole" data-testid="heatmap-no-results">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No results yet', body: 'The heatmaps colour each cell by its quantified values: run the quantification first.', action: { label: 'Go to Quantify', run: () => goto('/quantification') } }}
 			>
 				{#snippet children()}{/snippet}
 			</PanelState>

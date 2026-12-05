@@ -246,17 +246,24 @@
 	});
 
 	async function loadVideo(sid: string, v: VideoRef) {
+		let hasTraces = false;
 		try {
 			const info = await getVideoInfo(sid, v.condition, v.baseName);
 			nFrames = info.n_frames;
 			hasRois = info.has_rois;
 			nCells = info.n_cells;
+			hasTraces = info.has_traces ?? true;
 			if (frame >= nFrames) frame = 0;
 			if (!hasRois && viewMode === 'rois') viewMode = 'frames';
 		} catch {
 			nFrames = 0;
 			hasRois = false;
 			nCells = 0;
+		}
+		// Traces exist only after a video run: never ask for ones the engine said are not there.
+		if (!hasTraces) {
+			matrix = null;
+			return;
 		}
 		try {
 			matrix = await getVideoTraceMatrix(sid, v.condition, v.baseName);
@@ -580,6 +587,12 @@
 		try {
 			const data = await getVideoSummary($sessionId);
 			videoSummary.set(data.rows ?? []);
+			if (!data.rows?.length) {
+				// No video run yet: the summaries do not exist either.
+				perVideo = [];
+				perCondition = [];
+				return;
+			}
 			const [v, c] = await Promise.all([getVideoPerVideo($sessionId), getVideoPerCondition($sessionId)]);
 			perVideo = v.videos;
 			perCondition = c.conditions;
