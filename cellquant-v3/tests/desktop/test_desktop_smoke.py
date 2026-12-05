@@ -312,6 +312,11 @@ def app(tmp_path_factory):
 
 def test_window_is_titled_cellquant(app):
     app.page.wait_for("document.readyState === 'complete' && location.protocol !== 'about:'", "the app page")
+    # The window stays hidden until the shell has painted (window_ready, or the 3 s fallback in
+    # window.rs), which can be after readyState is complete: wait for it to be shown.
+    end = time.monotonic() + 10
+    while "CellQuant" not in _window_titles(app.proc.pid) and time.monotonic() < end:
+        time.sleep(0.1)
     assert "CellQuant" in _window_titles(app.proc.pid)
     assert app.page.eval("document.title").startswith("CellQuant")
     assert app.page.eval("location.origin") == "http://tauri.localhost"  # the embedded frontend, not a dev server
