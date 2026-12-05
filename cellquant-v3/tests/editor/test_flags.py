@@ -232,6 +232,16 @@ def test_an_editor_save_makes_the_flags_stale(tiny_project_quantified):
     assert REJECTED_ID not in r["flags"]
 
 
+def test_a_nuclear_mask_saved_in_the_editor_makes_the_cell_flags_stale(tiny_project_quantified):
+    """Nucleus / cytoplasm and mitochondrial measurements read the nuclear mask: an editor save of it
+    makes the image's results (and so its QC flags) out of date, like a cell-mask save."""
+    client, sid, _ = tiny_project_quantified
+    assert get_flags(client, sid)["stale"] is False
+    state.mark_saved(session_of(sid), "nuclear", COND, BASE, "bob")
+    r = get_flags(client, sid)
+    assert r["stale"] is True and REJECTED_ID not in r["flags"]
+
+
 def test_an_image_whose_every_cell_qc_rejected_is_quantified(tiny_project_quantified):
     """The run record says the run measured c1/A1 with no cell passing QC: it
     is quantified (not 'never quantified') and every mask cell is qc_rejected."""
