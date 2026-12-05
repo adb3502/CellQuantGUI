@@ -233,7 +233,8 @@
 			$segStage = '';
 			$segProgress = 100;
 			$segWsStatus = msg.status ?? 'complete';
-			$segMessage = msg.message ?? '';
+			$segMessage = (msg.status === 'error' ? msg.error : null) ?? msg.message ?? '';
+			segErrorCode = msg.status === 'error' ? (msg.error_code ?? null) : null;
 			$segElapsed = msg.elapsed_seconds ?? 0;
 			$segResult = (msg.data as Record<string, unknown>) ?? null;
 			$segRunning = false;
@@ -303,6 +304,15 @@
 
 	// Local task-id refs — must be declared before use in doRun/startQuantification/startNellie
 	let _segTaskId = '';
+	/** Why the last segmentation failed, from the engine: `gpu` offers a run on the CPU. */
+	let segErrorCode = $state<string | null>(null);
+
+	/** The GPU failed: untick Use GPU and ask to run again (the usual confirmation). */
+	function runOnCpu() {
+		$segParams.use_gpu = false;
+		segErrorCode = null;
+		void handleRun();
+	}
 	let _quantTaskId = '';
 	let _nellieTaskIdLocal = '';
 
@@ -334,6 +344,7 @@
 					$segStage = '';
 					$segWsStatus = st.status;
 					$segMessage = st.error || st.message || 'Task failed';
+					segErrorCode = st.error_code ?? null;
 					$segRunning = false;
 					stopSegPoll();
 					disconnectWebSocket();
@@ -370,6 +381,7 @@
 		$segMessage = 'Submitting...';
 		$segStage = '';
 		$segWsStatus = 'pending';
+		segErrorCode = null;
 		$segResult = null;
 		$segLogs = [];
 		if (!skipExisting) {
@@ -1048,6 +1060,11 @@
 								result={$segResult}
 								oncancelled={handleCancelledWaiting}
 							/>
+							{#if $segWsStatus === 'error' && segErrorCode === 'gpu' && $segParams.use_gpu}
+								<div class="gpu-fallback" data-testid="gpu-fallback">
+									<Button variant="primary" onclick={runOnCpu}>Run on the CPU</Button>
+								</div>
+							{/if}
 						</div>
 					{/if}
 
@@ -1236,6 +1253,9 @@
 	}
 	.job {
 		padding: var(--cq-s3) var(--cq-s4);
+	}
+	.gpu-fallback {
+		margin-top: var(--cq-s3);
 	}
 	.msg {
 		margin: var(--cq-s2) 0 0;

@@ -14,6 +14,7 @@
 	import Tag from '$lib/ui/Tag.svelte';
 	import type { ExplainTarget } from '$lib/shell/explain';
 	import { segParams, nellieSegParams } from '$stores/segmentation';
+	import { systemStatus } from '$lib/shell/status';
 	import { channelRoles } from '$stores/experiment';
 
 	let {
@@ -110,6 +111,13 @@
 				</span>
 			</KVRow>
 		</KeyValue>
+		{#if $segParams.use_gpu && $systemStatus && !$systemStatus.gpu.available}
+			<!-- The engine falls back to the CPU on its own; say so, and offer to untick the box. -->
+			<p class="gpu-note" role="note" data-testid="no-gpu-note">
+				No GPU was found on this computer, so the analysis runs on the CPU, which is slower.
+				<button type="button" class="link-btn" onclick={() => ($segParams.use_gpu = false)}>Use the CPU</button>
+			</p>
+		{/if}
 
 		<div class="cq-section">After segmentation</div>
 		<div class="block">
@@ -218,5 +226,20 @@
 	}
 	.stack {
 		gap: var(--cq-s4);
+	}
+	.gpu-note {
+		margin: 0;
+		padding: var(--cq-s3) var(--cq-s4);
+		color: var(--cq-muted);
+		line-height: 1.4;
+	}
+	.link-btn {
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--cq-accent);
+		font: inherit;
+		text-decoration: underline;
+		cursor: pointer;
 	}
 </style>

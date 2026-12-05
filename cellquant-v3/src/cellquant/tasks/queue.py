@@ -14,6 +14,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from cellquant.auth.current import get_current_login
 from cellquant.core import gpu_lock
+from cellquant.tasks.errors import describe_failure
+
+logger = logging.getLogger(__name__)
 
 
 class SessionClosed(Exception):
@@ -34,7 +37,12 @@ class TaskInfo:
     image_set: str = ""
     message: str = ""
     result: Optional[dict] = None
+    # What the person reads when the task failed: one plain sentence (tasks.errors), never a traceback.
     error: Optional[str] = None
+    # Why, for the pages: "gpu" (offer the CPU), "memory", or None.
+    error_code: Optional[str] = None
+    # The traceback: the engine log and the assistant's "recent errors" tool, never a screen.
+    trace: Optional[str] = None
     started_at: Optional[float] = None
     completed_at: Optional[float] = None
     logs: List[str] = field(default_factory=list)
@@ -291,11 +299,17 @@ class TaskQueue:
                 task.message = "Cancelled while waiting for the GPU"
                 task.status = "cancelled"
             except Exception as e:
-                # Attach the reason BEFORE flipping the status. A poller that
-                # sees status == "error" must already be able to read why;
-                # otherwise it renders a failure with a blank message.
-                task.error = traceback.format_exc()
-                task.message = str(e)
+                # The error boundary: the trace goes to the log (and `trace`), the person reads a
+                # plain sentence. Attach the reason BEFORE flipping the status. A poller that sees
+                # status == "error" must already be able to read why; otherwise it renders a failure
+                # with a blank message.
+                task.trace = traceback.format_exc()
+                logger.error("Task %s (%s) failed: %s", task.id, task.task_type, task.trace)
+                try:
+                    task.error, task.error_code = describe_failure(e, task.task_type)
+                except Exception:  # noqa: BLE001 - the boundary itself must never fail
+                    task.error, task.error_code = f"The {task.task_type} stopped because of an internal error.", None
+                task.message = task.error
                 task.status = "error"
             finally:
                 task.completed_at = time.time()
@@ -446,6 +460,7 @@ class TaskQueue:
             msg["data"] = task.result
         if task.status == "error":
             msg["error"] = task.error
+            msg["error_code"] = task.error_code
 
         for cb in callbacks:
             try:

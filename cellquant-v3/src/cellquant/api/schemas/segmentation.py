@@ -43,9 +43,12 @@ class SegmentationStatusResponse(BaseModel):
     message: str
     elapsed_seconds: float = 0.0
     result: Optional[dict] = None
-    # The full traceback. Without it a client that missed the websocket
-    # event has no way to learn why the task failed.
+    # Why the task failed, as one plain sentence (the traceback is in the engine
+    # log). Without it a client that missed the websocket event has no way to
+    # learn why the task failed.
     error: Optional[str] = None
+    # "gpu": the GPU failed and the page offers the CPU; "memory"; or None.
+    error_code: Optional[str] = None
 
 
 class TaskResponse(BaseModel):

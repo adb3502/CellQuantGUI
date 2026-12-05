@@ -279,8 +279,8 @@ def test_queue_gpu_task_error_frees_locals_before_lock_release(data_dir, monkeyp
     assert wait_until(lambda: task.status == "error")
     assert alive_at_release == [False]
     assert holder_at_release[0] is not None  # still inside the slot
-    assert "CUDA out of memory" in task.message
-    assert "failing" in task.error and "RuntimeError" in task.error
+    assert "CUDA out of memory" in task.message and task.error_code == "gpu"
+    assert "failing" in task.trace and "RuntimeError" in task.trace
     assert read_holder() is None
 
 

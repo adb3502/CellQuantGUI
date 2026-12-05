@@ -100,8 +100,10 @@ export interface SegmentationStatus {
 	message: string;
 	elapsed_seconds: number;
 	result?: { total_cells?: number; images_processed?: number };
-	/** Full traceback when status is 'error'. */
+	/** Why the task failed, one plain sentence, when status is 'error'. */
 	error?: string | null;
+	/** `gpu`: the GPU failed (the page offers the CPU); `memory`; or null. */
+	error_code?: string | null;
 }
 
 // ── Tracking ─────────────────────────────────────────────
@@ -229,7 +231,10 @@ export interface ProgressMessage {
 	message?: string;
 	elapsed_seconds?: number;
 	data?: Record<string, unknown>;
+	/** Why the task failed: one plain sentence (the traceback stays in the engine log). */
 	error?: string;
+	/** `gpu`: the GPU failed (the page offers the CPU); `memory`; or null. */
+	error_code?: string | null;
 	logs?: string[];
 }
 

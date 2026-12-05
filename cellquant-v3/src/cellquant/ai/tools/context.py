@@ -471,7 +471,7 @@ async def get_recent_errors(ctx: ToolContext, args: ErrorsInput) -> ToolOutput:
     tasks = []
     if ctx.session is not None and ctx.queue is not None:
         for t in ctx.queue.recent_failures(ctx.session.id, args.limit):
-            tb = (t.error or "").strip()
+            tb = (t.trace or t.error or "").strip()
             tasks.append({"task_type": t.task_type, "message": (t.message or "")[:1500],
                           "traceback": tb[-1500:]})
     return ToolOutput({"tasks": tasks, "log_lines": _log_lines()}, categories={"names", "log_text"})

@@ -197,6 +197,7 @@ async def get_status(task_id: str):
         elapsed_seconds=task.elapsed,
         result=task.result,
         error=task.error,
+        error_code=task.error_code,
     )
 
 
