@@ -515,6 +515,10 @@ def _drag_image(page, points: list[tuple[int, int]], alt: bool = False):
     """A real left-button drag (CDP mouse input) through image pixels `points`, then the mouse leaves."""
     modifiers = 1 if alt else 0
     cx, cy = _client_point(page, *points[0])
+    # A drag that starts on something over the image (a menu left open) never reaches the tool: say so here.
+    over = page.eval("(() => { const e = document.elementFromPoint(%f, %f); return e && e.tagName === 'CANVAS' &&"
+                     " e.closest('.editor-canvas') ? null : (e ? e.outerHTML.slice(0, 160) : 'nothing'); })()" % (cx, cy))
+    assert over is None, f"the drag at image {points[0]} starts on {over}, not the image"
     page.call("Input.dispatchMouseEvent", type="mousePressed", x=cx, y=cy, button="left", buttons=1, clickCount=1,
               modifiers=modifiers)
     for x, y in points[1:]:

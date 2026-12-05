@@ -26,7 +26,7 @@ import pytest
 
 from tests.desktop.harness import (
     ADMIN, BUILD, CHANNEL_SUFFIX, DRIVER_MISSING, EXE, PROJECT, SAVE_STATE, App, _capture, _click_image, _create_admin,
-    _drag_image, _key, _press, _rust_pick, _screen_point, _sign_in, _window_titles, copy_subset, psutil,
+    _client_point, _drag_image, _key, _press, _rust_pick, _screen_point, _sign_in, _window_titles, copy_subset, psutil,
 )
 
 pytestmark = [
@@ -644,8 +644,11 @@ def test_editor_roiset_beside_the_mask_reads_in_roifile_and_imports_back(app, pr
         settings.unlink(missing_ok=True)
     assert page.eval("localStorage.getItem('cq.fijiPath')") is None, "no program path in the webview"
     listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq fiji-windows-x64.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, text=True, timeout=180).stdout
     assert "fiji-windows-x64.exe" not in listing.lower(), "nothing was launched"
+    # The menu closed again: its panel lies over the image and would take the next test's drag.
+    page.eval("document.getElementById('imagej-menu-panel') && document.querySelector('.imagej-menu button[aria-haspopup]').click()")
+    page.wait_for("!document.getElementById('imagej-menu-panel')", "the ImageJ menu closed")
     assert page.console_errors() == []
 
 
@@ -1344,7 +1347,8 @@ def _delete_and_save(page, mask_file: Path) -> tuple:
 def test_delete_cell_round_trips_to_disk(app, project):
     """The largest cell deleted and saved: the mask file lacks exactly that id, every other pixel as it was."""
     page = app.page
-    _open_experiment(page, project.folder)  # the app was relaunched by the test before
+    # No new scan here: the test before left the project open, and a scan right after leaving the editor
+    # replaces the session the left image's RoiSet request still names (a 404 in the console).
     page.events.clear()
     condition, base = _open_first_image(page)
     mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
@@ -1366,6 +1370,148 @@ def test_undo_round_trips_to_disk(app, project):
     after = _wait_for_mask(page, ROUND_TRIP["mask_file"], ROUND_TRIP["before"], "the undo, saved", timeout=60)
     assert page.eval("document.querySelector('.save-indicator').innerText.trim()") == "Saved"
     assert after.dtype == ROUND_TRIP["before"].dtype and np.array_equal(after, ROUND_TRIP["before"])
+    assert page.console_errors() == []
+
+
+def _marks(page, name: str) -> int:
+    return page.eval(f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(name)}).length")
+
+
+def _wait_mark(page, name: str, before: int, what: str, timeout: float = 30):
+    """Until the editor has drawn one more `name` edit than `before` (its perf mark: the edit applied and shown)."""
+    page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(name)}).length > {before}", what, timeout=timeout)
+
+
+def _inner_point(labels, cell: int) -> tuple[int, int]:
+    """(x, y) of the cell's pixel farthest from its edge."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    y, x = np.unravel_index(ndi.distance_transform_edt(labels == cell).argmax(), labels.shape)
+    return int(x), int(y)
+
+
+def test_every_edit_tool_undoes_redoes_and_saves(app, project):
+    """Grow, shrink, split, draw a new cell and erase, each one undo entry, on the analysed copy: the saved
+    file holds each edit and nothing outside the cells it touched; undoing all five saves the original;
+    redoing all five saves the edited labels again (then they are undone for the tests after this one)."""
+    import numpy as np
+    from scipy import ndimage as ndi
+
+    page = app.page
+    page.events.clear()
+    condition, base = _open_first_image(page)
+    mask_file = project.output / "masks" / condition / f"{base}_masks.npy"
+    page.wait_for(f"['saved', 'clean', undefined].includes({SAVE_STATE})", "nothing left to save", timeout=60)
+    before = np.load(mask_file)
+    ids, counts = np.unique(before[before > 0], return_counts=True)
+    grown, split, shrunk, erased = (int(v) for v in ids[np.argsort(-counts)][:4])
+    boxes = dict(zip(range(1, int(before.max()) + 1), ndi.find_objects(before)))
+    h, w = before.shape
+    spot = next(((y, x) for y in range(16, h - 40, 6) for x in range(16, w - 40, 6)
+                 if not before[y - 6:y + 30, x - 6:x + 30].any()), None)
+    assert spot is not None, "no empty 36 px square for a new cell"
+    new_id = int(before.max()) + 1  # the split's new part takes this one; the drawn cell the next
+    fit = page.eval("window.__cqEditor.viewport()")
+    edits = 0
+    applied = [0]  # edits in effect now, for the cleanup
+
+    def select(cell):
+        _key(page, "Escape", "Escape")
+        _click_image(page, *_inner_point(before, cell))
+        page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", f"cell {cell} selected")
+
+    try:
+        # Grow one cell and shrink another (keys on the selection).
+        for cell, key, code, name in ((grown, "+", "Equal", "grow"), (shrunk, "-", "Minus", "shrink")):
+            select(cell)
+            n = _marks(page, name)
+            _key(page, key, code)
+            _wait_mark(page, name, n, name)
+            edits += 1
+            applied[0] += 1
+        _key(page, "Escape", "Escape")
+        # Split: a horizontal line through the cell's inner point, from outside it to outside it.
+        x, y = _inner_point(before, split)
+        sl = boxes[split]
+        _key(page, "s", "KeyS")
+        page.wait_for("document.querySelector('[data-tool=\"split\"]')?.classList.contains('active')", "the split tool")
+        n = _marks(page, "split")
+        _drag_image(page, [(xx, y) for xx in range(max(0, sl[1].start - 4), min(w, sl[1].stop + 4))])
+        _wait_mark(page, "split", n, "the split")
+        edits += 1
+        applied[0] += 1
+        _key(page, "s", "KeyS")
+        # Draw: click a hexagon's corners in the empty square (zoomed in: at fit its corners would be a few
+        # screen pixels apart), Enter closes it.
+        y0, x0 = spot
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: 4})" % (x0 + 12, y0 + 12))
+        _key(page, "d", "KeyD")
+        page.wait_for("document.querySelector('[data-tool=\"draw\"]')?.classList.contains('active')", "the draw tool")
+        n = _marks(page, "add_polygon")
+        for a in np.linspace(0, 2 * np.pi, 6, endpoint=False):
+            cx, cy = _client_point(page, x0 + 12 + 10 * np.cos(a), y0 + 12 + 10 * np.sin(a))
+            for kind in ("mousePressed", "mouseReleased"):
+                page.call("Input.dispatchMouseEvent", type=kind, x=cx, y=cy, button="left", buttons=1 if kind == "mousePressed" else 0,
+                          clickCount=1)
+            time.sleep(0.55)  # not a double click
+        _key(page, "Enter", "Enter")
+        _wait_mark(page, "add_polygon", n, "the drawn cell")
+        edits += 1
+        applied[0] += 1
+        _key(page, "d", "KeyD")
+        # Erase: one stroke across a cell through its inner point.
+        x, y = _inner_point(before, erased)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: 2})" % (x + 0.5, y + 0.5))
+        _key(page, "e", "KeyE")
+        page.wait_for("document.querySelector('[data-tool=\"erase\"]')?.classList.contains('active')", "the eraser")
+        _drag_image(page, [(x - 6 + i, y) for i in range(13)])
+        page.wait_for(f"(async () => (await window.__TAURI_INTERNALS__.invoke('editor_pick', {{handle: window.__cqEditor.info().handle,"
+                      f" x: {x}, y: {y}}})) === 0)()", "the erase in Rust", timeout=20)
+        edits += 1
+        applied[0] += 1
+        _key(page, "e", "KeyE")
+
+        _key(page, "s", "KeyS", ctrl=True)
+        page.wait_for(f"{SAVE_STATE} === 'saved'", "the edits saved", timeout=60)
+        edited = np.load(mask_file)
+        assert edited.dtype == before.dtype and edited.shape == before.shape
+        assert (edited == grown).sum() > (before == grown).sum(), "grown"
+        assert (edited == shrunk).sum() < (before == shrunk).sum(), "shrunk"
+        parts = set(np.unique(edited[before == split]).tolist()) - {0}
+        assert len(parts) >= 2, f"split: the cell's pixels now carry {parts}"
+        drawn = set(np.unique(edited[y0:y0 + 25, x0:x0 + 25]).tolist()) - {0}
+        assert len(drawn) == 1 and drawn.pop() >= new_id, f"the drawn cell, one id above the original largest: {drawn}"
+        assert (edited[y0:y0 + 25, x0:x0 + 25] > 0).sum() > 100, "the drawn cell's area"
+        assert edited[y, x] == 0 and (edited == erased).sum() < (before == erased).sum(), "erased"
+        touched = np.zeros(before.shape, bool)
+        for cell in (grown, shrunk, split, erased):
+            touched |= ndi.binary_dilation(before == cell, iterations=3)
+        touched[y0 - 4:y0 + 30, x0 - 4:x0 + 30] = True
+        assert not (edited != before)[~touched].any(), "nothing changed outside the cells the tools touched"
+
+        for name, key, code, expected, what in (("undo", "z", "KeyZ", before, "every edit undone"),
+                                                ("redo", "y", "KeyY", edited, "every edit redone")):
+            for _ in range(edits):
+                n = _marks(page, name)
+                _key(page, key, code, ctrl=True)
+                _wait_mark(page, name, n, name)
+                applied[0] += -1 if name == "undo" else 1
+            _key(page, "s", "KeyS", ctrl=True)
+            _wait_for_mask(page, mask_file, expected, what, timeout=60)
+    finally:
+        # Every tool put down, and back to the original for the tests after this one, however far this got.
+        for tool, key, code in (("split", "s", "KeyS"), ("draw", "d", "KeyD"), ("erase", "e", "KeyE")):
+            if page.eval(f"!!document.querySelector('[data-tool=\"{tool}\"]')?.classList.contains('active')"):
+                _key(page, "Escape", "Escape")
+                _key(page, key, code)
+        page.eval("window.__cqEditor.setViewport({cx: %f, cy: %f, zoom: %f})" % (fit["cx"], fit["cy"], fit["zoom"]))
+        for _ in range(applied[0]):
+            n = _marks(page, "undo")
+            _key(page, "z", "KeyZ", ctrl=True)
+            _wait_mark(page, "undo", n, "a cleanup undo")
+        _key(page, "s", "KeyS", ctrl=True)
+    _wait_for_mask(page, mask_file, before, "the original again", timeout=60)
     assert page.console_errors() == []
 
 
