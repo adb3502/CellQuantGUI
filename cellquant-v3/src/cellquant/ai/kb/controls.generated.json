@@ -336,6 +336,14 @@
   "screen": "results"
  },
  {
+  "anchor": "results.stats_level",
+  "id": "results.stats_level",
+  "label": "Brackets use (cells or fields)",
+  "param_id": null,
+  "route": "/results",
+  "screen": "results"
+ },
+ {
   "anchor": "sabetagal.diameter",
   "id": "sabetagal.diameter",
   "label": "Cell diameter",

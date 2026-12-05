@@ -55,7 +55,9 @@ title = "Results"
 purpose = "Explore the per-cell measurements: table, distributions, scatter plots, spatial view, background and QC summaries, per-image summaries and the JC-1 ratio, and export them."
 steps = [
   "Browse the tabs to check the measurements.",
-  "Export as CSV or Excel; tick the option to include outliers if you want flagged cells too.",
+  "Read the Statistics table under the figure: each condition against the reference, with cells and with fields of view as the samples.",
+  "Choose whether the figure's brackets show the cell-level or the field-level P values, and which tests each level uses.",
+  "Export as CSV or Excel; tick the option to include outliers if you want flagged cells too. The Excel file also carries the summary by condition and the statistics at both levels; the figure's Export menu saves the statistics table as CSV.",
 ]
 
 [screens.heatmap]
@@ -154,6 +156,11 @@ label = "Export Excel"
 id = "results.export_rois"
 screen = "results"
 label = "Export ROIs"
+
+[[controls]]
+id = "results.stats_level"
+screen = "results"
+label = "Brackets use (cells or fields)"
 
 [[controls]]
 id = "editor.canvas"

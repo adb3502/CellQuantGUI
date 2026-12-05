@@ -82,3 +82,15 @@ text = "Before measuring, CellQuant can leave out cells that are probably not si
 [cellpose_sam]
 title = "Cellpose-SAM"
 text = "Cellpose is the deep-learning tool CellQuant uses to outline cells. Cellpose-SAM, the default model, is a generalist trained on many cell types, stains and microscopes, so it usually works without a cell diameter. It is the only model built into the version of Cellpose that CellQuant uses."
+
+[statistics_levels]
+title = "Statistics at the cell, field and condition level"
+text = "Results reports its statistics at every level of the data, side by side. Each condition gets its cell count, field count, mean, SD, SEM, median, interquartile range, 95 percent confidence interval and coefficient of variation, for the cells and for the per-field values (each field's median, or its mean). Each condition is compared with the reference twice: once with every cell as a sample, and once with every field of view as one sample. Nonparametric tests are Mann-Whitney for two conditions and Kruskal-Wallis with Dunn's test (Bonferroni or Holm adjusted) for more; parametric tests are Welch's t test, and Welch's ANOVA with Dunnett's test. Effect sizes are the rank-biserial r and Hedges' g. With only a few fields some P values have a floor: two-sided Mann-Whitney with 3 fields against 3 cannot go below 0.1, and the panel says so. Results from this version have no column for independent experiments, so there is no replicate level unless the table carries one."
+
+[pseudoreplication]
+title = "Pseudoreplication: why cell-level P values look so small"
+text = "Cells from the same field of view share one dish, one staining and one image, so they are not independent samples. Counting every cell as a sample makes P values far smaller than the experiment supports. Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, repeat the experiment and compare the independent repeats."
+
+[bracket_level]
+title = "Brackets use: cells or fields"
+text = "The significance brackets on a Results figure show the P values of one level: cells or fields of view. Cells is the default for most graphs; the SuperPlot and the per-field view default to fields, because that is what they draw. The figure caption names the level and the test, and the Statistics table under the figure shows both levels whatever the brackets use. The choice, and the choice of tests at each level, is remembered for each login."
