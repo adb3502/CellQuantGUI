@@ -1,5 +1,12 @@
-"""Image tile serving and server-side rendering."""
+"""Image tile serving and server-side rendering.
 
+The routes that read or render whole images are plain ``def`` routes, so
+FastAPI runs them in its threadpool: as ``async`` routes they ran on the
+event loop, and the preview of a 16k image (about 15 s) held up every other
+request, the editor's prepare included.
+"""
+
+import threading
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -7,6 +14,15 @@ from fastapi.responses import FileResponse
 from cellquant.api.dependencies import get_session
 
 router = APIRouter(prefix="/images", tags=["images"])
+
+_tile_locks: dict[str, threading.Lock] = {}
+_tile_locks_guard = threading.Lock()
+
+
+def tile_dir_lock(tile_dir: Path) -> threading.Lock:
+    """One generator per tile folder at a time (requests now run in parallel)."""
+    with _tile_locks_guard:
+        return _tile_locks.setdefault(str(tile_dir), threading.Lock())
 
 
 def _resolve_image_path(session, condition: str, base_name: str, channel: str) -> Path:
@@ -22,7 +38,7 @@ def _resolve_image_path(session, condition: str, base_name: str, channel: str) -
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/render")
-async def render_preview(
+def render_preview(
     session_id: str,
     condition: str,
     base_name: str,
@@ -37,10 +53,10 @@ async def render_preview(
     size=0: full native resolution, lossless.
     color: optional hex color for false-color LUT rendering.
     """
-    return await _render_preview_impl(session_id, condition, base_name, channel, size, color)
+    return _render_preview_impl(session_id, condition, base_name, channel, size, color)
 
 
-async def _render_preview_impl(
+def _render_preview_impl(
     session_id: str,
     condition: str,
     base_name: str,
@@ -70,7 +86,7 @@ async def _render_preview_impl(
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/tile/{level}/{col}_{row}.png")
-async def get_tile(
+def get_tile(
     session_id: str,
     condition: str,
     base_name: str,
@@ -90,7 +106,9 @@ async def get_tile(
     if not tile_path.exists():
         from cellquant.tiles.converter import generate_tiles_for_image
         src = _resolve_image_path(session, condition, base_name, channel)
-        generate_tiles_for_image(src, tile_dir)
+        with tile_dir_lock(tile_dir):
+            if not tile_path.exists():
+                generate_tiles_for_image(src, tile_dir)
 
     if tile_path.exists():
         return FileResponse(tile_path, media_type="image/png")
@@ -98,7 +116,7 @@ async def get_tile(
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/metadata")
-async def get_image_metadata(
+def get_image_metadata(
     session_id: str, condition: str, base_name: str, channel: str
 ):
     """Get image dimensions and metadata."""
@@ -125,7 +143,7 @@ async def get_raw_tiff(session_id: str, condition: str, base_name: str, channel:
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/png")
-async def get_png(session_id: str, condition: str, base_name: str, channel: str):
+def get_png(session_id: str, condition: str, base_name: str, channel: str):
     """Serve image as 8-bit PNG with auto-contrast for ImageJ.JS."""
     import io
     from fastapi.responses import StreamingResponse
@@ -143,7 +161,8 @@ async def get_png(session_id: str, condition: str, base_name: str, channel: str)
         img = load_image(src)
         img_8bit = imagej_auto_contrast(img)
         pil_img = Image.fromarray(img_8bit)
-        pil_img.save(cache_path, "PNG")
+        from cellquant.tiles.thumbnail import save_atomically
+        save_atomically(pil_img, cache_path, "PNG")
 
     return FileResponse(
         cache_path,
@@ -154,7 +173,7 @@ async def get_png(session_id: str, condition: str, base_name: str, channel: str)
 
 # Keep legacy thumbnail routes for backward compatibility
 @router.get("/{session_id}/{condition}/{base_name}/thumbnail")
-async def get_thumbnail(session_id: str, condition: str, base_name: str):
+def get_thumbnail(session_id: str, condition: str, base_name: str):
     """Legacy: redirect to render endpoint using first channel."""
     session = get_session(session_id)
     cond_data = session.conditions.get(condition, {})
@@ -162,4 +181,4 @@ async def get_thumbnail(session_id: str, condition: str, base_name: str):
     if not channels_data:
         raise HTTPException(404, "Image set not found")
     first_channel = next(iter(channels_data.keys()))
-    return await _render_preview_impl(session_id, condition, base_name, first_channel, size=512)
+    return _render_preview_impl(session_id, condition, base_name, first_channel, size=512)

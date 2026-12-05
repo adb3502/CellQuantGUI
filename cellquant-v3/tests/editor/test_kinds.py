@@ -18,7 +18,7 @@ import pytest
 import tifffile
 
 from cellquant import paths
-from cellquant.api.dependencies import get_session_manager
+from cellquant.api.dependencies import get_session_manager, get_task_queue
 from cellquant.editor import sources
 from cellquant.editor.state import load_state
 from tests.editor.conftest import (
@@ -101,6 +101,8 @@ def test_nuclear_commit_marks_ctcf_stale(tiny_project):
 
 def test_tracked_prepare_is_view_only_from_cache(tiny_project_tracked):
     client, sid, out = tiny_project_tracked
+    # The scan's preview renderer writes into the output folder in the background.
+    assert get_task_queue().wait_idle(sid, 30)
     before = snapshot(out)
     r = get_prepare(client, sid, "c1", "A1", "tracked")
     assert not r["editable"] and Path(r["mask_path"]).is_relative_to(paths.cache_dir())

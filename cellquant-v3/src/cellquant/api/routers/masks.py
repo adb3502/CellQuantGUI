@@ -120,7 +120,7 @@ async def put_mask_tiff(session_id: str, condition: str, base_name: str, request
 
 
 @router.get("/{session_id}/{condition}/{base_name}/render")
-async def render_mask_overlay(
+def render_mask_overlay(
     session_id: str,
     condition: str,
     base_name: str,
@@ -197,10 +197,11 @@ async def render_mask_overlay(
         pil_img = Image.fromarray(overlay, mode="RGB")
         if max(pil_img.size) > size:
             pil_img.thumbnail((size, size), Image.LANCZOS)
+        from cellquant.tiles.thumbnail import save_atomically
         if style == "outline":
-            pil_img.save(cache_path, "PNG")
+            save_atomically(pil_img, cache_path, "PNG")
         else:
-            pil_img.save(cache_path, "JPEG", quality=90)
+            save_atomically(pil_img, cache_path, "JPEG", quality=90)
 
     media_type = "image/png" if style == "outline" else "image/jpeg"
     return FileResponse(
@@ -211,7 +212,7 @@ async def render_mask_overlay(
 
 
 @router.get("/{session_id}/{condition}/{base_name}/tile/{level}/{col}_{row}.png")
-async def get_mask_tile(
+def get_mask_tile(
     session_id: str, condition: str, base_name: str, level: int, col: int, row: int
 ):
     """Serve a mask overlay tile (RGBA PNG)."""
@@ -223,9 +224,11 @@ async def get_mask_tile(
     tile_path = tile_dir / str(level) / f"{col}_{row}.png"
 
     if not tile_path.exists():
-        masks = _get_masks(session, condition, base_name)
+        from cellquant.api.routers.images import tile_dir_lock
         from cellquant.tiles.converter import generate_mask_tiles
-        generate_mask_tiles(masks, tile_dir)
+        with tile_dir_lock(tile_dir):
+            if not tile_path.exists():
+                generate_mask_tiles(_get_masks(session, condition, base_name), tile_dir)
 
     if tile_path.exists():
         return FileResponse(tile_path, media_type="image/png")

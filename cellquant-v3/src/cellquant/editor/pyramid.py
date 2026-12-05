@@ -37,7 +37,7 @@ from typing import Callable
 import numpy as np
 
 from cellquant import paths
-from cellquant.tiles.thumbnail import imagej_auto_limits
+from cellquant.tiles.thumbnail import imagej_auto_limits, u16_auto_limits
 
 FORMAT_VERSION = 1
 TILE = 512
@@ -105,33 +105,8 @@ def _write_level(path: Path, a: np.ndarray, np_dtype: str) -> tuple[int, int]:
 
 
 def _u16_auto_limits(img: np.ndarray) -> tuple[float, float]:
-    """`imagej_auto_limits` of a uint16 plane from its histogram: the same numbers (numpy's linear
-    percentile, from the order statistics the cumulative histogram gives) without a float64 copy and
-    a sort of every pixel (5 s and 2 GB for a 16k plane; this is about 0.5 s)."""
-    flat = img.reshape(-1)
-    n = flat.size
-    cdf = np.cumsum(np.bincount(flat, minlength=1 << 16))
-
-    def order_stat(k: int) -> float:  # the k-th smallest pixel (0-based)
-        return float(np.searchsorted(cdf, k, side="right"))
-
-    def percentile(q: float) -> float:
-        pos = q / 100.0 * (n - 1)
-        lo = int(np.floor(pos))
-        a = order_stat(lo)
-        if lo + 1 >= n:
-            return a
-        b = order_stat(lo + 1)
-        # numpy's linear interpolation (its _lerp): a + (b - a) * t, from the other end when t >= 0.5.
-        t = pos - lo
-        d = b - a
-        return float(b - d * (1 - t)) if t >= 0.5 else float(a + d * t)
-
-    p_low, p_high = percentile(0.35), percentile(99.65)
-    if p_high <= p_low:
-        nz = np.flatnonzero(cdf)
-        p_low, p_high = float(nz[0]), float(np.searchsorted(cdf, n - 1, side="right"))
-    return p_low, p_high
+    """`imagej_auto_limits` of a uint16 plane, from its histogram (see `u16_auto_limits`)."""
+    return u16_auto_limits(img)
 
 
 def _display_limits(img: np.ndarray) -> tuple[float, float]:
@@ -251,7 +226,9 @@ def _ensure(root: Path, source: Path, variant: str, load: Loader) -> PyramidInfo
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
         try:
-            write_pyramid(load(), tmp, str(source))
+            img = load()
+            write_pyramid(img, tmp, str(source))
+            del img
             if final.exists():
                 # Leftover from an interrupted build (no meta.json), or a
                 # build another process finished while this one worked.

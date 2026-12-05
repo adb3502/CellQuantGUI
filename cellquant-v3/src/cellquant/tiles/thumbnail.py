@@ -1,10 +1,42 @@
 """Server-side image rendering with ImageJ-quality auto-contrast."""
 
+import os
+import uuid
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import numpy as np
 from PIL import Image
+
+
+def u16_auto_limits(img: np.ndarray) -> tuple[float, float]:
+    """`imagej_auto_limits` of a uint16 plane from its histogram: the same numbers (numpy's linear
+    percentile, from the order statistics the cumulative histogram gives) without a float64 copy and
+    a sort of every pixel (5 s and 2 GB for a 16k plane; this is about 0.5 s)."""
+    flat = img.reshape(-1)
+    n = flat.size
+    cdf = np.cumsum(np.bincount(flat, minlength=1 << 16))
+
+    def order_stat(k: int) -> float:  # the k-th smallest pixel (0-based)
+        return float(np.searchsorted(cdf, k, side="right"))
+
+    def percentile(q: float) -> float:
+        pos = q / 100.0 * (n - 1)
+        lo = int(np.floor(pos))
+        a = order_stat(lo)
+        if lo + 1 >= n:
+            return a
+        b = order_stat(lo + 1)
+        # numpy's linear interpolation (its _lerp): a + (b - a) * t, from the other end when t >= 0.5.
+        t = pos - lo
+        d = b - a
+        return float(b - d * (1 - t)) if t >= 0.5 else float(a + d * t)
+
+    p_low, p_high = percentile(0.35), percentile(99.65)
+    if p_high <= p_low:
+        nz = np.flatnonzero(cdf)
+        p_low, p_high = float(nz[0]), float(np.searchsorted(cdf, n - 1, side="right"))
+    return p_low, p_high
 
 
 def imagej_auto_limits(img: np.ndarray) -> tuple[float, float]:
@@ -13,6 +45,8 @@ def imagej_auto_limits(img: np.ndarray) -> tuple[float, float]:
     0.35% saturation on each side. For a flat image the percentiles collapse,
     so the full min/max range is used; if that is flat too, low == high.
     """
+    if img.dtype == np.uint16 and img.size:
+        return u16_auto_limits(img)
     img_float = img.astype(np.float64)
 
     p_low, p_high = np.percentile(img_float, (0.35, 99.65))
@@ -34,6 +68,11 @@ def imagej_auto_contrast(img: np.ndarray) -> np.ndarray:
     p_low, p_high = imagej_auto_limits(img)
     if p_high <= p_low:
         return np.zeros(img.shape, dtype=np.uint8)
+    if img.dtype == np.uint16:
+        # The same arithmetic on each of the 65 536 values once, then a lookup: no float64 copy of
+        # the plane (2 GB for a 16k image).
+        values = (np.arange(1 << 16, dtype=np.float64) - p_low) / (p_high - p_low)
+        return (np.clip(values, 0.0, 1.0) * 255).astype(np.uint8)[img]
 
     normalized = (img.astype(np.float64) - p_low) / (p_high - p_low)
     return (np.clip(normalized, 0.0, 1.0) * 255).astype(np.uint8)
@@ -49,13 +88,31 @@ def _apply_lut(gray_uint8: np.ndarray, hex_color: str) -> np.ndarray:
     g = int(hex_color[2:4], 16)
     b = int(hex_color[4:6], 16)
 
-    f = gray_uint8.astype(np.float32) / 255.0
-    rgb = np.stack([
-        (f * r).astype(np.uint8),
-        (f * g).astype(np.uint8),
-        (f * b).astype(np.uint8),
-    ], axis=-1)
-    return rgb
+    # The float32 arithmetic on each of the 256 grey values once, then a lookup per pixel (the
+    # float32 planes of a 16k image were 3 GB).
+    f = np.arange(256, dtype=np.uint8).astype(np.float32) / 255.0
+    table = np.stack([(f * r).astype(np.uint8), (f * g).astype(np.uint8), (f * b).astype(np.uint8)], axis=-1)
+    return table[gray_uint8]
+
+
+def save_atomically(pil_img: Image.Image, path: Path, fmt: str, **kwargs) -> None:
+    """Save to a private temporary name, then rename into place: two renders of one file at once
+    (the sidebar and the pre-renderer) never leave a torn file, and the last one wins."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex}")
+    try:
+        pil_img.save(tmp, fmt, **kwargs)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            # Windows: the other render's file is being served. It is as good as this one.
+            if not path.exists():
+                raise
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def render_image(
@@ -77,7 +134,23 @@ def render_image(
     """
     if output_path.exists():
         return output_path
+    with _output_lock(output_path):
+        if output_path.exists():  # another request rendered it meanwhile
+            return output_path
+        return _render(image_path, output_path, max_size, quality, color)
 
+
+_output_locks: dict[str, threading.Lock] = {}
+_output_locks_guard = threading.Lock()
+
+
+def _output_lock(path: Path) -> threading.Lock:
+    """One render per output file at a time: the sidebar and the pre-renderer ask for the same preview."""
+    with _output_locks_guard:
+        return _output_locks.setdefault(str(path), threading.Lock())
+
+
+def _render(image_path: Path, output_path: Path, max_size: int, quality: int, color: str | None) -> Path:
     from cellquant.core.io.image_loader import load_image
 
     # A preview deliberately shows ONE representative frame of a
@@ -97,7 +170,7 @@ def render_image(
         pil_img.thumbnail((max_size, max_size), Image.LANCZOS)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    pil_img.save(output_path, "JPEG", quality=quality)
+    save_atomically(pil_img, output_path, "JPEG", quality=quality)
     return output_path
 
 

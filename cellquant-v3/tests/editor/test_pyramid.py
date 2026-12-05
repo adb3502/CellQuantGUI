@@ -236,3 +236,25 @@ def test_u16_display_limits_from_the_histogram_equal_imagej_auto_limits():
         planes.append(rng.integers(0, int(rng.integers(1, 65536)), (int(rng.integers(1, 40)), 31), dtype=np.uint16))
     for p in planes:
         assert _display_limits(p) == imagej_auto_limits(p), p.shape
+
+
+def test_u16_auto_contrast_by_lookup_equals_the_float_path():
+    """The uint16 lookup gives exactly the float64 arithmetic it replaces, saturated ends included."""
+    from cellquant.tiles.thumbnail import imagej_auto_limits
+
+    rng = np.random.default_rng(3)
+    for img in (rng.integers(0, 65535, (300, 257), dtype=np.uint16),
+                rng.normal(1200, 300, (128, 128)).clip(0, 65535).astype(np.uint16),
+                np.full((16, 16), 7, np.uint16) + np.eye(16, dtype=np.uint16)):
+        lo, hi = imagej_auto_limits(img)
+        expected = (np.clip((img.astype(np.float64) - lo) / (hi - lo), 0.0, 1.0) * 255).astype(np.uint8)
+        assert np.array_equal(imagej_auto_contrast(img), expected)
+
+
+def test_colour_lut_by_lookup_equals_the_float_path():
+    from cellquant.tiles.thumbnail import _apply_lut
+
+    g = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    f = g.astype(np.float32) / 255.0
+    expected = np.stack([(f * 0x44).astype(np.uint8), (f * 0x88).astype(np.uint8), (f * 0xFF).astype(np.uint8)], axis=-1)
+    assert np.array_equal(_apply_lut(g, "#4488FF"), expected)
