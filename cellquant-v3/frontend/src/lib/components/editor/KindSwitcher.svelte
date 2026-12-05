@@ -47,7 +47,7 @@
 	}
 </script>
 
-<div class="kind-row font-ui">
+<div class="kind-row font-ui" data-cq-control="editor.kind_switcher">
 	<div class="kind-switcher" role="group" aria-label="Mask kind (K: next, Shift+K: previous)">
 		{#each buttons as b (b.kind)}
 			<button

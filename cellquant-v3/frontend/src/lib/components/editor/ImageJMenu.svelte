@@ -181,7 +181,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="imagej-menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
+<div class="imagej-menu" data-cq-control="editor.imagej_menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
 	<button
 		bind:this={trigger}
 		class="tool-btn"

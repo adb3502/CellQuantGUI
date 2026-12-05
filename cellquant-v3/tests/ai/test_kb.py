@@ -27,7 +27,9 @@ CONCEPTS = {"ctcf", "background", "mad_outliers", "jc1_ratio", "mask", "roi", "c
             "channel_suffix", "flat_field", "qc_filters", "cellpose_sam"}
 NON_PARAM_CONTROLS = {"experiment.folder", "experiment.channel_table", "segmentation.run", "quantification.run",
                       "results.export_csv", "results.export_excel", "results.export_rois", "editor.canvas",
-                      "admin.ai"}
+                      "admin.ai", "editor.tool.select", "editor.tool.brush", "editor.tool.erase",
+                      "editor.tool.draw", "editor.tool.split", "editor.tool.wand", "editor.mask_menu",
+                      "editor.imagej_menu", "editor.kind_switcher"}
 
 
 def generated() -> list[dict]:
@@ -539,3 +541,83 @@ def test_kb_endpoints_behind_launch_token(client):
 def test_status_reports_kb_version(client):
     s = client.get(f"{API}/ai/status", headers=auth_headers(client, "bob")).json()
     assert s["kb_version"] == load_kb().version
+
+
+# ── The mask editor: tools, menus, kinds and the brush radius ──────────
+
+EDITOR_SRC = ROOT / "frontend" / "src" / "lib"
+
+
+def _ts(rel: str) -> str:
+    return (EDITOR_SRC / rel).read_text(encoding="utf-8")
+
+
+def test_every_editor_tool_has_a_concept_and_a_control():
+    tools = re.search(r"export type Tool = ([^;]+);", _ts("editor/tools.ts")).group(1)
+    names = re.findall(r"'([a-z]+)'", tools)
+    assert names == ["select", "brush", "erase", "draw", "split", "wand"], names
+    kb = load_kb()
+    for t in names:
+        assert f"editor.tool.{t}" in kb.concepts, t
+        assert kb.controls[f"editor.tool.{t}"].screen == "editor", t
+
+
+def test_every_mask_menu_operation_has_a_concept():
+    ops = re.findall(r"\{ op: '([a-z_]+)', label: '([^']+)'", _ts("editor/maskops.ts"))
+    assert [o for o, _ in ops] == ["dilate", "erode", "smooth", "fill_holes", "clean_small"], ops
+    kb = load_kb()
+    menu = kb.concepts["editor.mask_menu"].text
+    for op, label in ops:
+        c = kb.concepts[f"editor.mask_menu.{op}"]
+        assert c.title == f"Mask menu: {label}", op
+        assert label in menu, label
+    assert "editor.mask_menu" in kb.controls
+
+
+def test_mask_menu_limits_in_the_concepts_match_the_code():
+    code = _ts("editor/maskops.ts")
+    iterations = int(re.search(r"MAX_ITERATIONS = (\d+)", code).group(1))
+    sigma = int(re.search(r"MAX_SIGMA = (\d+)", code).group(1))
+    kb = load_kb()
+    for op in ("dilate", "erode"):
+        assert re.search(rf"\b1 to {iterations}\b", kb.concepts[f"editor.mask_menu.{op}"].text), op
+    assert f"1 to {sigma} pixels" in kb.concepts["editor.mask_menu.smooth"].text
+
+
+def test_every_imagej_menu_action_has_a_concept():
+    menu = (EDITOR_SRC / "components" / "editor" / "ImageJMenu.svelte").read_text(encoding="utf-8")
+    kb = load_kb()
+    actions = {"import": "Import ROIs…", "write_roiset": "Write RoiSet", "open_in_fiji": "Open in Fiji",
+               "choose_fiji": "Choose Fiji…"}
+    buttons = set(re.findall(r'class="run"[^>]*>([^<]+)</button>', menu.replace("\n", " ")))
+    assert set(actions.values()) <= {b.strip() for b in buttons}, buttons
+    listed = kb.concepts["editor.imagej_menu"].text
+    for key, label in actions.items():
+        c = kb.concepts[f"editor.imagej_menu.{key}"]
+        assert c.title == f"ImageJ menu: {label.rstrip('…')}", key
+        assert label.rstrip("…") in listed, label
+    auto = int(re.search(r"ROISET_AUTO_MAX_CELLS = (\d+)", _ts("editor/imagej.ts")).group(1))
+    assert f"{auto:,}" in listed
+    assert "editor.imagej_menu" in kb.controls
+
+
+def test_the_kind_switcher_concept_names_every_kind():
+    labels = re.findall(r"^\t(?:cell|nuclear|video|tracked): '([^']+)'", _ts("editor/kinds.ts"), re.M)
+    assert labels == ["Cells", "Nuclei", "Video ROIs", "Tracked"], labels
+    text = load_kb().concepts["editor.kind_switcher"].text
+    for label in labels:
+        assert label in text, label
+    assert "editor.kind_switcher" in load_kb().controls
+
+
+def test_wand_tolerance_in_the_concept_matches_the_code():
+    threshold = float(re.search(r"WAND_THRESHOLD = ([0-9.]+)", _ts("editor/tools.ts")).group(1))
+    assert f"{round(threshold * 100)} percent" in load_kb().concepts["editor.tool.wand"].text
+
+
+def test_brush_radius_matches_the_editor():
+    code = _ts("editor/tools.ts")
+    lo, hi, default = (int(re.search(rf"{n} = (\d+)", code).group(1)) for n in ("BRUSH_MIN", "BRUSH_MAX", "BRUSH_DEFAULT"))
+    p = load_kb().params["editor.brush_radius"]
+    assert (p.type, p.default, p.range, p.control) == ("int", default, (lo, hi), "editor.brush_radius")
+    assert load_kb().controls["editor.brush_radius"].param_id == "editor.brush_radius"

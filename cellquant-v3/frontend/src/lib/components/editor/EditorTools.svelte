@@ -39,6 +39,7 @@
 		class:active={$editor.tool === 'select'}
 		aria-pressed={$editor.tool === 'select'}
 		data-tool="select"
+		data-cq-control="editor.tool.select"
 		disabled={!open}
 		onclick={() => pick('select')}
 		title="Select cells: click, Shift+click, drag a box on the background"
@@ -53,6 +54,7 @@
 			class:active={$editor.tool === t.tool}
 			aria-pressed={$editor.tool === t.tool}
 			data-tool={t.tool}
+			data-cq-control="editor.tool.{t.tool}"
 			disabled={offReason !== null}
 			onclick={() => pick($editor.tool === t.tool ? 'select' : t.tool)}
 			title={offReason ?? `${t.label} (${t.keys}): ${t.title}`}
@@ -62,11 +64,15 @@
 			<kbd class="key">{t.keys}</kbd>
 		</button>
 	{/each}
-	{#if brushing}
-		<p class="radius" title="Brush radius in image pixels ([ smaller, ] larger)">
-			Radius <span class="num">{$editor.brushRadius}</span> px
-		</p>
-	{/if}
+	<!-- Always present (dimmed unless the brush or eraser is in hand), so the assistant can point at it. -->
+	<p
+		class="radius"
+		class:idle={!brushing}
+		data-cq-control="editor.brush_radius"
+		title="Brush and eraser radius in image pixels ([ smaller, ] larger)"
+	>
+		Radius <span class="num">{$editor.brushRadius}</span> px
+	</p>
 </div>
 
 <style>
@@ -105,6 +111,9 @@
 	.key {
 		color: var(--cq-muted);
 		font: var(--cq-fs-mono) var(--cq-font-mono);
+	}
+	.radius.idle {
+		opacity: 0.5;
 	}
 	.radius {
 		margin: var(--cq-s3) var(--cq-s4) 0;

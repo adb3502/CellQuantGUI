@@ -82,3 +82,81 @@ text = "Before measuring, CellQuant can leave out cells that are probably not si
 [cellpose_sam]
 title = "Cellpose-SAM"
 text = "Cellpose is the deep-learning tool CellQuant uses to outline cells. Cellpose-SAM, the default model, is a generalist trained on many cell types, stains and microscopes, so it usually works without a cell diameter. It is the only model built into the version of Cellpose that CellQuant uses."
+
+# ── Mask editor: tools, Mask menu, ImageJ menu, mask kinds ───────────
+# Checked against the editor's code (desktop/src-tauri/src/editor, the
+# engine's editor operations and frontend/src/lib/editor). Every tool,
+# Mask-menu operation, ImageJ-menu action and the kind switcher has an
+# entry here; tests/ai/test_kb.py checks that against the code.
+
+["editor.tool.select"]
+title = "Mask editor: Select"
+text = "Click a cell to select it; Shift and click adds a cell to the selection or takes it out; drag a box on the background to select the cells under it. Escape clears the selection. With cells selected, Delete removes them, M merges them into one cell with the smallest of their numbers, and + or - grows or shrinks them by one pixel. The selection also decides what the Mask menu acts on and which cell the brush paints."
+
+["editor.tool.brush"]
+title = "Mask editor: Brush"
+text = "Paints a round spot of the brush radius along the drag. With exactly one cell selected it paints that cell; otherwise it continues the cell under the start of the stroke, or starts a new cell when the stroke starts on background. It paints only background and the cell itself, so neighbours never lose pixels, unless Alt is held, which paints over other cells too. One drag is one undo step."
+
+["editor.tool.erase"]
+title = "Mask editor: Eraser"
+text = "Clears pixels along the drag with the brush radius. With exactly one cell selected it erases only that cell and leaves its neighbours alone; otherwise it erases every cell it touches. One drag is one undo step."
+
+["editor.tool.draw"]
+title = "Mask editor: Draw a cell"
+text = "Outlines a new cell: click to place corners, or drag to draw freehand. A double-click, Enter or the end of a freehand drag closes the outline; Escape cancels it. The new cell gets a new number, one above the largest in the mask, and takes only background pixels inside the outline, never pixels of existing cells."
+
+["editor.tool.split"]
+title = "Mask editor: Split"
+text = "Drag a line across a cell to cut it in two along the line. Every cell the line separates into pieces is cut; each extra piece gets a new number above the largest in the mask. A line that does not cut any cell into separate pieces changes nothing."
+
+["editor.tool.wand"]
+title = "Mask editor: Wand"
+text = "Click on background to make a new cell from the connected background pixels around the click whose brightness is within 30 percent of the clicked pixel's, on the first channel shown. Clicking on an existing cell does nothing. It works well for a bright, evenly stained cell the segmentation missed."
+
+["editor.mask_menu"]
+title = "Mask editor: Mask menu"
+text = "Operations on whole cells: Dilate, Erode, Smooth, Fill holes and Remove small cells. Each acts on the selected cells, or on every cell of the image when none is selected, and is one undo step. On very large images an operation can take minutes; the image can still be panned meanwhile."
+
+["editor.mask_menu.dilate"]
+title = "Mask menu: Dilate"
+text = "Grows each cell by the chosen number of pixels (1 to 100), into background only: a cell never takes pixels from a neighbour. Where two cells reach for the same background pixel, the cell with the lower number gets it."
+
+["editor.mask_menu.erode"]
+title = "Mask menu: Erode"
+text = "Shrinks each cell by the chosen number of pixels (1 to 100). The pixels it gives up become background. A cell thinner than twice that number can disappear."
+
+["editor.mask_menu.smooth"]
+title = "Mask menu: Smooth"
+text = "Rounds off outlines with a strength of 1 to 20 pixels: spurs and thin protrusions are shaved off and notches are filled, up to about twice the strength in width. Cells keep their numbers and take only background, never a neighbour's pixels. A cell smaller than the smoothing shape is left as it was."
+
+["editor.mask_menu.fill_holes"]
+title = "Mask menu: Fill holes"
+text = "Fills holes inside cells: background pixels enclosed by a cell become part of it. Give the largest hole to fill in pixels, or leave the box empty to fill every hole."
+
+["editor.mask_menu.clean_small"]
+title = "Mask menu: Remove small cells"
+text = "Deletes cells with fewer pixels than the chosen size. With cells selected, only selected cells that small are deleted and every number stays. With nothing selected, cells that touch each other are counted together, so a small cell touching a larger one is kept, and the remaining cells are numbered again from 1."
+
+["editor.imagej_menu"]
+title = "Mask editor: ImageJ menu"
+text = "Exchanges the open mask with ImageJ and Fiji as ROI sets: Import ROIs, Write RoiSet, Open in Fiji and Choose Fiji. The RoiSet is a zip file of one ROI per cell, named Cell and the cell's number, saved beside the mask. It is also written by itself when you leave an image with up to 20,000 cells."
+
+["editor.imagej_menu.import"]
+title = "ImageJ menu: Import ROIs"
+text = "Brings ROIs from an ImageJ .roi file or a RoiSet zip into the open mask. Replace the cells makes the mask exactly these ROIs; Add to the cells keeps the cells and adds the ROIs, and where an ROI overlaps a cell the ROI wins. Before anything changes, a summary says which cells stay, which are redrawn, which are new or removed and which ROIs are left out, and whether the file was saved from an earlier version of the mask. The import is one undo step."
+
+["editor.imagej_menu.write_roiset"]
+title = "ImageJ menu: Write RoiSet"
+text = "Saves the open mask's cells now as the RoiSet beside the mask, one ROI per cell, whatever the number of cells. A cell with a hole, or in more than one piece, cannot be drawn exactly by one ImageJ ROI, so its ROI is an approximation."
+
+["editor.imagej_menu.open_in_fiji"]
+title = "ImageJ menu: Open in Fiji"
+text = "Saves the edits, brings the RoiSet up to date and starts Fiji with the image and its cells in the ROI Manager. For a time-lapse Fiji opens the original time-lapse file, not the projection. Changes made in Fiji come back through Import ROIs."
+
+["editor.imagej_menu.choose_fiji"]
+title = "ImageJ menu: Choose Fiji"
+text = "Picks the Fiji program CellQuant starts (the Fiji or ImageJ program file in the Fiji folder). The choice is kept for your Windows account."
+
+["editor.kind_switcher"]
+title = "Mask editor: mask kinds"
+text = "An image can have up to four masks, each a separate file: Cells, Nuclei, Video ROIs (drawn on a time-lapse projection) and Tracked. Only the kinds that exist for the open image can be chosen. Switching opens the same image in the other kind at once; the mask you leave is saved in the background. Tracked masks can be looked at but not edited. K steps to the next kind and Shift and K to the previous one."

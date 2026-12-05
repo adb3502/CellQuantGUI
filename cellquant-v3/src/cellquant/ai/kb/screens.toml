@@ -164,3 +164,51 @@ label = "Mask editor canvas"
 id = "admin.ai"
 screen = "admin"
 label = "AI assistant settings"
+
+# The mask editor's tools, menus and kind switcher; each has a concept of the same id
+# in concepts.toml that explains it.
+
+[[controls]]
+id = "editor.tool.select"
+screen = "editor"
+label = "Select tool"
+
+[[controls]]
+id = "editor.tool.brush"
+screen = "editor"
+label = "Brush tool"
+
+[[controls]]
+id = "editor.tool.erase"
+screen = "editor"
+label = "Eraser tool"
+
+[[controls]]
+id = "editor.tool.draw"
+screen = "editor"
+label = "Draw a cell tool"
+
+[[controls]]
+id = "editor.tool.split"
+screen = "editor"
+label = "Split tool"
+
+[[controls]]
+id = "editor.tool.wand"
+screen = "editor"
+label = "Wand tool"
+
+[[controls]]
+id = "editor.mask_menu"
+screen = "editor"
+label = "Mask menu"
+
+[[controls]]
+id = "editor.imagej_menu"
+screen = "editor"
+label = "ImageJ menu"
+
+[[controls]]
+id = "editor.kind_switcher"
+screen = "editor"
+label = "Mask kind switcher (Cells, Nuclei, Video ROIs, Tracked)"

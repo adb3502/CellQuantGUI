@@ -65,7 +65,7 @@
 <svelte:window onpointerdown={onWindowPointer} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="mask-menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
+<div class="mask-menu" data-cq-control="editor.mask_menu" bind:this={root} onkeydown={onKeydown} onfocusout={onFocusOut}>
 	<button
 		bind:this={trigger}
 		class="tool-btn"

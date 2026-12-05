@@ -45,6 +45,8 @@
 		type LeavePath, type LeaveTarget
 	} from '$lib/editor/nav-guard';
 	import { useControls } from '$lib/shell/controls';
+	import { requiredNumber } from '$lib/shell/control-values';
+	import { BRUSH_MAX, BRUSH_MIN } from '$lib/editor/tools';
 	import type { CellStat, OpenInfo } from '$lib/editor/protocol';
 	import { editor, saveStates, select, setFlagState } from '$lib/editor/state';
 	// Task 11: mask kinds and deep links.
@@ -58,7 +60,28 @@
 	let canvasRef = $state<EditorCanvas | null>(null);
 	// The assistant can point at the canvas (KB control `editor.canvas`). The tools have no KB
 	// entries, so they are not registered.
-	useControls({ 'editor.canvas': {} });
+	// The assistant's handles: what the knowledge base explains on this screen. Tools, menus and
+	// the kind switcher are pointed at (their buttons carry the anchors); the brush radius is a
+	// setting, read and set through the editor's own store within the editor's limits.
+	useControls({
+		'editor.canvas': {},
+		'editor.tool.select': {},
+		'editor.tool.brush': {},
+		'editor.tool.erase': {},
+		'editor.tool.draw': {},
+		'editor.tool.split': {},
+		'editor.tool.wand': {},
+		'editor.mask_menu': {},
+		'editor.imagej_menu': {},
+		'editor.kind_switcher': {},
+		'editor.brush_radius': {
+			get: () => get(editor).brushRadius,
+			set: (x: unknown) => {
+				const r = requiredNumber(x, { min: BRUSH_MIN, max: BRUSH_MAX, integer: true });
+				editor.update((s) => ({ ...s, brushRadius: r }));
+			}
+		}
+	});
 	let switcherRef = $state<KindSwitcher | null>(null);
 
 	/** Which mask of the image is open: Cells, Nuclei, Video ROIs or Tracked. */

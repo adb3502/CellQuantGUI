@@ -394,3 +394,39 @@ describe('editor page: holding ] opens the first and the last image only', () =>
 		expect(target.querySelector('button.thumb-card.selected .thumb-label')?.textContent?.trim()).toBe('a4');
 	});
 });
+
+describe('editor page: the assistant\'s controls', () => {
+	it('registers every editor control of the knowledge base, each with its anchor on screen', async () => {
+		const { kbControlIds } = await import('$lib/ai/roundtrip-test');
+		const { getControl } = await import('$lib/shell/controls');
+		await openA1();
+		const ids = kbControlIds('editor');
+		expect(ids).toEqual(
+			expect.arrayContaining(['editor.brush_radius', 'editor.imagej_menu', 'editor.kind_switcher', 'editor.mask_menu', 'editor.tool.wand'])
+		);
+		for (const id of ids) {
+			expect(getControl(id), id).toBeTruthy();
+			expect(target.querySelector(`[data-cq-control="${id}"]`), `${id} has an anchor`).not.toBeNull();
+		}
+		// A menu or a tool is pointed at through its button.
+		expect(getControl('editor.mask_menu')!.element!()?.tagName).toBe('BUTTON');
+		expect(getControl('editor.tool.brush')!.element!()?.getAttribute('data-tool')).toBe('brush');
+	});
+
+	it('the brush radius round-trips through the editor store, within the editor\'s limits', async () => {
+		const { roundTrip } = await import('$lib/ai/roundtrip-test');
+		const { getControl } = await import('$lib/shell/controls');
+		await openA1();
+		const rt = await roundTrip('editor.brush_radius', 20);
+		expect(rt.result).toEqual({ state: 'applied' });
+		expect(rt.after).toBe(20);
+		expect(get(editor).brushRadius).toBe(20);
+		const h = getControl('editor.brush_radius')!;
+		for (const bad of [0, 201, 2.5, '9', null]) {
+			expect(() => h.set!(bad), String(bad)).toThrow();
+		}
+		expect(get(editor).brushRadius).toBe(20);
+		flushSync();
+		expect(target.querySelector('[data-cq-control="editor.brush_radius"] .num')?.textContent).toBe('20');
+	});
+});

@@ -1,6 +1,14 @@
 [
  {
   "choices": null,
+  "default": 8,
+  "id": "editor.brush_radius",
+  "nullable": false,
+  "source": "frontend:lib/editor/tools.ts BRUSH_DEFAULT",
+  "type": "int"
+ },
+ {
+  "choices": null,
   "default": null,
   "id": "experiment.channel.color",
   "nullable": false,

@@ -8,9 +8,89 @@
   "screen": "admin"
  },
  {
+  "anchor": "editor.brush_radius",
+  "id": "editor.brush_radius",
+  "label": "Brush radius",
+  "param_id": "editor.brush_radius",
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
   "anchor": "editor.canvas",
   "id": "editor.canvas",
   "label": "Mask editor canvas",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.imagej_menu",
+  "id": "editor.imagej_menu",
+  "label": "ImageJ menu",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.kind_switcher",
+  "id": "editor.kind_switcher",
+  "label": "Mask kind switcher (Cells, Nuclei, Video ROIs, Tracked)",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.mask_menu",
+  "id": "editor.mask_menu",
+  "label": "Mask menu",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.brush",
+  "id": "editor.tool.brush",
+  "label": "Brush tool",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.draw",
+  "id": "editor.tool.draw",
+  "label": "Draw a cell tool",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.erase",
+  "id": "editor.tool.erase",
+  "label": "Eraser tool",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.select",
+  "id": "editor.tool.select",
+  "label": "Select tool",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.split",
+  "id": "editor.tool.split",
+  "label": "Split tool",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "editor.tool.wand",
+  "id": "editor.tool.wand",
+  "label": "Wand tool",
   "param_id": null,
   "route": "/editor",
   "screen": "editor"

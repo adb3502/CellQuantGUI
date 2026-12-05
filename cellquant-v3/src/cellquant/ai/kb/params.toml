@@ -1185,3 +1185,17 @@ when_to_change = "Set it to the width of a typical cell in your brightfield imag
 raise = "Single cells are split into pieces."
 lower = "Neighbouring cells are merged into one outline."
 pitfalls = "It applies only to images without a mask; delete or re-segment existing masks to use a new diameter."
+
+# ── Mask editor ─────────────────────────────────────────────────────
+
+["editor.brush_radius"]
+label = "Brush radius"
+screen = "editor"
+control = "editor.brush_radius"
+unit = "px"
+range = [1, 200]
+plain = "The radius of the brush and the eraser in the mask editor, in image pixels: a radius of 8 paints a round spot about 17 pixels across. The default is 8 pixels. It changes nothing in a mask until you paint or erase."
+when_to_change = "Match it to the detail you are correcting: small for an outline, large for filling in a whole cell. The [ and ] keys make it one pixel smaller or larger while the brush or eraser is in hand."
+raise = "Painting or erasing a large area takes many strokes."
+lower = "The brush spills over the edge you are tracing, or erases more of a cell than intended."
+pitfalls = "The radius is in image pixels, not screen pixels: when zoomed out, a small radius covers very little of what you see."

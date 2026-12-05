@@ -93,6 +93,9 @@ FRONTEND_PARAMS: list[dict] = [
     {"id": "experiment.channel.isCytoQuant", "type": "bool", "default": None, "nullable": False,
      "choices": None},
     {"id": "experiment.channel.excluded", "type": "bool", "default": False, "nullable": False, "choices": None},
+    # The mask editor's brush and eraser radius (BRUSH_DEFAULT in frontend/src/lib/editor/tools.ts).
+    {"id": "editor.brush_radius", "type": "int", "default": 8, "nullable": False, "choices": None,
+     "source": "frontend:lib/editor/tools.ts BRUSH_DEFAULT"},
 ]
 
 
@@ -148,7 +151,7 @@ def generated_params() -> list[dict]:
             rows.append({"id": pid, "source": f"{source}.{name}", "type": kind, "default": default,
                          "nullable": nullable, "choices": choices})
     for p in FRONTEND_PARAMS:
-        rows.append({**p, "source": _CHANNEL_SRC + "." + p["id"].rsplit(".", 1)[1]})
+        rows.append({"source": _CHANNEL_SRC + "." + p["id"].rsplit(".", 1)[1], **p})
     ids = [r["id"] for r in rows]
     duplicates = {i for i in ids if ids.count(i) > 1}
     if duplicates:
