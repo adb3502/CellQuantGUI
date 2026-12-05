@@ -171,10 +171,13 @@ class Page:
         )
 
     def responses(self, pattern: str) -> list[tuple[int, str]]:
-        """(status, url) of every response seen so far whose URL matches the regular expression."""
+        """(status, url) of every response seen so far whose URL matches the regular expression. CORS
+        preflights (OPTIONS, 200) are not the request's answer: they come and go with the browser's
+        preflight cache, so they are left out."""
         return [(e["params"]["response"]["status"], e["params"]["response"]["url"])
                 for e in self.events
-                if e.get("method") == "Network.responseReceived" and re.search(pattern, e["params"]["response"]["url"])]
+                if e.get("method") == "Network.responseReceived" and e["params"].get("type") != "Preflight"
+                and re.search(pattern, e["params"]["response"]["url"])]
 
     def wait_for_responses(self, pattern: str, what: str, timeout: float = 60) -> list[tuple[int, str]]:
         end = time.monotonic() + timeout
@@ -823,6 +826,11 @@ def test_editor_saves_a_deleted_cell_to_the_mask_file(app, project):
     assert not list(mask_file.parent.glob(".*.cq-*.tmp")), "no temp file left behind"
     state = json.loads((project.output / "editor" / "state.json").read_text(encoding="utf-8"))
     assert base in state["edited"]["cell"][condition] and base in state["stale"]["cell"][condition]
+    # The project was quantified: the editor itself says the results are out of date (Task 10's banner).
+    text = page.wait_for("document.querySelector('.editor-main [data-testid=\"stale-banner\"]')?.innerText",
+                         "the editor's stale-results banner", timeout=30)
+    assert "edited since the last quantification" in text, text
+    assert page.eval("!!document.querySelector('.editor-main button.stale-update')")
 
     _leave_and_reopen(page)
     assert _rust_pick(page, x, y) == 0
@@ -1266,11 +1274,11 @@ def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project)
     # The Video page says so (Task 10's banner). No video run recorded its settings here, so it gives the
     # guidance instead of an Update button.
     page.eval("document.querySelector('a[href=\"/video\"]').click()")
-    banner = page.wait_for("document.querySelector('[data-testid=\"stale-banner\"]')?.innerText",
+    banner = page.wait_for("document.querySelector('.page-video [data-testid=\"stale-banner\"]')?.innerText",
                            "the Video page's stale banner", timeout=30)
     assert "1 video ROI set(s) edited since traces were computed" in banner
     assert "Run the video analysis once from this page" in banner
-    assert not page.eval("!!document.querySelector('button.stale-update')")
+    assert not page.eval("!!document.querySelector('.page-video button.stale-update')")
     # Not this task's (reported): the Video page asks for results of a video analysis this project never ran
     # (404). (The frame preload's CORS failure from a cached <img> copy is fixed: every engine answer varies
     # on Origin, so it is no longer exempt.)
@@ -1309,13 +1317,14 @@ def test_results_page_updates_just_the_edited_images(app, project):
     page = app.page
     page.events.clear()
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
-    banner = "document.querySelector('[data-testid=\"stale-banner\"]')"
+    # The Results page's own banner: the editor's (left behind while its last save finishes) is not it.
+    banner = "document.querySelector('.page-results [data-testid=\"stale-banner\"]')"
     text = page.wait_for(f"{banner}?.innerText", "the stale-results banner", timeout=30)
     assert re.search(r"\d+ image\(s\) edited since the last quantification", text)
     assert "Every other image keeps its results" in text
     results = project.output / "results" / "ctcf_results.parquet"
     before = results.stat().st_mtime_ns
-    page.click_text("button.stale-update", "Update")
+    page.click_text(".page-results button.stale-update", "Update")
     page.wait_for(f"!{banner}", "the update to finish and the banner to go", timeout=300)
     assert results.stat().st_mtime_ns != before
     runs = json.loads((project.output / "results" / "analysis_runs.json").read_text(encoding="utf-8"))["runs"]
@@ -1722,7 +1731,15 @@ def _open_experiment(page, folder: Path):
     box = "input[placeholder^='Select experiment folder']"
     page.wait_for(f"document.querySelector({json.dumps(box)})", "the experiment page")
     page.fill(box, str(folder))
+    seen = len(page.events)
     page.eval(f"document.querySelector({json.dumps(box)}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}}))")
+    # The page may still show the previous scan of this folder ("Total 2/2"): wait for this scan's own
+    # answer, so that nothing goes on with the session it replaces.
+    end = time.monotonic() + 90
+    while not any(e.get("method") == "Network.responseReceived" and e["params"].get("type") != "Preflight"
+                  and re.search(r"/experiments/scan$", e["params"]["response"]["url"]) for e in page.events[seen:]):
+        assert time.monotonic() < end, "no answer to the scan within 90 s"
+        page.pump(0.25)
     page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
 
 

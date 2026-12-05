@@ -18,6 +18,7 @@ const core = vi.hoisted(() => ({
 vi.mock('$lib/editor/core', () => ({ onSaveEvent: core.onSaveEvent }));
 
 import StaleBanner from './StaleBanner.svelte';
+import { sessionId as windowSession } from '$stores/session';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -36,6 +37,7 @@ describe('StaleBanner', () => {
 	let app: Record<string, unknown> | null = null;
 
 	beforeEach(() => {
+		windowSession.set('s1');
 		target = document.createElement('div');
 		document.body.append(target);
 		Object.values(api).forEach((f) => f.mockReset());
@@ -149,9 +151,31 @@ describe('StaleBanner', () => {
 		expect(api.getStaleResults).toHaveBeenCalledTimes(1);
 		core.saveListener!({ handle: 1, state: 'saved', message: null, saved_at: '2026-12-03T10:00:00Z' });
 		await flush();
+		expect(api.getStaleResults).toHaveBeenCalledTimes(1); // asked a moment later, not at once
+		await new Promise((r) => setTimeout(r, 300));
 		await flush();
 		flushSync();
+		expect(api.getStaleResults).toHaveBeenCalledTimes(2);
 		expect(button()).not.toBeNull();
+	});
+
+	it('a save reported as the banner goes asks nothing for a session that may be gone', async () => {
+		api.getStaleResults.mockResolvedValue(STALE);
+		await render({ kind: 'ctcf' });
+		expect(api.getStaleResults).toHaveBeenCalledTimes(1);
+		core.saveListener!({ handle: 1, state: 'saved', message: null, saved_at: '2026-12-03T10:00:00Z' });
+		unmount(app!);
+		app = null;
+		await new Promise((r) => setTimeout(r, 300));
+		expect(api.getStaleResults).toHaveBeenCalledTimes(1);
+	});
+
+	it('asks nothing for a session the window no longer shows', async () => {
+		api.getStaleResults.mockResolvedValue(STALE);
+		windowSession.set('s2');
+		await render({ kind: 'ctcf' });
+		expect(api.getStaleResults).not.toHaveBeenCalled();
+		expect(target.querySelector('[data-testid="stale-banner"]')).toBeNull();
 	});
 
 	it('a failed update says why and keeps the banner', async () => {

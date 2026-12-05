@@ -20,6 +20,8 @@
 		type StaleResults
 	} from '$api/client';
 	import { onSaveEvent } from '$lib/editor/core';
+	import { get } from 'svelte/store';
+	import { sessionId as windowSession } from '$stores/session';
 
 	let {
 		kind,
@@ -40,9 +42,27 @@
 	let destroyed = false;
 
 	const POLL_MS = 1000;
+	/**
+	 * A save is reported while the window may be switching projects (a scan
+	 * saves the open image, then replaces the session): the banner asks a
+	 * moment later, for the session it then shows, never for one already gone.
+	 */
+	const SAVE_REFRESH_MS = 250;
+	let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function refreshSoon() {
+		if (saveTimer !== null) clearTimeout(saveTimer);
+		saveTimer = setTimeout(() => {
+			saveTimer = null;
+			if (!destroyed) refresh();
+		}, SAVE_REFRESH_MS);
+	}
 
 	async function refresh() {
+		if (destroyed) return; // a page left behind asks nothing (its session may be gone)
 		const sid = sessionId;
+		// Only the window's current session: an instance still holding a replaced one asks nothing.
+		if (sid && sid !== get(windowSession)) return;
 		if (!sid) {
 			stale = null;
 			return;
@@ -134,7 +154,7 @@
 
 	onMount(() => {
 		onSaveEvent((e) => {
-			if (e.state === 'saved') refresh();
+			if (e.state === 'saved') refreshSoon();
 		}).then((u) => {
 			if (destroyed) u();
 			else unlisten = u;
@@ -143,6 +163,7 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		if (saveTimer !== null) clearTimeout(saveTimer);
 		unlisten?.();
 	});
 </script>
