@@ -20,6 +20,7 @@ originals. `CELLQUANT_PERF_EXTRA` (default "4096,8192") adds sizes for the whole
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -143,6 +144,24 @@ def frames_in(page, t0: float, t1: float) -> list[float]:
 
 def marks(page, name: str) -> list[float]:
     return page.eval(f"window.__cqPerf.marks.filter(m => m.name === {json.dumps(name)}).map(m => m.ms)")
+
+
+def start_ticks(page):
+    """Record every requestAnimationFrame tick (the display's vsyncs) from now on, for {@link frames_late}."""
+    page.eval("window.__cqTicks = []; window.__cqTicking = true;"
+              " (function f() { if (!window.__cqTicking) return; window.__cqTicks.push(performance.now()); requestAnimationFrame(f); })()")
+
+
+def frames_late(page, name: str) -> list[int]:
+    """For each `name` mark: how many display frames went by between the input and the frame that showed it
+    (0 = shown in the first frame after the input). A tick within 1 ms of the shown frame is that frame."""
+    return page.eval(f"(() => {{ const T = window.__cqTicks || []; return window.__cqPerf.marks"
+                     f".filter(m => m.name === {json.dumps(name)} && m.t !== undefined)"
+                     f".map(m => T.filter(x => x > m.t && x < m.t + m.ms - 1).length); }})()")
+
+
+def stop_ticks(page):
+    page.eval("window.__cqTicking = false")
 
 
 def clear_marks(page):
@@ -282,7 +301,8 @@ def drive_zoom(page, seconds: float = 2.0) -> tuple[list[float], list[float], fl
         f" await new Promise(res => {{ const f = () => {{ if (performance.now() - t0 > {seconds * 1000}) return res();"
         "  c.dispatchEvent(new WheelEvent('wheel', {deltaY: (Math.floor(k++ / 20) % 2) ? 25 : -25, clientX: x, clientY: y,"
         "   bubbles: true, cancelable: true})); requestAnimationFrame(f); }; requestAnimationFrame(f); });"
-        " const fr = window.__cqPerf.frames.filter(t => t >= t0 + 50 && t <= performance.now());"
+        " const P = window.__cqPerf; const idx = P.frames.map((t, i) => i).filter(i => P.frames[i] >= t0 + 50);"
+        " const fr = idx.map(i => P.frames[i]); window.__cqZoomDraw = idx.map(i => (P.drawMs || [])[i] ?? 0);"
         " return fr.slice(1).map((v, i) => v - fr[i]); })()")
     return gaps, latency, n / 1.0
 
@@ -329,6 +349,8 @@ def frame_rows(page, size: int, idle: float, what: str) -> list[dict]:
                     input_rate_hz=round(rate), idle_raf_ms=round(idle, 2),
                     renderer=page.eval("window.__cqEditor.rendererName()")))
     row(f"{what}: zoom wheel -> frame", zoom_ms, size)
+    # Where a slow zoom frame goes: the frame's own work (draw calls, tile uploads) vs the rest of the interval.
+    row(f"{what}: zoom frame draw+upload time", page.eval("window.__cqZoomDraw || []"), size)
     gaps, pan_ms, rate = drive_pan(page)
     rows.append(row(f"{what}: pan frame interval", gaps, size, budget, limit, extra_ok=bool(gaps) and max(gaps) <= 50,
                     input_rate_hz=round(rate)))
@@ -419,6 +441,7 @@ def test_edit_latency_fast_ops(perf):
     ids = [int(i) for i in np.unique(labels) if i][:60]
     centres = cell_centres(labels, ids)
     clear_marks(page)
+    start_ticks(page)
     edits = 0
     for cell in ids[:20]:
         _click_image(page, *centres[cell])
@@ -442,6 +465,8 @@ def test_edit_latency_fast_ops(perf):
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'undo').length > {before}", "undone", timeout=10)
         edits -= 1
     delete, merge, undo = marks(page, "delete"), marks(page, "merge"), marks(page, "undo")
+    shown = marks(page, "delete-shown")
+    late = {name: frames_late(page, name) for name in ("delete-shown", "delete", "merge", "undo")}
     phase_rows(page, ["delete", "merge", "undo"], 2048, "2048")
 
     # One long brush stroke over the background between cells: 300 moves.
@@ -454,21 +479,38 @@ def test_edit_latency_fast_ops(perf):
     _key(page, "b", "KeyB")
     page.wait_for("document.querySelector('[data-tool=\"brush\"]')?.classList.contains('active')", "the brush")
     clear_marks(page)
+    start_ticks(page)
     t0 = now(page)
     _drag_image(page, [(x0 + 2 * i, y + (i % 7) - 3) for i in range(300)])
     page.eval("new Promise(r => setTimeout(r, 500))")
     t1 = now(page)
     brush = marks(page, "brush")
     preview = marks(page, "brush-preview")
+    late["brush-preview"] = frames_late(page, "brush-preview")
+    late["brush"] = frames_late(page, "brush")
+    stop_ticks(page)
     phase_rows(page, ["brush"], 2048, "2048")
     stroke_gaps = intervals(frames_in(page, t0, t1))
     _key(page, "b", "KeyB")
     idle = idle_raf(page)
-    row("2048: brush pointer -> frame showing the stroke (overlay)", preview, 2048)
-    rows = [row("2048: delete key -> frame", delete, 2048, "p95 < 16 ms", 16),
-            row("2048: merge key -> frame", merge, 2048, "p95 < 16 ms", 16),
-            row("2048: undo key -> frame", undo, 2048, "p95 < 16 ms", 16),
-            row("2048: brush pointer -> committed pixels (frame)", brush, 2048, "p95 < 16 ms", 16)]
+    # Ruling (round 2): a key or pointer event lands anywhere in a display frame, so input -> next frame is
+    # spread over 0..1 frame (18 ms here): p95 < 16 ms cannot be met at 55 Hz by any code. The asserted
+    # budget is "shown in the first frame after the input" (p95 0 frames late); the ms against 16 is reported.
+    spec = lambda v: bool(v) and _q(v, 0.95) < 16
+    rows = [row("2048: delete key -> frame showing the cell gone", shown, 2048, "p95 < 16 ms (spec)",
+                spec_met=spec(shown), idle_frame_ms=round(idle, 1)),
+            row("2048: delete -> frames late (shown)", late["delete-shown"], 2048, "p95 0 frames late", 0),
+            row("2048: delete key -> committed pixels (frame)", delete, 2048, "reported", spec_met=spec(delete)),
+            row("2048: delete -> frames late (committed)", late["delete"], 2048, "reported"),
+            row("2048: merge key -> frame", merge, 2048, "p95 < 16 ms (spec)", spec_met=spec(merge)),
+            row("2048: merge -> frames late", late["merge"], 2048, "p95 0 frames late", 0),
+            row("2048: undo key -> frame", undo, 2048, "p95 < 16 ms (spec)", spec_met=spec(undo)),
+            row("2048: undo -> frames late", late["undo"], 2048, "p95 0 frames late", 0),
+            row("2048: brush pointer -> frame showing the stroke (overlay)", preview, 2048, "p95 < 16 ms (spec)",
+                spec_met=spec(preview)),
+            row("2048: brush -> frames late (overlay)", late["brush-preview"], 2048, "p95 0 frames late", 0),
+            row("2048: brush pointer -> committed pixels (frame)", brush, 2048, "reported", spec_met=spec(brush)),
+            row("2048: brush -> frames late (committed)", late["brush"], 2048, "reported")]
     row("2048: frame interval during a 300-move brush stroke", stroke_gaps, 2048,
         f"(row 1) p95 <= {1.25 * idle:.1f} ms", 1.25 * idle, extra_ok=bool(stroke_gaps) and max(stroke_gaps) <= 50)
     _undo_all(page, edits + 1)
@@ -675,6 +717,7 @@ def test_large_image_cell_list_and_edits(perf):
     time.sleep(1.5)
     page.eval("window.__cqLong.length = 0")
     clear_marks(page)
+    start_ticks(page)
     deletes = []
     for (x, y), cell in zip(mids[:8], cells[:8]):
         _click_image(page, x, y)
@@ -683,24 +726,36 @@ def test_large_image_cell_list_and_edits(perf):
         _key(page, "Delete", "Delete")
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'delete').length > {before}", "deleted", timeout=30)
     deletes = marks(page, "delete")
+    shown = marks(page, "delete-shown")
+    late_shown, late_done = frames_late(page, "delete-shown"), frames_late(page, "delete")
     phase_rows(page, ["delete"], 16384, "16k 100k cells")
     longest = page.eval("window.__cqLong.length ? Math.max(...window.__cqLong) : 0")
     count_after = page.eval("document.querySelector('[data-testid=\"cell-list-count\"]').innerText")
-    rows.append(row("16k 100k cells: delete key -> frame (list re-sorted)", deletes, 16384, "p95 < 16 ms", 16,
-                    longest_main_thread_task_ms=round(longest, 1), list_count_after=count_after))
+    assert count_after.startswith("100481 cells"), count_after
+    spec = lambda v: bool(v) and _q(v, 0.95) < 16
+    rows.append(row("16k 100k cells: delete key -> frame showing the cell gone", shown, 16384, "p95 < 16 ms (spec)",
+                    spec_met=spec(shown)))
+    rows.append(row("16k 100k cells: delete -> frames late (shown)", late_shown, 16384, "p95 0 frames late", 0))
+    rows.append(row("16k 100k cells: delete key -> committed pixels and list (frame)", deletes, 16384, "reported",
+                    spec_met=spec(deletes), longest_main_thread_task_ms=round(longest, 1), list_count_after=count_after))
+    rows.append(row("16k 100k cells: delete -> frames late (committed)", late_done, 16384, "reported"))
     # Tab stepping from a selected cell: key -> the frame centred on the next cell.
     _click_image(page, *mids[9])
     page.wait_for("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)", "selected", timeout=20)
     page.eval("document.querySelector('.editor-canvas canvas').focus()")
-    tabs = []
+    tabs, tab_late = [], []
     for _ in range(15):
         n = len(marks(page, "centre-cell"))
         t = page.eval("(() => { const t = performance.now(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown',"
                       " {key: 'Tab', code: 'Tab', bubbles: true, cancelable: true})); return t; })()")
         page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'centre-cell').length > {n}", "the next cell", timeout=20)
-        tabs.append(page.eval(f"window.__cqPerf.frames.find(f => f > {t})") - t)
+        shown_at = page.eval(f"window.__cqPerf.frames.find(f => f > {t})")
+        tabs.append(shown_at - t)
+        tab_late.append(page.eval(f"(window.__cqTicks || []).filter(x => x > {t} && x < {shown_at} - 1).length"))
         time.sleep(0.1)
-    rows.append(row("16k 100k cells: Tab step key -> frame", tabs, 16384, "p95 < 16 ms (as select)", 16))
+    stop_ticks(page)
+    rows.append(row("16k 100k cells: Tab step key -> frame", tabs, 16384, "p95 < 16 ms (spec)", spec_met=spec(tabs)))
+    rows.append(row("16k 100k cells: Tab step -> frames late", tab_late, 16384, "p95 0 frames late", 0))
     _key(page, "Escape", "Escape")
     _key(page, "Escape", "Escape")
     _key(page, "f", "KeyF")
@@ -731,6 +786,11 @@ def test_large_image_save_and_base_copy(perf):
     watch = ("window.__cqSave = []; (() => { let last = null; const f = () => { const s = %s;"
              " if (s !== last) { window.__cqSave.push([s, performance.now()]); last = s; } requestAnimationFrame(f); }; f(); })()" % SAVE_STATE)
     page.eval(watch)
+    # What the indicator says while saving (a 16k save takes seconds: it shows how far it is).
+    page.eval("window.__cqSaveText = new Set(); (() => { const f = () => { const t = document.querySelector('.save-indicator')"
+              "?.textContent?.trim(); if (t) window.__cqSaveText.add(t); requestAnimationFrame(f); }; f(); })()")
+    start_ticks(page)
+    clear_marks(page)
     saves, base_copy, stalls = [], [], []
     for k, (x, y) in enumerate(spots[:3]):
         assert labels[y, x], (x, y)
@@ -756,7 +816,7 @@ def test_large_image_save_and_base_copy(perf):
         if page.eval(f"{SAVE_STATE} === 'saving'"):
             _key(page, "Delete", "Delete")
             page.wait_for(f"window.__cqPerf.marks.filter(m => m.name === 'delete').length > {before}", "the edit during a save", timeout=600)
-            stalls.append(marks(page, "delete")[-1])
+            stalls.append(marks(page, "delete-shown")[-1])
         page.wait_for(f"{SAVE_STATE} === 'saved'", "the save", timeout=900)
         log = page.eval("window.__cqSave")
         starts = [t for s, t in log if s == "saving"]
@@ -769,7 +829,15 @@ def test_large_image_save_and_base_copy(perf):
     rows = [row("16k: autosave (temp file + engine commit), saving -> saved", saves, 16384),
             row("16k: base copy after the first edit of a base (background), edit -> copy complete", base_copy, 16384,
                 bytes_per_copy_mb=1024),
-            row("16k: delete made while a save runs, key -> frame", stalls, 16384, "p95 < 16 ms", 16, **memory(app))]
+            row("16k: delete made while a save runs, key -> frame showing it", stalls, 16384, "p95 < 16 ms (spec)",
+                spec_met=bool(stalls) and _q(stalls, 0.95) < 16, **memory(app)),
+            row("16k: delete made while a save runs -> frames late", frames_late(page, "delete-shown"), 16384,
+                "p95 0 frames late", 0)]
+    stop_ticks(page)
+    texts = page.eval("[...window.__cqSaveText]")
+    progress = sorted(t for t in texts if re.fullmatch(r"Saving… \d+%", t))
+    row("16k: save progress shown", [], 16384, texts_seen=progress[:3] + progress[-2:], finishing="Saving… finishing" in texts)
+    assert progress, texts
     assert_rows(rows)
 
 
@@ -793,19 +861,30 @@ def test_whole_image_menu_op(perf, size):
     page.eval("[...document.querySelectorAll('#mask-menu-panel .row .run')].find((b) => b.textContent.trim() === 'Dilate').click()")
     peak = {"engine": 0, "shell": 0}
     end = time.monotonic() + 1800
+    refused = None
     while time.monotonic() < end:
         r = app.rss()
         peak = {k: max(peak[k], r[k]) for k in peak}
         if page.eval("window.__cqPerf.marks.some(m => m.name === 'mask-op')"):
+            break
+        refused = page.eval("[...document.querySelectorAll('.toast-message')].map(e => e.textContent)"
+                            ".find(t => t.includes('than the editor can hold unsaved')) ?? null")
+        if refused:
             break
         time.sleep(0.25)
     total = (time.monotonic() - t) * 1000
     after = memory(app)
     row(f"{size}: Mask > Dilate all, click -> frame (engine + Rust apply)", [total], size,
         op_mark_ms=round(marks(page, "mask-op")[0]) if marks(page, "mask-op") else None,
-        peak_shell_rss_mb=round(peak["shell"] / 2**20), peak_engine_rss_mb=round(peak["engine"] / 2**20),
+        refused=refused, peak_shell_rss_mb=round(peak["shell"] / 2**20), peak_engine_rss_mb=round(peak["engine"] / 2**20),
         before=rss_before, **after)
-    # Back to the generated labels (one undo), saved, so the next size starts clean.
-    _key(page, "z", "KeyZ", ctrl=True)
+    # Never past the label memory cap: the result is applied within it, or refused whole and nothing changed.
+    assert after["label_mb"] <= after["cap_mb"], after
+    if refused:
+        assert after["dirty_mb"] == 0, after
+        assert page.eval("window.__cqEditor.info() !== null")
+    else:
+        # Back to the generated labels (one undo), saved, so the next size starts clean.
+        _key(page, "z", "KeyZ", ctrl=True)
     saved(page, 1800)
     leave_editor(page)
