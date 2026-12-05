@@ -16,13 +16,16 @@
 		source,
 		title,
 		caption = '',
-		disabled = false
+		disabled = false,
+		onsavestats
 	}: {
 		source: FigureSource | null;
 		/** File name stem: "Mito CTCF by condition". */
 		title: string;
 		caption?: string;
 		disabled?: boolean;
+		/** Save the figure's statistics table (CSV: summary by condition, cell and field level). */
+		onsavestats?: () => Promise<unknown>;
 	} = $props();
 
 	let open = $state(false);
@@ -80,9 +83,10 @@
 			<Button disabled={disabled || busy || !source} onclick={() => run(() => saveFigure(source!, choice, title, 'svg'))} data-testid="figure-save-svg">Save SVG…</Button>
 			<Button disabled={disabled || busy || !source} onclick={() => run(() => saveFigure(source!, choice, title, 'png'))} data-testid="figure-save-png">Save PNG…</Button>
 		</div>
-		{#if caption}
+		{#if caption || onsavestats}
 			<div class="actions">
-				<Button variant="ghost" onclick={() => run(() => copyText(caption, 'Legend text'))}>Copy legend text</Button>
+				{#if caption}<Button variant="ghost" onclick={() => run(() => copyText(caption, 'Legend text'))}>Copy legend text</Button>{/if}
+				{#if onsavestats}<Button variant="ghost" disabled={busy} onclick={() => run(onsavestats)} data-testid="figure-save-stats">Save statistics table…</Button>{/if}
 			</div>
 		{/if}
 	</div>

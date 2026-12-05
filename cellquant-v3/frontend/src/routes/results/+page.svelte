@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { Download, RefreshCw } from 'lucide-svelte';
-	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel, exportRois } from '$api/client';
+	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel, exportRois, exportStatistics, getStatistics } from '$api/client';
 	import { sessionId } from '$stores/session';
 	import { quantSummary, qcSummary } from '$stores/quantification';
 	import Workspace from '$lib/shell/Workspace.svelte';
@@ -26,6 +26,7 @@
 	import ResultsTablePanel from '$lib/components/results/ResultsTablePanel.svelte';
 	import SummaryPanel from '$lib/components/results/SummaryPanel.svelte';
 	import QualityPanel from '$lib/components/results/QualityPanel.svelte';
+	import StatisticsSection from '$lib/components/results/StatisticsSection.svelte';
 	import { buildColumns, editorLink, formatValue, NO_FILTERS, resultsSource, ROW_KEY, toQuery, type ViewFilters } from '$lib/components/results/results-query';
 	import '$lib/components/studio/studio.css';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
@@ -39,9 +40,11 @@
 	import { buildScatter, buildSpatial } from '$lib/components/charts/figure/maps';
 	import { metricName, metricTitle } from '$lib/components/charts/figure/format';
 	import { fieldMedians } from '$lib/components/charts/figure/stats';
+	import { cellsByCondition, measurementValue, type Measurement, type StatsRequest } from '$lib/components/charts/figure/cells';
+	import { bracketStats, type BracketStats, type EngineStats, type StatsLevel } from '$lib/components/charts/figure/engine-stats';
 	import { colourConditions, PALETTES, resolvePalette, type FigureMode } from '$lib/components/charts/figure/palettes';
 	import { sizeById, type FigureSize } from '$lib/components/charts/figure/style';
-	import { ERROR_OPTIONS, figureStyle, GRAPH_OPTIONS, SIG_OPTIONS, WHISKER_OPTIONS, type FigureGraph } from '$lib/components/charts/figure/prefs';
+	import { ERROR_OPTIONS, figureStyle, GRAPH_OPTIONS, levelKey, SIG_OPTIONS, statsPrefs, WHISKER_OPTIONS, type FigureGraph, type StatsPrefs } from '$lib/components/charts/figure/prefs';
 	import {
 		conditionColors, conditionPrefs, conditionSetKey, naturalCompare, setConditionPrefs, viewOf
 	} from '$lib/components/charts/figure/conditions';
@@ -160,18 +163,9 @@
 		setConditionPrefs(condNames, (p) => ({ ...p, order }));
 	}
 
-	/** Cells of one condition for a column (zeros dropped when asked), with their row and id. */
-	function cellsFor(value: (r: Record<string, unknown>) => number): Map<string, Cell[]> {
-		const by = new Map<string, Cell[]>();
-		chartRows.forEach((r, row) => {
-			const v = value(r);
-			if (!Number.isFinite(v) || (excludeZeros && v === 0)) return;
-			const k = String(r[condCol] ?? '');
-			let a = by.get(k);
-			if (!a) by.set(k, (a = []));
-			a.push({ value: v, field: String(r.ImageSet ?? ''), row, id: r.CellID as number | string | undefined });
-		});
-		return by;
+	/** Cells of each condition for a measurement (zeros dropped when asked): `figure/cells.ts`. */
+	function cellsFor(m: Measurement): Map<string, Cell[]> {
+		return cellsByCondition(chartRows, condCol, measurementValue(m), excludeZeros);
 	}
 
 	/** One point per field of view: its median (the Per-FOV view). */
@@ -183,13 +177,81 @@
 
 	const num = (v: unknown) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
+	// ── Statistics: computed by the engine for exactly the cells the figure draws ──
+
+	/** The measurement the figure shows, or null on views without one. */
+	const measurement = $derived.by((): Measurement | null => {
+		if (!chartRows.length) return null;
+		if (activeTab === 'distribution' || activeTab === 'perfov') return { column: activeCtcfCol };
+		if (activeTab === 'jc1') return ctcfColumns.length >= 2 && jc1RedActive !== jc1GreenActive ? { numerator: jc1RedActive, denominator: jc1GreenActive } : null;
+		if (activeTab === 'background' && bgView === 'distribution' && activeBgCol) return { column: activeBgCol };
+		return null;
+	});
+	const statsRequest = $derived.by((): StatsRequest | null =>
+		measurement
+			? {
+					measurement,
+					exclude_zeros: excludeZeros,
+					positive_only: logScale,
+					order: condView.order,
+					reference: condView.reference,
+					field_value: $statsPrefs.fieldValue,
+					adjust: $statsPrefs.adjust
+				}
+			: null
+	);
+	let engineStats = $state<{ key: string; result: EngineStats } | null>(null);
+	let statsError = $state<string | null>(null);
+	let statsLoading = $state(false);
+	let statsSeq = 0;
+	$effect(() => {
+		const req = statsRequest;
+		const sid = $sessionId;
+		void chartData;
+		const seq = ++statsSeq;
+		const key = JSON.stringify(req);
+		if (!req || !sid) {
+			engineStats = null;
+			statsError = null;
+			return;
+		}
+		statsLoading = true;
+		const ctl = new AbortController();
+		getStatistics(sid, req, ctl.signal)
+			.then((r) => {
+				if (seq !== statsSeq) return;
+				engineStats = { key, result: r };
+				statsError = null;
+			})
+			.catch((e) => {
+				if (seq !== statsSeq || ctl.signal.aborted) return;
+				engineStats = null;
+				statsError = e instanceof Error ? e.message : String(e);
+			})
+			.finally(() => {
+				if (seq === statsSeq) statsLoading = false;
+			});
+		return () => ctl.abort();
+	});
+	/** The engine's answer for the request on screen (an older answer is never drawn on a newer figure). */
+	const currentStats = $derived(engineStats && engineStats.key === JSON.stringify(statsRequest) ? engineStats.result : null);
+	const statsKey = $derived(levelKey($figureStyle.graph, activeTab === 'perfov'));
+	const bracketLevel = $derived<StatsLevel>($statsPrefs.level[statsKey]);
+	const brackets = $derived<BracketStats | null>(bracketStats(currentStats, bracketLevel, bracketLevel === 'cells' ? $statsPrefs.cellTests : $statsPrefs.fieldTests));
+	function setStatsPrefs(patch: Partial<StatsPrefs>) {
+		statsPrefs.update((s) => ({ ...s, ...patch }));
+	}
+	function setBracketLevel(level: StatsLevel) {
+		statsPrefs.update((s) => ({ ...s, level: { ...s.level, [statsKey]: level } }));
+	}
+
 	type MakeFigure = (page: FigureMode, size: FigureSize) => FigureResult;
 
 	/**
 	 * A Prism figure of `byCond` in the conditions' order and colours, for any page and size: the
 	 * screen and every export call the same function.
 	 */
-	function sceneMaker(byCond: Map<string, Cell[]>, valueTitle: string, graph: FigureGraph, noun = 'cells'): MakeFigure {
+	function sceneMaker(byCond: Map<string, Cell[]>, valueTitle: string, graph: FigureGraph, noun = 'cells', stats: BracketStats | null = null): MakeFigure {
 		const order = condView.order.filter((n) => byCond.has(n));
 		const allOrder = condView.order;
 		const slots = [...condNames].sort(naturalCompare);
@@ -215,6 +277,7 @@
 				log,
 				showOutliers: outliers,
 				reference,
+				stats,
 				valueTitle,
 				noun,
 				palette: pal,
@@ -240,33 +303,29 @@
 		const graph = $figureStyle.graph;
 		if (activeTab === 'distribution') {
 			const vt = metricTitle(metric);
-			return { kind: 'scene', make: sceneMaker(cellsFor((r) => num(r[metric])), vt, graph), valueTitle: vt, title: `${metricName(metric)} by condition`, empty: '' };
+			return { kind: 'scene', make: sceneMaker(cellsFor({ column: metric }), vt, graph, 'cells', brackets), valueTitle: vt, title: `${metricName(metric)} by condition`, empty: '' };
 		}
 		if (activeTab === 'perfov') {
 			const vt = metricTitle(metric);
 			const g: FigureGraph = graph === 'histogram' || graph === 'density' || graph === 'superplot' ? 'scatter' : graph;
-			return { kind: 'scene', make: sceneMaker(fieldMedianCells(cellsFor((r) => num(r[metric]))), vt, g, 'field medians'), valueTitle: vt, title: `${metricName(metric)}, field medians by condition`, empty: '' };
+			return { kind: 'scene', make: sceneMaker(fieldMedianCells(cellsFor({ column: metric })), vt, g, 'field medians', brackets), valueTitle: vt, title: `${metricName(metric)}, field medians by condition`, empty: '' };
 		}
 		if (activeTab === 'jc1') {
 			const red = jc1RedActive;
 			const green = jc1GreenActive;
 			if (ctcfColumns.length < 2) return { kind: 'plotly', build: null, title: 'JC-1 ratio', empty: 'The JC-1 ratio needs two quantified channels.' };
 			if (red === green) return { kind: 'plotly', build: null, title: 'JC-1 ratio', empty: 'Choose different channels for red and green.' };
-			const byCond = cellsFor((r) => {
-				const g = num(r[green]);
-				const rv = num(r[red]);
-				// Zero or negative CTCF has no meaningful ratio: those cells are left out.
-				return g > 0 && rv > 0 ? rv / g : NaN;
-			});
+			// Zero or negative CTCF has no meaningful ratio: those cells are left out (figure/cells.ts).
+			const byCond = cellsFor({ numerator: red, denominator: green });
 			const vt = `${red.replace('_CTCF', '')} / ${green.replace('_CTCF', '')} CTCF ratio`;
-			return { kind: 'scene', make: sceneMaker(byCond, vt, graph), valueTitle: vt, title: 'JC-1 red / green ratio by condition', empty: '' };
+			return { kind: 'scene', make: sceneMaker(byCond, vt, graph, 'cells', brackets), valueTitle: vt, title: 'JC-1 red / green ratio by condition', empty: '' };
 		}
 		if (activeTab === 'background') {
 			const bg = activeBgCol;
 			if (!bg) return { kind: 'plotly', build: null, title: 'Background', empty: 'No background columns yet. Run quantification first.' };
 			if (bgView === 'distribution') {
 				const vt = metricTitle(bg);
-				return { kind: 'scene', make: sceneMaker(cellsFor((r) => num(r[bg])), vt, graph), valueTitle: vt, title: `${metricName(bg)} by condition`, empty: '' };
+				return { kind: 'scene', make: sceneMaker(cellsFor({ column: bg }), vt, graph, 'cells', brackets), valueTitle: vt, title: `${metricName(bg)} by condition`, empty: '' };
 			}
 			return spatialFigure(bg);
 		}
@@ -307,7 +366,7 @@
 	const summaryInfo = $derived.by((): { table: SummaryTable | null; header: string } => {
 		if (screenFigure && figure.kind === 'scene') return { table: screenFigure.summary, header: figure.valueTitle };
 		if (!chartRows.length) return { table: null, header: metricTitle(activeCtcfCol) };
-		const byCond = cellsFor((r) => num(r[activeCtcfCol]));
+		const byCond = cellsFor({ column: activeCtcfCol });
 		const g = $figureStyle.graph;
 		const stat = g === 'histogram' || g === 'density' ? 'median-iqr' : statisticFor(g, $figureStyle.error);
 		const groups = condView.order.filter((n) => byCond.has(n)).map((name) => ({ name, color: condView.colors.get(name) ?? '#888888', cells: byCond.get(name) ?? [] }));
@@ -449,7 +508,10 @@
 		if ($sessionId) await exportCsv($sessionId, exportIncludeOutliers);
 	}
 	async function doExportExcel(): Promise<void> {
-		if ($sessionId) await exportExcel($sessionId, exportIncludeOutliers);
+		if ($sessionId) await exportExcel($sessionId, exportIncludeOutliers, statsRequest);
+	}
+	async function doExportStatistics(): Promise<void> {
+		if ($sessionId && statsRequest) await exportStatistics($sessionId, statsRequest, figure.title);
 	}
 	async function doExportRois(): Promise<void> {
 		const r = activeRow;
@@ -486,7 +548,10 @@
 	useControls({
 		'results.export_csv': { activate: () => doExportCsv() },
 		'results.export_excel': { activate: () => doExportExcel() },
-		'results.export_rois': { activate: () => doExportRois() }
+		'results.export_rois': { activate: () => doExportRois() },
+		'results.stats_level': {
+			activate: () => (document.querySelector('[data-cq-control="results.stats_level"] [aria-pressed="true"]') as HTMLElement | null)?.focus()
+		}
 	});
 </script>
 
@@ -599,7 +664,7 @@
 					{#snippet actions()}
 						<Select label="Chart" value={activeTab} options={CHART_KINDS} onchange={(v) => (activeTab = v as TabId)} data-testid="results-chart-kind" />
 						{#if activeTab !== 'qcsummary'}
-							<FigureExport source={exportSource} title={figure.title} caption={figure.kind === 'scene' ? (screenFigure?.caption ?? '') : caption} disabled={!exportSource} />
+							<FigureExport source={exportSource} title={figure.title} caption={figure.kind === 'scene' ? (screenFigure?.caption ?? '') : caption} disabled={!exportSource} onsavestats={statsRequest ? doExportStatistics : undefined} />
 						{/if}
 					{/snippet}
 					{#if activeTab !== 'qcsummary'}
@@ -694,6 +759,7 @@
 						{:else if screenFigure}
 							<SceneFigure scene={screenFigure.scene} label={figure.title} onpick={(row) => void pickRow(row)} data-testid="results-figure" />
 							<p class="caption" data-testid="results-caption">{screenFigure.caption}</p>
+							<StatisticsSection stats={currentStats} loading={statsLoading} error={statsError} prefs={$statsPrefs} level={bracketLevel} onlevel={setBracketLevel} onprefs={setStatsPrefs} />
 						{:else if figure.kind === 'plotly' && figure.build}
 							<Figure build={figure.build} label={figure.title} bind:caption data-testid="results-figure" />
 							{#if caption}<p class="caption" data-testid="results-caption">{caption}</p>{/if}
@@ -702,7 +768,7 @@
 						{/if}
 					</div>
 				</Panel>
-				<SummaryPanel table={summaryInfo.table} valueTitle={summaryInfo.header} order={condView.order} reference={condView.reference} colors={condView.colors} onorder={setOrder} />
+				<SummaryPanel table={summaryInfo.table} valueTitle={summaryInfo.header} order={condView.order} reference={condView.reference} colors={condView.colors} onorder={setOrder} engine={currentStats} />
 				<QualityPanel columns={chartColumns} rows={chartRows} />
 			</DockStack>
 		</DockColumn>

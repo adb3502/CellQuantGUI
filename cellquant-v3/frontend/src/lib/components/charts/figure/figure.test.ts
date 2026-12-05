@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatMeanError, formatP, formatPercent, formatSig, formatTicks, logTicks, logTicksWithin, metricTitle, niceTicks, roundSig } from './format';
-import { chiSquareSf, dunnVsReference, fieldMedians, kruskalWallis, median, sem } from './stats';
+import { fieldMedians, median, sem } from './stats';
 import { conditionColors, conditionSetKey, detectReference, moveCondition, orderConditions, resolveReference } from './conditions';
 import { EXPORT_SIZES, figureAxis, figureColors, printMetrics, SCREEN_METRICS, sizePt, withAlpha } from './theme';
 import { PALETTES, OVERFLOW } from './palettes';
@@ -67,39 +67,6 @@ describe('number formatting', () => {
 });
 
 describe('statistics', () => {
-	it('Kruskal-Wallis matches scipy.stats.kruskal', () => {
-		const a = kruskalWallis([[1, 3, 5, 7, 9], [2, 4, 6, 8, 10]])!;
-		expect(a.H).toBeCloseTo(0.272727, 5);
-		expect(a.p).toBeCloseTo(0.601508, 5);
-		const b = kruskalWallis([[2.9, 3.0, 2.5, 2.6, 3.2], [3.8, 2.7, 4.0, 2.4], [2.8, 3.4, 3.7, 2.2, 2.0]])!;
-		expect(b.H).toBeCloseTo(0.771429, 5);
-		expect(b.p).toBeCloseTo(0.679965, 5);
-		// With ties (scipy applies the same tie correction).
-		const c = kruskalWallis([[1, 2, 2, 3, 10, 11], [5, 5, 6, 7, 20, 21, 22], [30, 31, 33, 30, 40]])!;
-		expect(c.H).toBeCloseTo(12.136153, 5);
-		expect(c.p).toBeCloseTo(0.0023156, 6);
-		expect(c.epsilon2).toBeCloseTo(12.136153 / 17, 5);
-		expect(kruskalWallis([[1, 2, 3]])).toBeNull();
-	});
-
-	it('chi-square tail matches scipy.stats.chi2.sf', () => {
-		expect(chiSquareSf(3.841458820694124, 1)).toBeCloseTo(0.05, 9);
-		expect(chiSquareSf(5.991464547107979, 2)).toBeCloseTo(0.05, 9);
-		expect(chiSquareSf(20, 7)).toBeCloseTo(0.0055697, 6);
-		expect(chiSquareSf(61, 1) / 5.70748e-15).toBeCloseTo(1, 3);
-	});
-
-	it("Dunn's test against the reference: two groups give z^2 = H; Bonferroni over k - 1", () => {
-		const g = [[1, 3, 5, 7, 9], [2, 4, 6, 8, 10]];
-		const [d] = dunnVsReference(g, 0);
-		expect(d.z ** 2).toBeCloseTo(kruskalWallis(g)!.H, 9);
-		expect(d.p).toBeCloseTo(kruskalWallis(g)!.p, 9);
-		const three = dunnVsReference([[1, 2, 3, 4], [5, 6, 7, 8], [2, 3, 4, 5]], 0);
-		expect(three.map((x) => x.b)).toEqual([1, 2]);
-		expect(three[0].z).toBeGreaterThan(0);
-		expect(three[0].p).toBeLessThan(three[1].p);
-	});
-
 	it('field medians, then mean ± SEM of them (the engine hierarchical summary)', () => {
 		const cells = [
 			{ value: 1, field: 'a' }, { value: 3, field: 'a' }, { value: 100, field: 'a' },

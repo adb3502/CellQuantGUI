@@ -11,11 +11,13 @@
  *   medians as large outlined symbols, mean ± SEM of the field medians.
  *
  * Significance is drawn Prism-style as brackets with asterisks (or exact P), stacked so they never
- * collide; the test is named in the caption, not in the figure. Every size is in points at final
+ * collide; the test is named in the caption, not in the figure. The P values come from the engine
+ * (`engine-stats.ts`): this file draws them and never computes a test. Every size is in points at final
  * print size; the screen scales the same scene.
  */
 import { axisTitleRuns, exactP, formatSig, linearAxis, logAxis, plural, stars, STAR_LEGEND, type AxisTicks } from './format';
-import { kruskalWallis, dunnVsReference, mannWhitney, quantile, median } from './stats';
+import { quantile, median } from './stats';
+import type { BracketStats } from './engine-stats';
 import { beeswarm, strideSample } from './beeswarm';
 import { axisTop, centredBaseline, drawAxes, yAxisLayout } from './axes';
 import { runsWidth, FIGURE_FONT, type Element, type Hit, type Scene, type SymbolShape, type TextRun } from './scene';
@@ -50,6 +52,11 @@ export interface ColumnOptions {
 	/** Draw cells beyond the 1.5 × IQR fences (statistics always use every cell). */
 	showOutliers: boolean;
 	reference: string | null;
+	/**
+	 * The engine's P values for the brackets and the caption's sentence about them, at the level
+	 * and with the tests chosen (`bracketStats`); null while they are being computed.
+	 */
+	stats?: BracketStats | null;
 	/** "Mito CTCF (a.u.)". */
 	valueTitle: string;
 	/** What one point is: "cells" or "field medians". */
@@ -241,7 +248,6 @@ export function buildColumnFigure(groupsIn: ColumnGroup[], o: ColumnOptions): Fi
 		statistic,
 		noun
 	);
-	const refIndex = o.reference ? groups.findIndex((g) => g.name === o.reference) : -1;
 	const k = groups.length;
 
 	// ── value extents (data units) ──
@@ -477,25 +483,14 @@ export function buildColumnFigure(groupsIn: ColumnGroup[], o: ColumnOptions): Fi
 	// A rotated first label can reach left past the y axis title; widen the left margin if so.
 	const rotatedReach = rotate ? Math.max(0, ...prepared.map((p, i) => runsWidth([{ text: p.g.name }, ...(o.showN ? [{ text: `  n = ${summary.rows[i].nCells}` }] : [])], M.label) * Math.SQRT1_2 - cols[i].cx)) : 0;
 
-	// ── significance ──
-	const values = prepared.map((p) => p.all.map((c) => c.value));
+	// ── significance: the engine's P values, drawn between the named columns ──
 	const comparisons: { a: number; b: number; p: number }[] = [];
-	let omnibus = '';
-	let pairwise = '';
-	if (k === 2) {
-		const mw = mannWhitney(values[0], values[1]);
-		if (mw) {
-			comparisons.push({ a: 0, b: 1, p: mw.p });
-			omnibus = `Two-tailed Mann-Whitney test on ${noun}: ${exactP(mw.p)}.`;
-		}
-	} else if (k > 2) {
-		const kw = kruskalWallis(values);
-		if (kw) omnibus = `Kruskal-Wallis test on ${noun}: H(${kw.df}) = ${formatSig(kw.H, 3)}, ${exactP(kw.p)}.`;
-		if (refIndex >= 0) {
-			for (const d of dunnVsReference(values, refIndex)) comparisons.push({ a: d.a, b: d.b, p: d.p });
-			pairwise = `Brackets: Dunn's multiple comparisons test against ${groups[refIndex].name}, Bonferroni-adjusted.`;
-		} else pairwise = 'No reference condition is chosen, so no pairwise comparisons are drawn.';
+	for (const c of o.stats?.comparisons ?? []) {
+		const a = groups.findIndex((g) => g.name === c.a);
+		const b = groups.findIndex((g) => g.name === c.b);
+		if (a >= 0 && b >= 0) comparisons.push({ a: Math.min(a, b), b: Math.max(a, b), p: c.p });
 	}
+	const testSentence = o.stats?.caption ?? '';
 	const brackets: Bracket[] = [];
 	if (o.significance !== 'off' && comparisons.length) {
 		const labelOf = (p: number) => (o.significance === 'stars' ? stars(p) : exactP(p));
@@ -560,7 +555,7 @@ export function buildColumnFigure(groupsIn: ColumnGroup[], o: ColumnOptions): Fi
 	if (sampledTotal) notes.push(`Where a condition has more than ${cap.toLocaleString('en-US')} points to draw, every k-th in value order is drawn (${cap.toLocaleString('en-US')} per condition), keeping the distribution's shape.`);
 	if (hidden || nonPos || sampledTotal) notes.push(`Statistics use every ${noun === 'cells' ? 'cell' : 'value'}.`);
 	const sig = o.significance === 'stars' && brackets.length ? STAR_LEGEND + '.' : '';
-	const caption = [what, nSentence, omnibus, pairwise, sig, ...notes].filter(Boolean).join(' ');
+	const caption = [what, nSentence, testSentence, sig, ...notes].filter(Boolean).join(' ');
 	return { scene, caption, summary };
 }
 
