@@ -60,9 +60,9 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["find_control", { query = "background method" }]]
 [[case.fake]]
-tool_calls = [["propose_navigation", { target = "quantification.background_method", reason = "Background Method is on the Quantification screen." }]]
+tool_calls = [["propose_navigation", { target = "quantification.background_method", reason = "Background method is on the Quantification screen." }]]
 [[case.fake]]
-text = "It is the Background Method menu on the Quantification screen. The button below takes you to it."
+text = "It is the Background method menu on the Quantification screen. The button below takes you to it."
 
 [[case]]
 id = "navigate-run-segmentation"

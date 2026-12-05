@@ -301,7 +301,7 @@
 	.bar-track {
 		height: 8px;
 		background: var(--cq-p0);
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		overflow: hidden;
 	}
 	.bar-fill {

@@ -31,7 +31,7 @@ describe('ConfirmDialog', () => {
 			message: 'This segments 47 image sets.',
 			actions: [
 				{ label: 'Cancel', variant: 'secondary' as const, onclick: vi.fn() },
-				{ label: 'Run Analysis', variant: 'primary' as const, onclick: run }
+				{ label: 'Run analysis', variant: 'primary' as const, onclick: run }
 			]
 		});
 		render(ConfirmDialog, props);
@@ -43,7 +43,7 @@ describe('ConfirmDialog', () => {
 		expect(dialog.textContent).toContain('Run analysis?');
 		expect(dialog.textContent).toContain('This segments 47 image sets.');
 		const labels = [...dialog.querySelectorAll('.cq-dialog-foot button')].map((b) => b.textContent?.trim());
-		expect(labels).toEqual(['Cancel', 'Run Analysis']);
+		expect(labels).toEqual(['Cancel', 'Run analysis']);
 		// The safe choice has focus.
 		expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
 		(dialog.querySelectorAll('.cq-dialog-foot button')[1] as HTMLButtonElement).click();

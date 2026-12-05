@@ -89,13 +89,15 @@
 	--cq-h-palette-item: 30px;
 	--cq-w-winbtn: 46px;
 
-	/* 7.4 radii */
-	--cq-r-xs: 3px;
-	--cq-r-sm: 4px;
-	--cq-r-md: 5px;
-	--cq-r-lg: 6px;
-	--cq-r-xl: 8px;
-	--cq-r-2xl: 10px;
+	/* 7.4 radii: one radius for everything, panels and floating surfaces alike
+	   (ui-audit: "one choice per axis"). The names stay so call sites need not change. */
+	--cq-r: 3px;
+	--cq-r-xs: var(--cq-r);
+	--cq-r-sm: var(--cq-r);
+	--cq-r-md: var(--cq-r);
+	--cq-r-lg: var(--cq-r);
+	--cq-r-xl: var(--cq-r);
+	--cq-r-2xl: var(--cq-r);
 
 	/* 7.5 elevation (panels have none; nothing uses backdrop-filter) */
 	--cq-e1: 0 8px 24px rgba(0,0,0,.45);

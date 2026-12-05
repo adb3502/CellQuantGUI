@@ -518,12 +518,12 @@ def project(app, dataset):
     page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
 
     page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run Analysis') && !b.disabled)",
-                  "the Run Analysis button")
-    page.click_text("button", "Run Analysis")
-    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run Analysis')",
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run analysis') && !b.disabled)",
+                  "the Run analysis button")
+    page.click_text("button", "Run analysis")
+    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run analysis')",
                   "the confirmation dialog")
-    page.click_text("[role=alertdialog] button", "Run Analysis")  # the dialog is portalled to the end of the body
+    page.click_text("[role=alertdialog] button", "Run analysis")  # the dialog is portalled to the end of the body
     page.wait_for("/\\d+ outliers flagged/.test(document.body.innerText)", "segmentation and quantification to finish",
                   timeout=600)
     return Project(folder)

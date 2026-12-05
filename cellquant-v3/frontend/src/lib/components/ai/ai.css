@@ -88,7 +88,7 @@
 	accent-color: var(--cq-accent);
 }
 .cq-ai ::placeholder {
-	color: var(--cq-faint);
+	color: var(--cq-faint-aa);
 }
 .cq-ai code {
 	padding: 0 3px;
@@ -110,12 +110,9 @@
 .cq-ai th {
 	height: 20px;
 	padding: 0 6px;
-	color: var(--cq-faint-aa);
-	font-size: var(--cq-fs-xs);
+	color: var(--cq-muted);
 	font-weight: 600;
 	text-align: left;
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
 	border-bottom: 1px solid var(--cq-line-2);
 }
 .cq-ai td {

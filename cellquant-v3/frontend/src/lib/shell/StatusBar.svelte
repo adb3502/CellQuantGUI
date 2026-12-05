@@ -95,6 +95,9 @@
 		color: var(--cq-ink);
 		cursor: default;
 	}
+	.link:hover:not(:disabled) {
+		background: var(--cq-palette-line);
+	}
 	.link:disabled {
 		color: var(--cq-faint);
 	}

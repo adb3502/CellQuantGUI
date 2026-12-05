@@ -40,7 +40,7 @@
 	font-size: var(--cq-fs-mono);
 }
 .cq-field-input::placeholder {
-	color: var(--cq-faint);
+	color: var(--cq-faint-aa);
 }
 .cq-field-input:focus-visible {
 	outline: 2px solid var(--cq-sel);
@@ -88,7 +88,7 @@
 	background: var(--cq-sel-soft);
 }
 .cq-table tr.muted td {
-	color: var(--cq-faint);
+	color: var(--cq-faint-aa);
 }
 .cq-table tbody tr:hover td {
 	background: color-mix(in srgb, var(--cq-p2) 60%, transparent);

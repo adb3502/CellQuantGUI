@@ -46,7 +46,9 @@ describe('text contrast (WCAG AA 4.5:1)', () => {
 		// ink and muted carry essential text everywhere, including on the p3 fill of Kbd and Tag
 		...['--cq-ink', '--cq-muted'].flatMap((fg) => [...PANEL_FILLS, '--cq-p3'].map((bg) => [fg, bg])),
 		// faint-aa: table headers and tree meta on p1, the bridge's --text-faint on --bg-hover (p2)
-		...PANEL_FILLS.map((bg) => ['--cq-faint-aa', bg])
+		...PANEL_FILLS.map((bg) => ['--cq-faint-aa', bg]),
+		// flags are plain coloured words now, with no tinted pill behind them (ui-audit)
+		...['--cq-bad', '--cq-warn', '--cq-ok'].flatMap((fg) => PANEL_FILLS.map((bg) => [fg, bg]))
 	])('%s on %s', (fg, bg) => {
 		expect(ratio(token(fg), token(bg))).toBeGreaterThanOrEqual(4.5);
 	});

@@ -25,7 +25,7 @@ purpose = "Find the cells in every image with Cellpose, optionally followed stra
 steps = [
   "Check the model, diameter, flow threshold and cell probability.",
   "Optionally customise settings for single conditions.",
-  "Run segmentation; choose Continue to keep existing masks or Start Fresh to redo them all.",
+  "Run segmentation; choose Continue to keep existing masks or Start fresh to redo them all.",
   "Look at the previews, and correct masks in the Mask Editor where needed.",
 ]
 

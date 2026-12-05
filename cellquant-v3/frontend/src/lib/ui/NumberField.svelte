@@ -165,6 +165,12 @@
 		min-width: 0;
 		width: 100%;
 	}
+	.cq-number-box:hover {
+		border-color: var(--cq-palette-line);
+	}
+	.disabled .cq-number-box:hover {
+		border-color: var(--cq-line);
+	}
 	/* The ring sits on the box, not the bare input inside it. */
 	.cq-number-box:focus-within {
 		outline: 2px solid var(--cq-sel);
@@ -186,7 +192,7 @@
 		text-align: right;
 	}
 	input::placeholder {
-		color: var(--cq-faint);
+		color: var(--cq-faint-aa);
 		font-family: var(--cq-font-ui);
 	}
 	.unit {

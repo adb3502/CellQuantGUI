@@ -36,7 +36,7 @@
 	.bar {
 		flex: 0 0 90px;
 		height: 4px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 		overflow: hidden;
 	}

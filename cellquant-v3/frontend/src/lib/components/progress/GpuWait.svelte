@@ -65,7 +65,7 @@
 		position: relative;
 		height: 4px;
 		overflow: hidden;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 	}
 	/* No percent: the task has not started, so there is nothing to measure. */
@@ -75,7 +75,7 @@
 		top: 0;
 		bottom: 0;
 		width: 35%;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-warn);
 		animation: gpu-wait-slide 1.4s ease-in-out infinite;
 	}

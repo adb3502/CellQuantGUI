@@ -19,7 +19,7 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["lookup_parameter", { param_id = "segmentation.flow_threshold" }]]
 [[case.fake]]
-text = "Flow Threshold sets how strict the program is when it checks each shape it found. A higher value keeps more shapes, even odd ones. A lower value keeps only shapes it is sure are cells. The default is 0.4. Raise it if real cells are missing. Lower it if you see junk outlined as cells."
+text = "Flow threshold sets how strict the program is when it checks each shape it found. A higher value keeps more shapes, even odd ones. A lower value keeps only shapes it is sure are cells. The default is 0.4. Raise it if real cells are missing. Lower it if you see junk outlined as cells."
 
 [[case]]
 id = "explain-cell-probability"
@@ -38,7 +38,7 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["lookup_parameter", { param_id = "segmentation.cellprob_threshold" }]]
 [[case.fake]]
-text = "Cell Probability decides how sure the program must be that a pixel is part of a cell. The default is 0. Lower it, for example to -2, to pick up dim cells. Raise it if the outlines spread into the background. Change it in small steps and check the outlines each time."
+text = "Cell probability decides how sure the program must be that a pixel is part of a cell. The default is 0. Lower it, for example to -2, to pick up dim cells. Raise it if the outlines spread into the background. Change it in small steps and check the outlines each time."
 
 [[case]]
 id = "explain-diameter"
@@ -229,7 +229,7 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["lookup_parameter", { param_id = "segmentation.batch_size" }]]
 [[case.fake]]
-text = "No. In this version Batch Size has no effect, so changing it will not make the run faster or slower."
+text = "No. In this version Batch size has no effect, so changing it will not make the run faster or slower."
 
 [[case]]
 id = "explain-response-threshold"
@@ -267,7 +267,7 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["lookup_parameter", { param_id = "training.learning_rate" }]]
 [[case.fake]]
-text = "Learning Rate sets how big a step the model takes each time it learns from your examples. Too big and it can forget what it knew. Too small and it learns very slowly. The default is a safe start, so leave it unless training clearly fails."
+text = "Learning rate sets how big a step the model takes each time it learns from your examples. Too big and it can forget what it knew. Too small and it learns very slowly. The default is a safe start, so leave it unless training clearly fails."
 
 [[case]]
 id = "explain-linking-mode"
@@ -286,4 +286,4 @@ no_unknown_params = true
 [[case.fake]]
 tool_calls = [["lookup_parameter", { param_id = "tracking.mode" }]]
 [[case.fake]]
-text = "Linking Mode decides how cells in one frame are matched to cells in the next frame. Greedy is the default and is fast. Greedy without divisions never lets a cell split in two, which suits cells that do not divide during the movie. The third mode is slower and solves the whole movie at once."
+text = "Linking mode decides how cells in one frame are matched to cells in the next frame. Greedy is the default and is fast. Greedy without divisions never lets a cell split in two, which suits cells that do not divide during the movie. The third mode is slower and solves the whole movie at once."

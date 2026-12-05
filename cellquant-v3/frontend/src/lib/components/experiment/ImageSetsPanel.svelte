@@ -48,7 +48,7 @@
 					if (st === 'ok') active++;
 					row[`ch:${ch}`] = st;
 				}
-				row.status = condOut ? 'Excluded' : active === 0 ? 'Excluded' : active < suffixes.length ? 'Partial' : 'Active';
+				row.status = condOut ? 'Excluded' : active === 0 ? 'Excluded' : active < suffixes.length ? 'Partial' : '';
 				out.push(row);
 			}
 		}
@@ -67,12 +67,18 @@
 			width: 96,
 			tag: (v) =>
 				v === 'ok'
-					? { tone: 'ok', text: 'TIFF' }
+					? { tone: 'muted', text: 'TIFF' }
 					: v === 'out'
 						? { tone: 'muted', text: 'Excluded' }
 						: { tone: 'bad', text: 'Missing' }
 		})),
-		{ id: 'status', label: 'Status', width: 80 }
+		{
+			id: 'status',
+			label: 'Status',
+			width: 80,
+			// Only the exception is marked: a complete set says nothing.
+			tag: (v) => (v === 'Partial' ? { tone: 'warn', text: 'Partial' } : v === 'Excluded' ? { tone: 'muted', text: 'Excluded' } : null)
+		}
 	]);
 
 	const selection = $derived.by(() => {

@@ -99,7 +99,7 @@
 		display: block;
 		width: 70px;
 		height: 3px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 		overflow: hidden;
 	}

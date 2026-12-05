@@ -481,7 +481,8 @@
 					>
 						{#snippet children()}{/snippet}
 					</PanelState>
-				{:else if $quantTaskId}
+				{:else if $quantTaskId && (running || wsStatus !== 'pending')}
+					<!-- A task this page has not heard from since it mounted (one started on Segment) is not shown as "Queued". -->
 					<div class="cq-scroll job">
 						<TaskStatus
 							taskId={$quantTaskId}
@@ -535,7 +536,7 @@
 	.tags {
 		display: inline-flex;
 		flex-wrap: wrap;
-		gap: 4px;
+		gap: var(--cq-s4);
 	}
 	.muted {
 		color: var(--cq-faint-aa);

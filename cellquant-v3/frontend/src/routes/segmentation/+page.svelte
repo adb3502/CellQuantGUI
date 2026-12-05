@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { countOf } from '$lib/ui/number';
 	import { onMount, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { goto } from '$app/navigation';
@@ -168,7 +169,7 @@
 		socket.onExhausted(() => {
 			$segRunning = false;
 			$segWsStatus = 'error';
-			$segMessage = 'Connection lost — please re-scan and try again';
+			$segMessage = 'Connection to the engine lost. Rescan the folder and run again.';
 			socket = null;
 		});
 		socket.connect();
@@ -270,26 +271,26 @@
 		await checkMaskStatus();
 
 		// Build confirmation dialog
-		dialogTitle = 'Confirm Analysis';
+		dialogTitle = 'Confirm analysis';
 		confirmSkipExisting = false;
 
 		if (maskStatus && maskStatus.total_masks > 0) {
 			if (maskStatus.is_complete) {
 				dialogActions = [
-					{ label: 'Re-run All', variant: 'primary', onclick: () => { dialogOpen = false; doRun(false); } },
+					{ label: 'Re-run all', variant: 'primary', onclick: () => { dialogOpen = false; doRun(false); } },
 					{ label: 'Cancel', variant: 'danger', onclick: () => { dialogOpen = false; } },
 				];
 			} else {
 				confirmSkipExisting = true;
 				dialogActions = [
 					{ label: 'Continue', variant: 'primary', onclick: () => { dialogOpen = false; doRun(true); } },
-					{ label: 'Start Fresh', variant: 'secondary', onclick: () => { dialogOpen = false; doRun(false); } },
+					{ label: 'Start fresh', variant: 'secondary', onclick: () => { dialogOpen = false; doRun(false); } },
 					{ label: 'Cancel', variant: 'danger', onclick: () => { dialogOpen = false; } },
 				];
 			}
 		} else {
 			dialogActions = [
-				{ label: alsoQuantify ? 'Run Analysis' : 'Run Segmentation', variant: 'primary', onclick: () => { dialogOpen = false; doRun(false); } },
+				{ label: alsoQuantify ? 'Run analysis' : 'Run segmentation', variant: 'primary', onclick: () => { dialogOpen = false; doRun(false); } },
 				{ label: 'Cancel', variant: 'danger', onclick: () => { dialogOpen = false; } },
 			];
 		}
@@ -654,7 +655,7 @@
 
 	// ── Studio Panels: context bar, commands, control anchors ──
 
-	const runLabel = $derived(alsoQuantify && $nellieSegParams.enabled ? 'Run Full Analysis' : alsoQuantify ? 'Run Analysis' : 'Run Segmentation');
+	const runLabel = $derived(alsoQuantify && $nellieSegParams.enabled ? 'Run full analysis' : alsoQuantify ? 'Run analysis' : 'Run segmentation');
 	const canRun = $derived(!$segRunning && !quantRunning && !!$sessionId && !$projectAccess.readOnly);
 	const hasMasks = $derived(!!maskStatus && maskStatus.total_masks > 0 && !$segRunning && !quantRunning);
 	const showQuant = $derived((quantStatus !== 'pending' || quantRunning) && (!$segTaskId || alsoQuantify));
@@ -830,7 +831,7 @@
 			</div>
 
 			<div class="confirm-section">
-				<div class="confirm-label font-ui">Segmentation Channels</div>
+				<div class="confirm-label font-ui">Segmentation channels</div>
 				<div class="confirm-tags">
 					{#each segChannels as ch}
 						<span class="confirm-tag" style="border-left: 3px solid {ch.color}">
@@ -859,7 +860,7 @@
 
 			{#if alsoQuantify}
 				<div class="confirm-section">
-					<div class="confirm-label font-ui">Quantify Markers</div>
+					<div class="confirm-label font-ui">Quantify markers</div>
 					<div class="confirm-tags">
 						{#each quantChannels as ch}
 							<span class="confirm-tag" style="border-left: 3px solid {ch.color}">
@@ -1038,10 +1039,7 @@
 								<p class="msg">{quantMessage}</p>
 							{:else if quantStatus === 'complete'}
 								<p class="msg done">
-									Quantification complete
-									{#if quantResult}
-										— {quantResult.total_cells} cells, {quantResult.qc_rejected} QC rejected, {quantResult.outliers_flagged} outliers flagged
-									{/if}
+									Quantification complete{#if quantResult}: {quantResult.total_cells} cells, {quantResult.qc_rejected} removed by QC, {quantResult.outliers_flagged} flagged as outliers{/if}
 								</p>
 							{:else if quantStatus === 'error'}
 								<p class="msg quant-error">{quantMessage}</p>
@@ -1059,10 +1057,7 @@
 								<p class="msg">{$nellieMessage}</p>
 							{:else if $nellieStatus === 'complete'}
 								<p class="msg done">
-									Organelle analysis complete
-									{#if $nellieResult}
-										— {$nellieResult.total_cells} cells across {$nellieResult.conditions} conditions
-									{/if}
+									Organelle analysis complete{#if $nellieResult}: {$nellieResult.total_cells} cells in {$nellieResult.conditions} conditions{/if}
 								</p>
 							{:else if $nellieStatus === 'error'}
 								<p class="msg quant-error">{$nellieMessage}</p>
@@ -1076,7 +1071,7 @@
 
 					{#if $segTaskId || $segLogs.length > 0}
 						<details class="log" open={!$segTaskId}>
-							<summary class="cq-section">Terminal output<span class="meta">{$segLogs.length} lines</span></summary>
+							<summary class="cq-section">Terminal output<span class="meta">{countOf($segLogs.length, 'line')}</span></summary>
 							<pre class="cq-mono" bind:this={logPre}>{$segLogs.length > 0 ? $segLogs.join('\n') : 'Waiting for output…'}</pre>
 						</details>
 					{/if}
@@ -1240,7 +1235,7 @@
 	.bar {
 		flex: 1;
 		height: 4px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 		background: var(--cq-p3);
 		overflow: hidden;
 	}

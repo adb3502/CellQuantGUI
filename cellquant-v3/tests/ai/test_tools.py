@@ -298,7 +298,7 @@ def test_propose_settings_validates_range(project):
     p = proposal(ctx, flow(0.8))
     assert p.kind == "settings" and p.session_id == project.id
     c = p.changes[0]
-    assert (c.label, c.from_value, c.to_value) == ("Flow Threshold", 0.6, 0.8)
+    assert (c.label, c.from_value, c.to_value) == ("Flow threshold", 0.6, 0.8)
     assert p.navigate.model_dump(exclude={"condition", "base_name"}) == {"screen": "segmentation", "control": "segmentation.flow_threshold",
                           "route": "/segmentation"}
     r, _, cats = run(ctx, "propose_settings", flow(0.9))

@@ -27,12 +27,12 @@ label = "Model"
 screen = "segmentation"
 control = "segmentation.model_type"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei", "tissuenet_cp3"]
-plain = "Which Cellpose model finds the cells. Cellpose-SAM is the default and handles most cell types, stains and brightfield images. It is the only model built into the version of Cellpose that CellQuant uses."
-when_to_change = "Keep Cellpose-SAM for almost all work."
+choices = ["cpsam"]
+plain = "Which Cellpose model finds the cells. Cellpose-SAM handles most cell types, stains and brightfield images. It is the only model built into the version of Cellpose that CellQuant uses, so the list offers Cellpose-SAM and the lab's own fine-tuned models."
+when_to_change = "Keep Cellpose-SAM, or pick a model your lab fine-tuned on its own corrected masks."
 raise = ""
 lower = ""
-pitfalls = "Choosing Cyto3, Cyto2, Nuclei or TissueNet does not change the model unless that model's file has been installed separately: Cellpose then falls back to Cellpose-SAM and notes this in the log."
+pitfalls = "Older model names (Cyto3, Cyto2, Nuclei, TissueNet) are no longer offered. A setting saved with one of them still runs Cellpose-SAM, and the screen shows it as, for example, Cellpose-SAM (was: Cyto3). The run record names the model that really ran on each image."
 
 ["segmentation.diameter"]
 label = "Diameter (px)"
@@ -47,7 +47,7 @@ lower = "Neighbouring cells are merged into one mask, or small cells are missed.
 pitfalls = "A value far from the real cell size makes masks worse, not better. Blank is a good first try with Cellpose-SAM. One value applies to every image unless a condition has its own diameter."
 
 ["segmentation.flow_threshold"]
-label = "Flow Threshold"
+label = "Flow threshold"
 screen = "segmentation"
 control = "segmentation.flow_threshold"
 unit = ""
@@ -59,7 +59,7 @@ lower = "Masks include ragged or implausible shapes. Try 0.2 to 0.3."
 pitfalls = "Change it in small steps and look at a few images in the mask editor after each run."
 
 ["segmentation.cellprob_threshold"]
-label = "Cell Probability"
+label = "Cell probability"
 screen = "segmentation"
 control = "segmentation.cellprob_threshold"
 unit = ""
@@ -71,7 +71,7 @@ lower = "Dim cells are missed, or masks stop short of the cell edges. Try -1 to 
 pitfalls = "Very low values can merge faint background into neighbouring cells."
 
 ["segmentation.min_size"]
-label = "Min Cell Size (px)"
+label = "Min cell size (px)"
 screen = "segmentation"
 control = "segmentation.min_size"
 unit = "px²"
@@ -83,7 +83,7 @@ lower = "Genuinely small cells are missing from the masks."
 pitfalls = "This is an area, not a width: a round cell 10 pixels across covers about 80 pixels."
 
 ["segmentation.batch_size"]
-label = "Batch Size"
+label = "Batch size"
 screen = "segmentation"
 control = ""
 unit = ""
@@ -108,15 +108,15 @@ lower = ""
 pitfalls = "Only one graphics-card job runs at a time on this computer, so a run may wait for someone else's job to finish."
 
 ["segmentation.skip_existing"]
-label = "Continue / Start Fresh"
+label = "Continue / start fresh"
 screen = "segmentation"
 control = ""
 unit = ""
-plain = "When some images already have masks, Continue segments only the images without one and keeps the existing masks as they are. Start Fresh segments every image again. You choose between them in the dialog that opens when you run segmentation."
+plain = "When some images already have masks, Continue segments only the images without one and keeps the existing masks as they are. Start fresh segments every image again. You choose between them in the dialog that opens when you run segmentation."
 when_to_change = "Use Continue after an interrupted run, or when masks were corrected by hand."
 raise = ""
 lower = ""
-pitfalls = "Start Fresh replaces every existing mask, including masks corrected in the mask editor."
+pitfalls = "Start fresh replaces every existing mask, including masks corrected in the mask editor."
 
 ["segmentation.segmentation_suffixes"]
 label = "Segmentation channels"
@@ -149,7 +149,7 @@ screen = "segmentation"
 control = "segmentation.override.flow_threshold"
 unit = ""
 range = [0, 3]
-plain = "A flow threshold used for one condition only, instead of the main Flow Threshold. Leave it blank to use the main setting."
+plain = "A flow threshold used for one condition only, instead of the main Flow threshold. Leave it blank to use the main setting."
 when_to_change = "Use it when one condition's cells have an unusual shape and lose or gain masks compared with the others."
 raise = "Visible cells in this condition are missing."
 lower = "This condition's masks include ragged shapes."
@@ -161,14 +161,14 @@ screen = "segmentation"
 control = ""
 unit = ""
 range = [-6, 6]
-plain = "A cell-probability threshold used for one condition only, instead of the main Cell Probability setting. It is not shown on any screen in this version, so the main setting always applies."
+plain = "A cell-probability threshold used for one condition only, instead of the main Cell probability setting. It is not shown on any screen in this version, so the main setting always applies."
 when_to_change = "It cannot be changed from the screens in this version."
 raise = "Background is outlined as cells in this condition."
 lower = "Dim cells are missed in this condition."
 pitfalls = ""
 
 ["segmentation.override.min_size"]
-label = "Min Size (this condition)"
+label = "Min size (this condition)"
 screen = "segmentation"
 control = "segmentation.override.min_size"
 unit = "px²"
@@ -184,12 +184,12 @@ label = "Model (this condition)"
 screen = "segmentation"
 control = "segmentation.override.model_type"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei"]
+choices = ["cpsam"]
 plain = "A Cellpose model used for one condition only. Global means the main Model setting applies."
 when_to_change = "Rarely needed: Cellpose-SAM is the only model built in."
 raise = ""
 lower = ""
-pitfalls = "Choosing Cyto3, Cyto2 or Nuclei falls back to Cellpose-SAM unless that model's file has been installed."
+pitfalls = "A fine-tuned model can be used for one condition only when it is also the main Model. An older model name saved here (Cyto3, Cyto2, Nuclei) runs Cellpose-SAM and is shown as Cellpose-SAM (was: ...)."
 
 ["segmentation.override.pre_smooth_sigma"]
 label = "Pre-blur σ (this condition)"
@@ -205,7 +205,7 @@ lower = "Neighbouring cells start to merge."
 pitfalls = "Too much blur merges neighbouring cells."
 
 ["segmentation.override.segmentation_suffixes"]
-label = "Seg Channels (this condition)"
+label = "Seg channels (this condition)"
 screen = "segmentation"
 control = "segmentation.override.segmentation_suffixes"
 unit = ""
@@ -218,7 +218,7 @@ pitfalls = "Outlines found from different channels can differ in size, which aff
 # ── Quantification ─────────────────────────────────────────────────
 
 ["quantification.background_method"]
-label = "Background Method"
+label = "Background method"
 screen = "quantification"
 control = "quantification.background_method"
 unit = ""
@@ -229,7 +229,7 @@ lower = ""
 pitfalls = "Auto may choose different methods for different images; the results table records the method used for each one. A manual background value or a negative-control image replaces the chosen method."
 
 ["quantification.outlier_threshold"]
-label = "Outlier Threshold (MAD)"
+label = "Outlier threshold (MAD)"
 screen = "quantification"
 control = "quantification.outlier_threshold"
 unit = ""
@@ -241,7 +241,7 @@ lower = "Clearly abnormal cells are not flagged. Values below 3 flag many ordina
 pitfalls = "Exports from the Results screen leave flagged cells out unless you tick the option to include outliers. Conditions with fewer than three cells are never flagged."
 
 ["quantification.manual_background_value"]
-label = "Manual Background Value"
+label = "Manual background value"
 screen = "quantification"
 control = "quantification.manual_background_value"
 unit = "intensity"
@@ -254,7 +254,7 @@ lower = "Many cells come out with a corrected fluorescence of zero, a sign the v
 pitfalls = "One number for all images and all markers ignores differences between them."
 
 ["quantification.negative_control_path"]
-label = "Negative Control Path"
+label = "Negative control path"
 screen = "quantification"
 control = "quantification.negative_control_path"
 unit = ""
@@ -265,7 +265,7 @@ lower = ""
 pitfalls = "The same image serves every marker channel, so it fits best when you measure one marker. If the file cannot be read, CellQuant notes it in the log and uses the background method instead."
 
 ["quantification.marker_suffixes"]
-label = "Marker Channels"
+label = "Marker channels"
 screen = "quantification"
 control = ""
 unit = ""
@@ -310,7 +310,7 @@ pitfalls = ""
 # ── Quantification: QC filters ─────────────────────────────────────
 
 ["quantification.qc.enabled"]
-label = "Enable QC Filtering"
+label = "Enable QC filtering"
 screen = "quantification"
 control = "quantification.qc.enabled"
 unit = ""
@@ -321,7 +321,7 @@ lower = ""
 pitfalls = ""
 
 ["quantification.qc.remove_border_objects"]
-label = "Remove Border Objects"
+label = "Remove border objects"
 screen = "quantification"
 control = "quantification.qc.remove_border_objects"
 unit = ""
@@ -691,7 +691,7 @@ pitfalls = ""
 # ── Preprocessing ──────────────────────────────────────────────────
 
 ["preprocessing.dark_frame_paths"]
-label = "Dark Frame"
+label = "Dark frame"
 screen = "quantification"
 control = "preprocessing.dark_frame_paths"
 unit = ""
@@ -702,7 +702,7 @@ lower = ""
 pitfalls = "The correction applies to the measurements only; cells are found on the uncorrected images."
 
 ["preprocessing.flat_field_paths"]
-label = "Flat Field"
+label = "Flat field"
 screen = "quantification"
 control = "preprocessing.flat_field_paths"
 unit = ""
@@ -859,7 +859,7 @@ pitfalls = ""
 # ── Tracking ───────────────────────────────────────────────────────
 
 ["tracking.model"]
-label = "Pretrained Model"
+label = "Pretrained model"
 screen = "tracking"
 control = "tracking.model"
 unit = ""
@@ -871,7 +871,7 @@ lower = ""
 pitfalls = ""
 
 ["tracking.mode"]
-label = "Linking Mode"
+label = "Linking mode"
 screen = "tracking"
 control = "tracking.mode"
 unit = ""
@@ -896,19 +896,19 @@ pitfalls = ""
 # ── Training ───────────────────────────────────────────────────────
 
 ["training.base_model"]
-label = "Base Model"
+label = "Base model"
 screen = "training"
 control = "training.base_model"
 unit = ""
-choices = ["cpsam", "cyto3", "cyto2", "nuclei"]
-plain = "The Cellpose model that training starts from. Your corrected masks teach it your cells."
-when_to_change = "Keep Cellpose-SAM."
+choices = ["cpsam"]
+plain = "The Cellpose model that training starts from. Your corrected masks teach it your cells. Cellpose-SAM is the only base offered."
+when_to_change = "No change is possible in this version."
 raise = ""
 lower = ""
-pitfalls = "Cyto3, Cyto2 and Nuclei fall back to Cellpose-SAM unless their model files have been installed."
+pitfalls = ""
 
 ["training.model_name"]
-label = "Model Name"
+label = "Model name"
 screen = "training"
 control = "training.model_name"
 unit = ""
@@ -931,7 +931,7 @@ lower = "Training takes too long, or the model works on the training images but 
 pitfalls = "About a fifth of the images, and always at least one, are held back to check the model rather than to train it, so use several corrected images."
 
 ["training.learning_rate"]
-label = "Learning Rate"
+label = "Learning rate"
 screen = "training"
 control = "training.learning_rate"
 unit = ""

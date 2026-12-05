@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { Maximize2, Minimize2, Download, Loader2 } from 'lucide-svelte';
+	import { Maximize2, Minimize2, Download } from 'lucide-svelte';
+	import Skeleton from '$lib/ui/Skeleton.svelte';
 	import type { Snippet } from 'svelte';
 
 	let {
@@ -40,7 +41,7 @@
 		await (Plotly as any).relayout(plotEl, {
 			'paper_bgcolor': '#ffffff',
 			'plot_bgcolor': '#ffffff',
-			'title.text': title + (subtitle ? ` — ${subtitle}` : ''),
+			'title.text': title + (subtitle ? `: ${subtitle}` : ''),
 			'title.font': { size: 16, color: '#1E293B', family: 'Inter, system-ui, sans-serif' },
 			'margin.t': 50,
 		});
@@ -99,9 +100,10 @@
 		</div>
 		<div class="card-body">
 			{#if loading}
-				<div class="card-state">
-					<Loader2 size={20} class="spinner" />
-					<span class="font-ui">Loading chart...</span>
+				<!-- The shape of what is coming, not a spinner (static bars, same with reduced motion). -->
+				<div class="card-loading" role="status" aria-busy="true">
+					<span class="cq-visually-hidden">Loading chart…</span>
+					<Skeleton kind="rows" count={10} />
 				</div>
 			{:else if error}
 				<div class="card-state card-error">
@@ -229,13 +231,16 @@
 	.card-error {
 		color: var(--cq-bad);
 	}
-	.chart-card :global(.spinner) {
-		animation: spin 1s linear infinite;
+	.card-loading {
+		min-height: 240px;
+		overflow: hidden;
 	}
-	@keyframes spin {
-		to { transform: rotate(360deg); }
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.chart-card :global(.spinner) { animation: none; }
+	.cq-visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
 </style>

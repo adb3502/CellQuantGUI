@@ -161,7 +161,7 @@
 		white-space: nowrap;
 	}
 	.item.muted {
-		color: var(--cq-faint);
+		color: var(--cq-faint-aa);
 		text-decoration: line-through;
 	}
 	.item.selected {

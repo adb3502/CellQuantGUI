@@ -35,7 +35,7 @@ export const COLOR_PALETTES = {
 			'#10B981', '#EF4444', '#6366F1', '#F97316', '#14B8A6'],
 	},
 	colorblind: {
-		label: 'Colorblind Safe',
+		label: 'Colorblind safe',
 		colors: ['#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2',
 			'#D55E00', '#CC79A7', '#999999', '#882255', '#44AA99'],
 	},

@@ -21,7 +21,7 @@
 	 * and only the visible window in the DOM, so 100 000 lines stay responsive. Messages are
 	 * untrusted text (file and folder names): they are rendered as text only and stay selectable.
 	 */
-	import Tag, { type TagTone } from '$lib/ui/Tag.svelte';
+	import Tag from '$lib/ui/Tag.svelte';
 	import { visibleRange } from '$lib/ui/virtual';
 	import { measureHeight } from '$lib/ui/viewport';
 
@@ -32,7 +32,6 @@
 		'data-testid': testid
 	}: { lines: readonly LogLine[]; label?: string; rowHeight?: number; 'data-testid'?: string } = $props();
 
-	const TONES: Record<string, TagTone> = { info: 'accent', exclude: 'bad', include: 'ok', config: 'warn', action: 'muted' };
 
 	let body: HTMLElement;
 	let scrollTop = $state(0);
@@ -72,7 +71,7 @@
 			{#each shown as l, k (range.start + k)}
 				<div class="row" role="row" aria-rowindex={range.start + k + 2} style:height="{rowHeight}px">
 					<span class="c-time" role="cell">{formatLogTime(l.timestamp)}</span>
-					<span class="c-cat" role="cell"><Tag tone={TONES[l.category] ?? 'muted'}>{l.category}</Tag></span>
+					<span class="c-cat" role="cell"><Tag tone="muted">{l.category}</Tag></span>
 					<span class="c-msg" role="cell" title={l.message}>{l.message}</span>
 				</div>
 			{/each}

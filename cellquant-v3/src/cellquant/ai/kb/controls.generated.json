@@ -162,7 +162,7 @@
  {
   "anchor": "preprocessing.dark_frame_paths",
   "id": "preprocessing.dark_frame_paths",
-  "label": "Dark Frame",
+  "label": "Dark frame",
   "param_id": "preprocessing.dark_frame_paths",
   "route": "/quantification",
   "screen": "quantification"
@@ -170,7 +170,7 @@
  {
   "anchor": "preprocessing.flat_field_paths",
   "id": "preprocessing.flat_field_paths",
-  "label": "Flat Field",
+  "label": "Flat field",
   "param_id": "preprocessing.flat_field_paths",
   "route": "/quantification",
   "screen": "quantification"
@@ -178,7 +178,7 @@
  {
   "anchor": "quantification.background_method",
   "id": "quantification.background_method",
-  "label": "Background Method",
+  "label": "Background method",
   "param_id": "quantification.background_method",
   "route": "/quantification",
   "screen": "quantification"
@@ -186,7 +186,7 @@
  {
   "anchor": "quantification.manual_background_value",
   "id": "quantification.manual_background_value",
-  "label": "Manual Background Value",
+  "label": "Manual background value",
   "param_id": "quantification.manual_background_value",
   "route": "/quantification",
   "screen": "quantification"
@@ -194,7 +194,7 @@
  {
   "anchor": "quantification.negative_control_path",
   "id": "quantification.negative_control_path",
-  "label": "Negative Control Path",
+  "label": "Negative control path",
   "param_id": "quantification.negative_control_path",
   "route": "/quantification",
   "screen": "quantification"
@@ -202,7 +202,7 @@
  {
   "anchor": "quantification.outlier_threshold",
   "id": "quantification.outlier_threshold",
-  "label": "Outlier Threshold (MAD)",
+  "label": "Outlier threshold (MAD)",
   "param_id": "quantification.outlier_threshold",
   "route": "/quantification",
   "screen": "quantification"
@@ -218,7 +218,7 @@
  {
   "anchor": "quantification.qc.enabled",
   "id": "quantification.qc.enabled",
-  "label": "Enable QC Filtering",
+  "label": "Enable QC filtering",
   "param_id": "quantification.qc.enabled",
   "route": "/quantification",
   "screen": "quantification"
@@ -258,7 +258,7 @@
  {
   "anchor": "quantification.qc.remove_border_objects",
   "id": "quantification.qc.remove_border_objects",
-  "label": "Remove Border Objects",
+  "label": "Remove border objects",
   "param_id": "quantification.qc.remove_border_objects",
   "route": "/quantification",
   "screen": "quantification"
@@ -370,7 +370,7 @@
  {
   "anchor": "segmentation.cellprob_threshold",
   "id": "segmentation.cellprob_threshold",
-  "label": "Cell Probability",
+  "label": "Cell probability",
   "param_id": "segmentation.cellprob_threshold",
   "route": "/segmentation",
   "screen": "segmentation"
@@ -386,7 +386,7 @@
  {
   "anchor": "segmentation.flow_threshold",
   "id": "segmentation.flow_threshold",
-  "label": "Flow Threshold",
+  "label": "Flow threshold",
   "param_id": "segmentation.flow_threshold",
   "route": "/segmentation",
   "screen": "segmentation"
@@ -394,7 +394,7 @@
  {
   "anchor": "segmentation.min_size",
   "id": "segmentation.min_size",
-  "label": "Min Cell Size (px)",
+  "label": "Min cell size (px)",
   "param_id": "segmentation.min_size",
   "route": "/segmentation",
   "screen": "segmentation"
@@ -426,7 +426,7 @@
  {
   "anchor": "segmentation.override.min_size",
   "id": "segmentation.override.min_size",
-  "label": "Min Size (this condition)",
+  "label": "Min size (this condition)",
   "param_id": "segmentation.override.min_size",
   "route": "/segmentation",
   "screen": "segmentation"
@@ -450,7 +450,7 @@
  {
   "anchor": "segmentation.override.segmentation_suffixes",
   "id": "segmentation.override.segmentation_suffixes",
-  "label": "Seg Channels (this condition)",
+  "label": "Seg channels (this condition)",
   "param_id": "segmentation.override.segmentation_suffixes",
   "route": "/segmentation",
   "screen": "segmentation"
@@ -474,7 +474,7 @@
  {
   "anchor": "tracking.mode",
   "id": "tracking.mode",
-  "label": "Linking Mode",
+  "label": "Linking mode",
   "param_id": "tracking.mode",
   "route": "/tracking",
   "screen": "tracking"
@@ -482,7 +482,7 @@
  {
   "anchor": "tracking.model",
   "id": "tracking.model",
-  "label": "Pretrained Model",
+  "label": "Pretrained model",
   "param_id": "tracking.model",
   "route": "/tracking",
   "screen": "tracking"
@@ -490,7 +490,7 @@
  {
   "anchor": "training.base_model",
   "id": "training.base_model",
-  "label": "Base Model",
+  "label": "Base model",
   "param_id": "training.base_model",
   "route": "/training",
   "screen": "training"
@@ -498,7 +498,7 @@
  {
   "anchor": "training.learning_rate",
   "id": "training.learning_rate",
-  "label": "Learning Rate",
+  "label": "Learning rate",
   "param_id": "training.learning_rate",
   "route": "/training",
   "screen": "training"
@@ -506,7 +506,7 @@
  {
   "anchor": "training.model_name",
   "id": "training.model_name",
-  "label": "Model Name",
+  "label": "Model name",
   "param_id": "training.model_name",
   "route": "/training",
   "screen": "training"

@@ -77,7 +77,7 @@ SETUP = {"id": "x", "expect": {
 
 def good_run(**changes) -> CaseRun:
     run = CaseRun(
-        answer="DAPI is in the file names, so I set it as the nuclear stain. I also lowered Flow Threshold a "
+        answer="DAPI is in the file names, so I set it as the nuclear stain. I also lowered Flow threshold a "
                "little, because the cells look round.",
         proposals=[
             {"kind": "channel_roles", "channel_roles": [{"suffix": "DAPI", "from": {}, "to": {"role": "nuclear"}}]},

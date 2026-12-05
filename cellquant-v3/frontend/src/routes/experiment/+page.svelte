@@ -375,7 +375,7 @@
 		const hasNuclearChannel = channels.some(c => c.role === 'nuclear' && !c.excluded);
 
 		if (hasMitoMarker && !hasNuclearChannel) {
-			warnings.push('Mitochondrial correction requires a nuclear channel — nuclear signal subtraction will be skipped');
+			warnings.push('Mitochondrial correction needs a nuclear channel. Without one, the nuclear signal is not subtracted.');
 		}
 		channelWarnings = warnings;
 		if (warnings.length > 0) {
@@ -600,7 +600,7 @@
 		<span data-fold><Button icon={RefreshCw} onclick={handleScan} disabled={scanning || !folderPath.trim()}>Rescan</Button></span>
 	{/if}
 	<span class="cq-ctx-grow"></span>
-	<Button variant="primary" icon={ArrowRight} keys="Shift+2" disabled={!hasProject} onclick={() => goto('/segmentation')}>
+	<Button variant={hasProject ? 'primary' : 'default'} icon={ArrowRight} keys="Shift+2" disabled={!hasProject} onclick={() => goto('/segmentation')}>
 		Next: Segment
 	</Button>
 {/snippet}
@@ -776,7 +776,7 @@
 			{/if}
 			{#snippet action()}
 				{#if dt === 'timelapse'}
-					<Button onclick={() => goto('/video')}>Open Video</Button>
+					<Button onclick={() => goto('/video')}>Open video</Button>
 				{/if}
 			{/snippet}
 		</Banner>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { countOf } from '$lib/ui/number';
 	import { onMount, tick } from 'svelte';
 	import { Trash2, Undo2, Check, Copy, Search } from 'lucide-svelte';
 	import {
@@ -158,7 +159,7 @@
 		<Search size={12} aria-hidden="true" />
 		<TextField type="search" label="Search the event log" placeholder="Search messages" value={query} oninput={(v) => (query = v)} data-testid="logs-search" />
 	</span>
-	<span class="ctx-count">{shownLines.length.toLocaleString()} of {$logEntries.length.toLocaleString()} lines</span>
+	<span class="ctx-count">{shownLines.length.toLocaleString()} of {countOf($logEntries.length, 'line')}</span>
 	<span class="ctx-spacer"></span>
 	<Button icon={Copy} onclick={copyShown} disabled={shownLines.length === 0} data-testid="logs-copy">Copy</Button>
 	<CtxItem fold>
@@ -188,7 +189,7 @@
 			</Panel>
 		</DockColumn>
 		<DockColumn id="centre" fill label="Event log">
-			<Panel id="events" title="Event log" meta={`${$logEntries.length.toLocaleString()} events`} data-testid="logs-events">
+			<Panel id="events" title="Event log" meta={countOf($logEntries.length, 'event')} data-testid="logs-events">
 				<PanelState
 					state={shownLines.length ? 'ready' : 'empty'}
 					empty={$logEntries.length
@@ -434,7 +435,7 @@
 	.tags {
 		display: flex;
 		flex-wrap: wrap;
-		gap: var(--cq-s2);
+		gap: var(--cq-s4);
 		padding: var(--cq-s4) 8px;
 	}
 	.toolbar {

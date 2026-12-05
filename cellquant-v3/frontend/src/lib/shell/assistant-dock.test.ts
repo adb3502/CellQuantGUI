@@ -246,10 +246,10 @@ describe('palette entries', () => {
 	it('"Explain this control" names the last control used and opens its notes (works with the assistant off)', async () => {
 		const off = registerAssistantProviders();
 		expect(items('explain')).toEqual([]);
-		setKbParamsForTest([{ id: 'segmentation.flow_threshold', control: 'segmentation.flow_threshold', label: 'Flow Threshold' } as KbParam]);
+		setKbParamsForTest([{ id: 'segmentation.flow_threshold', control: 'segmentation.flow_threshold', label: 'Flow threshold' } as KbParam]);
 		lastControl.set('segmentation.flow_threshold');
 		const [ex] = items('explain');
-		expect(ex.title).toBe('Explain this control: Flow Threshold');
+		expect(ex.title).toBe('Explain this control: Flow threshold');
 		vi.useFakeTimers();
 		ex.run();
 		vi.runAllTimers();

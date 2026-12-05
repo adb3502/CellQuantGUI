@@ -406,7 +406,7 @@
 								{/each}
 							</KeyValue>
 						{:else if selectedCellId > 0}
-							<p class="hint">{cellDataError || 'No data — run quantification first'}</p>
+							<p class="hint">{cellDataError || 'No data yet. Run quantification first.'}</p>
 						{:else}
 							<p class="hint">Click a cell in any heatmap to see its values.</p>
 						{/if}
@@ -479,7 +479,7 @@
 	.colorbar {
 		width: 40px;
 		height: 8px;
-		border-radius: 2px;
+		border-radius: var(--cq-r);
 	}
 	/* Colormap legends are data (the engine's LUTs), not chrome. */
 	.cb-viridis {
