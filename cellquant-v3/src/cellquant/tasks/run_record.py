@@ -10,7 +10,9 @@ output folder layout.
 Writes are atomic and safe with two engine processes sharing a folder: an
 exclusive lock file serialises writers, and the new content goes to an
 exclusively created temp file that replaces the record in one step, so a
-reader never sees a partly written file.
+reader never sees a partly written file. Windows sharing violations (a lock
+name still "delete pending", a reader or a scanner holding the record) are
+waited out, not taken as failures: under load they used to drop entries.
 """
 from __future__ import annotations
 
@@ -37,6 +39,9 @@ def record_path(directory) -> Path:
     return Path(directory) / "results" / RUN_RECORD_FILE
 
 
+_SHARING_RETRY_S = 10.0  # how long a Windows sharing violation is waited out
+
+
 def _acquire(lock: Path) -> bool:
     deadline = time.monotonic() + _LOCK_TIMEOUT_S
     while True:
@@ -52,21 +57,39 @@ def _acquire(lock: Path) -> bool:
                     continue
             except OSError:
                 pass
+        except PermissionError:
+            # Windows: the previous holder has just deleted the lock and a handle on it is still open
+            # (its own, or a scanner's): the name is "delete pending" and creating it is refused
+            # (access denied) for a moment. That is a held lock, not an error.
+            pass
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+
+
+def _retrying(action):
+    """Run ``action()``, waiting out Windows sharing violations (another process, a reader of the
+    record or a virus scanner, holding the file for a moment) for up to _SHARING_RETRY_S."""
+    deadline = time.monotonic() + _SHARING_RETRY_S
+    while True:
+        try:
+            return action()
+        except PermissionError:
             if time.monotonic() > deadline:
-                return False
+                raise
             time.sleep(0.02)
 
 
 def _replace(tmp: str, path: Path) -> None:
     # On Windows a reader holding the file open makes os.replace fail briefly.
-    for attempt in range(50):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 49:
-                raise
-            time.sleep(0.02)
+    _retrying(lambda: os.replace(tmp, path))
+
+
+def _release(lock: Path) -> None:
+    try:
+        _retrying(lock.unlink)
+    except FileNotFoundError:
+        pass
 
 
 def append_run(directory, entry: dict) -> None:
@@ -80,10 +103,11 @@ def append_run(directory, entry: dict) -> None:
         if not _acquire(lock):
             lock = None
             raise TimeoutError(f"{path.name} is locked by another process")
+        raw = _retrying(lambda: path.read_bytes() if path.exists() else b"")
         try:
-            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            data = json.loads(raw.decode("utf-8")) if raw else {}
         except ValueError:
-            data = {"unreadable_earlier_content": path.read_text(encoding="utf-8", errors="replace")}
+            data = {"unreadable_earlier_content": raw.decode("utf-8", errors="replace")}
         if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
             data = {"runs": [], **({"unreadable_earlier_content": data} if data else {})}
         data["runs"].append(entry)
@@ -102,9 +126,9 @@ def append_run(directory, entry: dict) -> None:
                 pass
         if lock is not None:
             try:
-                lock.unlink()
-            except OSError:
-                pass
+                _release(lock)
+            except OSError as exc:  # left behind: the next writer takes it over once stale
+                print(f"[CellQuant] Warning: could not remove {lock.name}: {exc}")
 
 
 # The record grows by a few KB per run; one far larger is not ours and is not

@@ -741,3 +741,51 @@ def test_appends_from_two_processes_are_all_kept(tmp_path):
     runs = json.loads((out / "results" / RUN_RECORD_FILE).read_text(encoding="utf-8"))["runs"]
     assert sorted((r["writer"], r["i"]) for r in runs) == sorted((w, i) for w in "AB" for i in range(25))
     assert not list((out / "results").glob("*.tmp")) and not (out / "results" / (RUN_RECORD_FILE + ".lock")).exists()
+
+
+def test_a_delete_pending_lock_is_waited_for_not_an_error(tmp_path, monkeypatch):
+    """Windows refuses to create a file whose name is still "delete pending" (the previous writer has
+    just removed the lock while a handle on it is open) with access denied: that is a held lock, so the
+    writer waits instead of dropping its entry (it lost entries under load before)."""
+    import json
+
+    from cellquant.tasks import run_record
+
+    real_open = run_record.os.open
+    refusals = {"left": 3}
+
+    def flaky_open(path, flags, *args):
+        if str(path).endswith(".lock") and refusals["left"]:
+            refusals["left"] -= 1
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(run_record.os, "open", flaky_open)
+    run_record.append_run(tmp_path, {"kind": "quantification", "i": 1, "images": {}})
+    assert refusals["left"] == 0
+    runs = json.loads((tmp_path / "results" / run_record.RUN_RECORD_FILE).read_text(encoding="utf-8"))["runs"]
+    assert [r["i"] for r in runs] == [1]
+
+
+def test_a_record_held_open_for_a_moment_is_still_replaced(tmp_path, monkeypatch):
+    """A reader (or a scanner) holding the record makes os.replace and the read fail for a moment; both
+    are retried, so the entry is kept."""
+    import json
+
+    from cellquant.tasks import run_record
+
+    run_record.append_run(tmp_path, {"kind": "quantification", "i": 1, "images": {}})
+    real_replace = run_record.os.replace
+    busy = {"replace": 5}
+
+    def flaky_replace(src, dst):
+        if busy["replace"]:
+            busy["replace"] -= 1
+            raise PermissionError(13, "The process cannot access the file", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(run_record.os, "replace", flaky_replace)
+    run_record.append_run(tmp_path, {"kind": "quantification", "i": 2, "images": {}})
+    runs = json.loads((tmp_path / "results" / run_record.RUN_RECORD_FILE).read_text(encoding="utf-8"))["runs"]
+    assert [r["i"] for r in runs] == [1, 2]
+    assert not list((tmp_path / "results").glob("*.tmp"))
