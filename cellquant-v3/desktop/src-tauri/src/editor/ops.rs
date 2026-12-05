@@ -1350,10 +1350,12 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
     let mut band: Vec<u32> = Vec::new();
     let mut pending: Vec<(TileChange, Arc<LabelTile>)> = Vec::new();
     let mut pending_px = 0usize;
-    // Changed tiles are pinned in memory until saved. Refuse before the pins would pass the label
-    // memory cap, rather than hold more than it (the caller takes back what was written).
+    // Changed tiles are pinned in memory until saved, and the undo record keeps each change's old
+    // and new pixels. Refuse before the two would pass the label memory cap, rather than hold more
+    // than it (the caller takes back what was written): counting the pins alone let a refused 16k
+    // Dilate reach 3.2 GB.
     let room = store.labels.pin_room();
-    let mut pins = 0u64;
+    let mut held = 0u64;
     for ty in 0..rows {
         let (y0, bh) = (ty * TILE, (height - ty * TILE).min(TILE));
         band.resize(width as usize * bh as usize, 0);
@@ -1362,10 +1364,11 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
             let tile = store.labels.tile(0, tx, ty)?;
             let Some(change) = tile_change(&tile, tx, ty, &band, width as usize)? else { continue };
             if !store.labels.is_dirty(tx, ty) {
-                pins += tile.bytes();
-                if pins > room {
-                    return Err(EditorError::Invalid(too_big_message(room)));
-                }
+                held += tile.bytes();
+            }
+            held += (change.old.len() + change.new.len()) as u64 * 4;
+            if held > room {
+                return Err(EditorError::Invalid(too_big_message(room)));
             }
             pending_px += change.old.len();
             pending.push((change, tile));
@@ -1383,7 +1386,7 @@ pub const TOO_BIG: &str = "changes more of this image than the editor can hold u
 
 fn too_big_message(room: u64) -> String {
     format!(
-        "This operation {TOO_BIG} (more than {} MB), so nothing was changed.          Select the cells to change and run it on them.",
+        "This operation {TOO_BIG} (more than {} MB), so nothing was changed. Select the cells to change and run it on them.",
         room / (1024 * 1024)
     )
 }

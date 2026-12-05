@@ -801,6 +801,7 @@ fn a_result_that_would_pin_more_than_the_memory_cap_is_refused_whole() {
     let EditorError::Invalid(message) = &err else { panic!("{err:?}") };
     assert!(message.contains(TOO_BIG) && message.contains("nothing was changed"), "{message}");
     assert!(message.contains("more than 2 MB"), "{message}");
+    assert!(message.contains("nothing was changed. Select the cells"), "one space between sentences: {message}");
     assert_eq!(f.labels(), before, "nothing changed");
     assert_eq!(f.undo_len(), 0);
     assert_eq!(budget.dirty_bytes(), 0, "the tiles written and taken back are no longer pinned");
@@ -810,6 +811,29 @@ fn a_result_that_would_pin_more_than_the_memory_cap_is_refused_whole() {
     let one = f.run(MenuOpKind::Dilate, &[5]).unwrap();
     assert!(one.meta.edit_id > 0);
     assert_eq!(f.labels(), before.dilated(&[5]));
+}
+
+#[test]
+fn the_undo_record_of_a_result_counts_against_the_memory_cap() {
+    // One full tile relabelled: its pin (514 x 514 x 4 bytes, about 1 MB) fits a 2 MiB cap, but the
+    // undo record holds the tile's old and new pixels too (512 x 512 x 8 bytes, 2 MB). Counting only
+    // the pins let a refused 16k Dilate reach 3.2 GB of memory before it was refused.
+    let _g = serial();
+    let before = Labels::new(1100, 600).rect((0, 0, 512, 512), 7).rect((600, 520, 700, 580), 4);
+    let budget = Arc::new(MemBudget::new(2 << 20));
+    let f = fixture_budget(&before, true, false, Arc::clone(&budget));
+    f.on_engine(|e, req| {
+        e.committed_then(req, |m| {
+            let mut out = m.clone();
+            out.px.iter_mut().filter(|p| **p == 7).for_each(|p| *p = 8);
+            out
+        })
+    });
+    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
+    let EditorError::Invalid(message) = &err else { panic!("{err:?}") };
+    assert!(message.contains(TOO_BIG), "{message}");
+    assert_eq!(f.labels(), before, "nothing changed");
+    assert_eq!(budget.dirty_bytes(), 0);
 }
 
 #[test]
