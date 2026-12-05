@@ -1,0 +1,6990 @@
+{
+ "rows": {
+  "four": [
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 0.0,
+    "Red_CTCF": 498.6,
+    "Green_CTCF": 489.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 1805.2179713876699,
+    "Red_CTCF": 709.2,
+    "Green_CTCF": 365.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 901.8293947503807,
+    "Red_CTCF": 648.3,
+    "Green_CTCF": 922.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": null,
+    "ImageSet": "s1",
+    "CellID": 3,
+    "X_CTCF": 981.7732617742738,
+    "Red_CTCF": 644.8,
+    "Green_CTCF": 277.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 895.6901286510839,
+    "Red_CTCF": 823.8,
+    "Green_CTCF": 294.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 1389.1380624709109,
+    "Red_CTCF": 258.9,
+    "Green_CTCF": 377.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 1081.5196519008382,
+    "Red_CTCF": 374.6,
+    "Green_CTCF": 67.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": -15.5,
+    "Red_CTCF": 235.9,
+    "Green_CTCF": 222.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 528.275681882311,
+    "Red_CTCF": 478.4,
+    "Green_CTCF": 728.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 1560.9725408422457,
+    "Red_CTCF": 699.8,
+    "Green_CTCF": 373.7,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 2129.811112054441,
+    "Red_CTCF": 495.6,
+    "Green_CTCF": 278.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 1536.113278611244,
+    "Red_CTCF": 599.2,
+    "Green_CTCF": 145.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 1394.0908576419251,
+    "Red_CTCF": 117.8,
+    "Green_CTCF": 516.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 1952.5300206994327,
+    "Red_CTCF": 529.4,
+    "Green_CTCF": 531.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 2256.2120560732474,
+    "Red_CTCF": 318.6,
+    "Green_CTCF": 451.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 1496.1123341645205,
+    "Red_CTCF": 855.1,
+    "Green_CTCF": 322.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 1526.1793314105075,
+    "Red_CTCF": 677.4,
+    "Green_CTCF": 461.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 2134.348310318529,
+    "Red_CTCF": 689.9,
+    "Green_CTCF": 476.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 1145.3905355258887,
+    "Red_CTCF": 488.4,
+    "Green_CTCF": 263.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 885.2621290618117,
+    "Red_CTCF": 622.6,
+    "Green_CTCF": 524.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 1900.0394702882736,
+    "Red_CTCF": 631.6,
+    "Green_CTCF": -23.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 430.1879938005708,
+    "Red_CTCF": 431.1,
+    "Green_CTCF": 142.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 669.6378731947968,
+    "Red_CTCF": 400.5,
+    "Green_CTCF": 339.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 769.1757758168612,
+    "Red_CTCF": 477.0,
+    "Green_CTCF": 378.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 575.4069635258462,
+    "Red_CTCF": 378.9,
+    "Green_CTCF": 167.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 510.4909912084432,
+    "Red_CTCF": 381.1,
+    "Green_CTCF": 465.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 941.0663760305067,
+    "Red_CTCF": 443.3,
+    "Green_CTCF": 611.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 1327.772820854921,
+    "Red_CTCF": 354.3,
+    "Green_CTCF": 490.2,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 844.8048998050845,
+    "Red_CTCF": 653.3,
+    "Green_CTCF": 444.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 688.7787709332275,
+    "Red_CTCF": 180.8,
+    "Green_CTCF": 565.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": null,
+    "Red_CTCF": 664.7,
+    "Green_CTCF": 480.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 1421.2680035688136,
+    "Red_CTCF": 374.9,
+    "Green_CTCF": 171.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 1992.5610995596808,
+    "Red_CTCF": 390.8,
+    "Green_CTCF": 359.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 2431.9754353328517,
+    "Red_CTCF": 229.8,
+    "Green_CTCF": 658.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 3,
+    "X_CTCF": 1475.1668445340797,
+    "Red_CTCF": 471.2,
+    "Green_CTCF": 172.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 1157.3668361807156,
+    "Red_CTCF": 450.5,
+    "Green_CTCF": 412.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 1841.56160900176,
+    "Red_CTCF": 538.3,
+    "Green_CTCF": 322.2,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 1769.278735025703,
+    "Red_CTCF": 393.2,
+    "Green_CTCF": 220.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": 2487.0040174059395,
+    "Red_CTCF": 518.8,
+    "Green_CTCF": 197.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 958.6026395575534,
+    "Red_CTCF": 863.9,
+    "Green_CTCF": 420.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 811.8616818681584,
+    "Red_CTCF": 581.8,
+    "Green_CTCF": 463.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 567.3581878732828,
+    "Red_CTCF": 385.3,
+    "Green_CTCF": 461.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 1194.1269236172006,
+    "Red_CTCF": 690.6,
+    "Green_CTCF": 110.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 1402.088868326753,
+    "Red_CTCF": 474.2,
+    "Green_CTCF": 342.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 844.7838153657907,
+    "Red_CTCF": 618.8,
+    "Green_CTCF": 469.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 1976.0508212034147,
+    "Red_CTCF": 622.5,
+    "Green_CTCF": 589.4,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 1577.1370710887047,
+    "Red_CTCF": 421.8,
+    "Green_CTCF": 534.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 1459.0595436214799,
+    "Red_CTCF": 113.9,
+    "Green_CTCF": 566.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 1333.1230199934098,
+    "Red_CTCF": 430.5,
+    "Green_CTCF": 619.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 1663.808604099037,
+    "Red_CTCF": 610.3,
+    "Green_CTCF": 564.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 666.3431856519707,
+    "Red_CTCF": 424.0,
+    "Green_CTCF": 237.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 1451.2327268884064,
+    "Red_CTCF": 587.8,
+    "Green_CTCF": 411.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 767.8595029354433,
+    "Red_CTCF": 695.9,
+    "Green_CTCF": 257.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 1789.1684703627902,
+    "Red_CTCF": 391.2,
+    "Green_CTCF": -76.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 1408.8452408408773,
+    "Red_CTCF": 746.3,
+    "Green_CTCF": 63.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 2128.777790653197,
+    "Red_CTCF": 824.4,
+    "Green_CTCF": 817.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 1306.4506784232958,
+    "Red_CTCF": 715.8,
+    "Green_CTCF": 176.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 1545.9561501505214,
+    "Red_CTCF": 733.1,
+    "Green_CTCF": -48.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 1786.1804913384485,
+    "Red_CTCF": 719.4,
+    "Green_CTCF": 283.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 1096.8410261737708,
+    "Red_CTCF": 950.9,
+    "Green_CTCF": 704.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 1978.5763850877117,
+    "Red_CTCF": 537.2,
+    "Green_CTCF": 391.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": 1493.2480608092883,
+    "Red_CTCF": 500.4,
+    "Green_CTCF": 481.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 1501.7489182220233,
+    "Red_CTCF": 620.6,
+    "Green_CTCF": 345.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 2857.2110572425395,
+    "Red_CTCF": 318.4,
+    "Green_CTCF": 383.4,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 2357.1332788138902,
+    "Red_CTCF": 189.4,
+    "Green_CTCF": 653.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 3,
+    "X_CTCF": 1723.1523363095348,
+    "Red_CTCF": 323.6,
+    "Green_CTCF": 559.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 2382.4949567981876,
+    "Red_CTCF": 574.5,
+    "Green_CTCF": 382.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 3062.609840401213,
+    "Red_CTCF": 594.6,
+    "Green_CTCF": 578.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 3787.990177778123,
+    "Red_CTCF": 192.7,
+    "Green_CTCF": 614.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": 986.0332811587816,
+    "Red_CTCF": 123.3,
+    "Green_CTCF": 356.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 2634.301605697907,
+    "Red_CTCF": 436.8,
+    "Green_CTCF": 454.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 1769.978741517766,
+    "Red_CTCF": 462.4,
+    "Green_CTCF": 450.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 1228.5638359635464,
+    "Red_CTCF": 490.2,
+    "Green_CTCF": 266.3,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 3038.5708615091307,
+    "Red_CTCF": 634.3,
+    "Green_CTCF": 630.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 1109.3970291743165,
+    "Red_CTCF": 745.8,
+    "Green_CTCF": 366.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 2305.482620688887,
+    "Red_CTCF": 546.2,
+    "Green_CTCF": 276.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 3093.363612566461,
+    "Red_CTCF": 622.5,
+    "Green_CTCF": 64.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 969.1306300207281,
+    "Red_CTCF": 281.0,
+    "Green_CTCF": 146.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 1628.2481983562607,
+    "Red_CTCF": 264.7,
+    "Green_CTCF": 705.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 1088.5266897455115,
+    "Red_CTCF": 547.2,
+    "Green_CTCF": 172.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 2026.1419982679954,
+    "Red_CTCF": 632.9,
+    "Green_CTCF": 485.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 3367.807369502112,
+    "Red_CTCF": 645.2,
+    "Green_CTCF": 326.6,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 4128.583045363945,
+    "Red_CTCF": 618.5,
+    "Green_CTCF": 502.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 833.3817220735909,
+    "Red_CTCF": 656.8,
+    "Green_CTCF": 520.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 1389.7642766664271,
+    "Red_CTCF": 662.0,
+    "Green_CTCF": 244.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 1972.8223276973974,
+    "Red_CTCF": 149.6,
+    "Green_CTCF": 341.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 1241.3510811275967,
+    "Red_CTCF": 353.2,
+    "Green_CTCF": 419.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 778.2210347908947,
+    "Red_CTCF": 591.0,
+    "Green_CTCF": 422.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 1181.2447013096428,
+    "Red_CTCF": 619.3,
+    "Green_CTCF": 394.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 1041.9234018250938,
+    "Red_CTCF": 197.6,
+    "Green_CTCF": 337.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 966.7840010372875,
+    "Red_CTCF": 734.6,
+    "Green_CTCF": 525.9,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 781.8656712227538,
+    "Red_CTCF": 412.2,
+    "Green_CTCF": 663.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Oligomycin",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": 1224.6070446694937,
+    "Red_CTCF": 453.5,
+    "Green_CTCF": 508.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 2079.2785375114267,
+    "Red_CTCF": 554.8,
+    "Green_CTCF": 252.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 1974.9428312449504,
+    "Red_CTCF": 649.9,
+    "Green_CTCF": 479.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 1290.7816942594939,
+    "Red_CTCF": 213.4,
+    "Green_CTCF": 412.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 3,
+    "X_CTCF": 1776.676280667917,
+    "Red_CTCF": 698.0,
+    "Green_CTCF": 492.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 3496.6119876470666,
+    "Red_CTCF": 515.5,
+    "Green_CTCF": 769.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 1999.6883128956529,
+    "Red_CTCF": 345.8,
+    "Green_CTCF": 357.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 1213.2900276836508,
+    "Red_CTCF": 444.9,
+    "Green_CTCF": 397.7,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": 3680.2907248923475,
+    "Red_CTCF": 62.8,
+    "Green_CTCF": 222.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 2667.9777568409354,
+    "Red_CTCF": 370.5,
+    "Green_CTCF": 342.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 3470.405152993967,
+    "Red_CTCF": 536.4,
+    "Green_CTCF": 286.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 2814.297421358378,
+    "Red_CTCF": 358.2,
+    "Green_CTCF": 720.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 1896.876523946658,
+    "Red_CTCF": 434.4,
+    "Green_CTCF": 460.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 5747.711790911824,
+    "Red_CTCF": 470.6,
+    "Green_CTCF": 285.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 9459.987704908484,
+    "Red_CTCF": 509.7,
+    "Green_CTCF": 785.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 2437.3039826567847,
+    "Red_CTCF": 704.1,
+    "Green_CTCF": 134.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 2612.8234600457686,
+    "Red_CTCF": 495.0,
+    "Green_CTCF": 572.3,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 4296.247630452166,
+    "Red_CTCF": 448.0,
+    "Green_CTCF": 603.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 2428.146730443998,
+    "Red_CTCF": 607.7,
+    "Green_CTCF": 514.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 3037.5252803387875,
+    "Red_CTCF": 915.3,
+    "Green_CTCF": 347.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 2942.711391629018,
+    "Red_CTCF": 431.5,
+    "Green_CTCF": 374.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 3654.8316541723248,
+    "Red_CTCF": 602.6,
+    "Green_CTCF": 331.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 2650.5743907929586,
+    "Red_CTCF": 184.5,
+    "Green_CTCF": 557.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 3794.350956174848,
+    "Red_CTCF": 769.1,
+    "Green_CTCF": -65.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 2221.080465079423,
+    "Red_CTCF": 631.9,
+    "Green_CTCF": 297.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 2995.3729444150213,
+    "Red_CTCF": 766.6,
+    "Green_CTCF": 430.4,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 1117.014047453179,
+    "Red_CTCF": 488.2,
+    "Green_CTCF": 283.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 1471.0406936245784,
+    "Red_CTCF": 291.4,
+    "Green_CTCF": 36.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 3612.1916628111435,
+    "Red_CTCF": 677.2,
+    "Green_CTCF": 351.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 2074.8514738465797,
+    "Red_CTCF": 650.7,
+    "Green_CTCF": 249.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 3313.202688712998,
+    "Red_CTCF": 326.6,
+    "Green_CTCF": 560.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "Rotenone",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": 3263.7832667987677,
+    "Red_CTCF": 205.4,
+    "Green_CTCF": 679.5,
+    "is_outlier_X": false
+   }
+  ],
+  "two": [
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 0.0,
+    "Red_CTCF": 498.6,
+    "Green_CTCF": 489.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 1805.2179713876699,
+    "Red_CTCF": 709.2,
+    "Green_CTCF": 365.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 901.8293947503807,
+    "Red_CTCF": 648.3,
+    "Green_CTCF": 922.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 895.6901286510839,
+    "Red_CTCF": 823.8,
+    "Green_CTCF": 294.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 1389.1380624709109,
+    "Red_CTCF": 258.9,
+    "Green_CTCF": 377.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 1081.5196519008382,
+    "Red_CTCF": 374.6,
+    "Green_CTCF": 67.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": -15.5,
+    "Red_CTCF": 235.9,
+    "Green_CTCF": 222.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 528.275681882311,
+    "Red_CTCF": 478.4,
+    "Green_CTCF": 728.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 1560.9725408422457,
+    "Red_CTCF": 699.8,
+    "Green_CTCF": 373.7,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 2129.811112054441,
+    "Red_CTCF": 495.6,
+    "Green_CTCF": 278.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 1536.113278611244,
+    "Red_CTCF": 599.2,
+    "Green_CTCF": 145.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 1394.0908576419251,
+    "Red_CTCF": 117.8,
+    "Green_CTCF": 516.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 1952.5300206994327,
+    "Red_CTCF": 529.4,
+    "Green_CTCF": 531.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 2256.2120560732474,
+    "Red_CTCF": 318.6,
+    "Green_CTCF": 451.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 1496.1123341645205,
+    "Red_CTCF": 855.1,
+    "Green_CTCF": 322.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 1526.1793314105075,
+    "Red_CTCF": 677.4,
+    "Green_CTCF": 461.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 2134.348310318529,
+    "Red_CTCF": 689.9,
+    "Green_CTCF": 476.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 1145.3905355258887,
+    "Red_CTCF": 488.4,
+    "Green_CTCF": 263.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 885.2621290618117,
+    "Red_CTCF": 622.6,
+    "Green_CTCF": 524.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 1900.0394702882736,
+    "Red_CTCF": 631.6,
+    "Green_CTCF": -23.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 430.1879938005708,
+    "Red_CTCF": 431.1,
+    "Green_CTCF": 142.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 669.6378731947968,
+    "Red_CTCF": 400.5,
+    "Green_CTCF": 339.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 769.1757758168612,
+    "Red_CTCF": 477.0,
+    "Green_CTCF": 378.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 575.4069635258462,
+    "Red_CTCF": 378.9,
+    "Green_CTCF": 167.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 510.4909912084432,
+    "Red_CTCF": 381.1,
+    "Green_CTCF": 465.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 941.0663760305067,
+    "Red_CTCF": 443.3,
+    "Green_CTCF": 611.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 1327.772820854921,
+    "Red_CTCF": 354.3,
+    "Green_CTCF": 490.2,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 844.8048998050845,
+    "Red_CTCF": 653.3,
+    "Green_CTCF": 444.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 688.7787709332275,
+    "Red_CTCF": 180.8,
+    "Green_CTCF": 565.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "DMSO",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": null,
+    "Red_CTCF": 664.7,
+    "Green_CTCF": 480.9,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 0,
+    "X_CTCF": 1421.2680035688136,
+    "Red_CTCF": 374.9,
+    "Green_CTCF": 171.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 1,
+    "X_CTCF": 1992.5610995596808,
+    "Red_CTCF": 390.8,
+    "Green_CTCF": 359.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 2,
+    "X_CTCF": 2431.9754353328517,
+    "Red_CTCF": 229.8,
+    "Green_CTCF": 658.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 3,
+    "X_CTCF": 1475.1668445340797,
+    "Red_CTCF": 471.2,
+    "Green_CTCF": 172.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 4,
+    "X_CTCF": 1157.3668361807156,
+    "Red_CTCF": 450.5,
+    "Green_CTCF": 412.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 5,
+    "X_CTCF": 1841.56160900176,
+    "Red_CTCF": 538.3,
+    "Green_CTCF": 322.2,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 6,
+    "X_CTCF": 1769.278735025703,
+    "Red_CTCF": 393.2,
+    "Green_CTCF": 220.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 7,
+    "X_CTCF": 2487.0040174059395,
+    "Red_CTCF": 518.8,
+    "Green_CTCF": 197.7,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s1",
+    "CellID": 8,
+    "X_CTCF": 958.6026395575534,
+    "Red_CTCF": 863.9,
+    "Green_CTCF": 420.2,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 0,
+    "X_CTCF": 811.8616818681584,
+    "Red_CTCF": 581.8,
+    "Green_CTCF": 463.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 1,
+    "X_CTCF": 567.3581878732828,
+    "Red_CTCF": 385.3,
+    "Green_CTCF": 461.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 2,
+    "X_CTCF": 1194.1269236172006,
+    "Red_CTCF": 690.6,
+    "Green_CTCF": 110.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 3,
+    "X_CTCF": 1402.088868326753,
+    "Red_CTCF": 474.2,
+    "Green_CTCF": 342.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 4,
+    "X_CTCF": 844.7838153657907,
+    "Red_CTCF": 618.8,
+    "Green_CTCF": 469.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 5,
+    "X_CTCF": 1976.0508212034147,
+    "Red_CTCF": 622.5,
+    "Green_CTCF": 589.4,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 6,
+    "X_CTCF": 1577.1370710887047,
+    "Red_CTCF": 421.8,
+    "Green_CTCF": 534.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 7,
+    "X_CTCF": 1459.0595436214799,
+    "Red_CTCF": 113.9,
+    "Green_CTCF": 566.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 8,
+    "X_CTCF": 1333.1230199934098,
+    "Red_CTCF": 430.5,
+    "Green_CTCF": 619.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 9,
+    "X_CTCF": 1663.808604099037,
+    "Red_CTCF": 610.3,
+    "Green_CTCF": 564.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 10,
+    "X_CTCF": 666.3431856519707,
+    "Red_CTCF": 424.0,
+    "Green_CTCF": 237.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s2",
+    "CellID": 11,
+    "X_CTCF": 1451.2327268884064,
+    "Red_CTCF": 587.8,
+    "Green_CTCF": 411.6,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 0,
+    "X_CTCF": 767.8595029354433,
+    "Red_CTCF": 695.9,
+    "Green_CTCF": 257.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 1,
+    "X_CTCF": 1789.1684703627902,
+    "Red_CTCF": 391.2,
+    "Green_CTCF": -76.3,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 2,
+    "X_CTCF": 1408.8452408408773,
+    "Red_CTCF": 746.3,
+    "Green_CTCF": 63.8,
+    "is_outlier_X": true
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 3,
+    "X_CTCF": 2128.777790653197,
+    "Red_CTCF": 824.4,
+    "Green_CTCF": 817.8,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 4,
+    "X_CTCF": 1306.4506784232958,
+    "Red_CTCF": 715.8,
+    "Green_CTCF": 176.5,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 5,
+    "X_CTCF": 1545.9561501505214,
+    "Red_CTCF": 733.1,
+    "Green_CTCF": -48.4,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 6,
+    "X_CTCF": 1786.1804913384485,
+    "Red_CTCF": 719.4,
+    "Green_CTCF": 283.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 7,
+    "X_CTCF": 1096.8410261737708,
+    "Red_CTCF": 950.9,
+    "Green_CTCF": 704.1,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 8,
+    "X_CTCF": 1978.5763850877117,
+    "Red_CTCF": 537.2,
+    "Green_CTCF": 391.0,
+    "is_outlier_X": false
+   },
+   {
+    "Condition": "FCCP",
+    "ImageSet": "s3",
+    "CellID": 9,
+    "X_CTCF": 1493.2480608092883,
+    "Red_CTCF": 500.4,
+    "Green_CTCF": 481.6,
+    "is_outlier_X": false
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "four, defaults",
+   "rows": "four",
+   "request": {
+    "measurement": {
+     "column": "X_CTCF",
+     "numerator": null,
+     "denominator": null
+    },
+    "exclude_zeros": false,
+    "positive_only": false,
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni"
+   },
+   "cells": [
+    [
+     "DMSO",
+     "s1",
+     0.0,
+     0
+    ],
+    [
+     "DMSO",
+     "s1",
+     1805.2179713876699,
+     1
+    ],
+    [
+     "DMSO",
+     "s1",
+     901.8293947503807,
+     2
+    ],
+    [
+     "DMSO",
+     "s1",
+     895.6901286510839,
+     4
+    ],
+    [
+     "DMSO",
+     "s1",
+     1389.1380624709109,
+     5
+    ],
+    [
+     "DMSO",
+     "s1",
+     1081.5196519008382,
+     6
+    ],
+    [
+     "DMSO",
+     "s1",
+     -15.5,
+     7
+    ],
+    [
+     "DMSO",
+     "s1",
+     528.275681882311,
+     8
+    ],
+    [
+     "DMSO",
+     "s2",
+     1560.9725408422457,
+     9
+    ],
+    [
+     "DMSO",
+     "s2",
+     2129.811112054441,
+     10
+    ],
+    [
+     "DMSO",
+     "s2",
+     1536.113278611244,
+     11
+    ],
+    [
+     "DMSO",
+     "s2",
+     1394.0908576419251,
+     12
+    ],
+    [
+     "DMSO",
+     "s2",
+     1952.5300206994327,
+     13
+    ],
+    [
+     "DMSO",
+     "s2",
+     2256.2120560732474,
+     14
+    ],
+    [
+     "DMSO",
+     "s2",
+     1496.1123341645205,
+     15
+    ],
+    [
+     "DMSO",
+     "s2",
+     1526.1793314105075,
+     16
+    ],
+    [
+     "DMSO",
+     "s2",
+     2134.348310318529,
+     17
+    ],
+    [
+     "DMSO",
+     "s2",
+     1145.3905355258887,
+     18
+    ],
+    [
+     "DMSO",
+     "s2",
+     885.2621290618117,
+     19
+    ],
+    [
+     "DMSO",
+     "s2",
+     1900.0394702882736,
+     20
+    ],
+    [
+     "DMSO",
+     "s3",
+     430.1879938005708,
+     21
+    ],
+    [
+     "DMSO",
+     "s3",
+     669.6378731947968,
+     22
+    ],
+    [
+     "DMSO",
+     "s3",
+     769.1757758168612,
+     23
+    ],
+    [
+     "DMSO",
+     "s3",
+     575.4069635258462,
+     24
+    ],
+    [
+     "DMSO",
+     "s3",
+     510.4909912084432,
+     25
+    ],
+    [
+     "DMSO",
+     "s3",
+     941.0663760305067,
+     26
+    ],
+    [
+     "DMSO",
+     "s3",
+     1327.772820854921,
+     27
+    ],
+    [
+     "DMSO",
+     "s3",
+     844.8048998050845,
+     28
+    ],
+    [
+     "DMSO",
+     "s3",
+     688.7787709332275,
+     29
+    ],
+    [
+     "FCCP",
+     "s1",
+     1421.2680035688136,
+     31
+    ],
+    [
+     "FCCP",
+     "s1",
+     1992.5610995596808,
+     32
+    ],
+    [
+     "FCCP",
+     "s1",
+     2431.9754353328517,
+     33
+    ],
+    [
+     "FCCP",
+     "s1",
+     1475.1668445340797,
+     34
+    ],
+    [
+     "FCCP",
+     "s1",
+     1157.3668361807156,
+     35
+    ],
+    [
+     "FCCP",
+     "s1",
+     1841.56160900176,
+     36
+    ],
+    [
+     "FCCP",
+     "s1",
+     1769.278735025703,
+     37
+    ],
+    [
+     "FCCP",
+     "s1",
+     2487.0040174059395,
+     38
+    ],
+    [
+     "FCCP",
+     "s1",
+     958.6026395575534,
+     39
+    ],
+    [
+     "FCCP",
+     "s2",
+     811.8616818681584,
+     40
+    ],
+    [
+     "FCCP",
+     "s2",
+     567.3581878732828,
+     41
+    ],
+    [
+     "FCCP",
+     "s2",
+     1194.1269236172006,
+     42
+    ],
+    [
+     "FCCP",
+     "s2",
+     1402.088868326753,
+     43
+    ],
+    [
+     "FCCP",
+     "s2",
+     844.7838153657907,
+     44
+    ],
+    [
+     "FCCP",
+     "s2",
+     1976.0508212034147,
+     45
+    ],
+    [
+     "FCCP",
+     "s2",
+     1577.1370710887047,
+     46
+    ],
+    [
+     "FCCP",
+     "s2",
+     1459.0595436214799,
+     47
+    ],
+    [
+     "FCCP",
+     "s2",
+     1333.1230199934098,
+     48
+    ],
+    [
+     "FCCP",
+     "s2",
+     1663.808604099037,
+     49
+    ],
+    [
+     "FCCP",
+     "s2",
+     666.3431856519707,
+     50
+    ],
+    [
+     "FCCP",
+     "s2",
+     1451.2327268884064,
+     51
+    ],
+    [
+     "FCCP",
+     "s3",
+     767.8595029354433,
+     52
+    ],
+    [
+     "FCCP",
+     "s3",
+     1789.1684703627902,
+     53
+    ],
+    [
+     "FCCP",
+     "s3",
+     1408.8452408408773,
+     54
+    ],
+    [
+     "FCCP",
+     "s3",
+     2128.777790653197,
+     55
+    ],
+    [
+     "FCCP",
+     "s3",
+     1306.4506784232958,
+     56
+    ],
+    [
+     "FCCP",
+     "s3",
+     1545.9561501505214,
+     57
+    ],
+    [
+     "FCCP",
+     "s3",
+     1786.1804913384485,
+     58
+    ],
+    [
+     "FCCP",
+     "s3",
+     1096.8410261737708,
+     59
+    ],
+    [
+     "FCCP",
+     "s3",
+     1978.5763850877117,
+     60
+    ],
+    [
+     "FCCP",
+     "s3",
+     1493.2480608092883,
+     61
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1501.7489182220233,
+     62
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2857.2110572425395,
+     63
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2357.1332788138902,
+     64
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1723.1523363095348,
+     65
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2382.4949567981876,
+     66
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3062.609840401213,
+     67
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3787.990177778123,
+     68
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     986.0332811587816,
+     69
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2634.301605697907,
+     70
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1769.978741517766,
+     71
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1228.5638359635464,
+     72
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3038.5708615091307,
+     73
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1109.3970291743165,
+     74
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2305.482620688887,
+     75
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3093.363612566461,
+     76
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     969.1306300207281,
+     77
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1628.2481983562607,
+     78
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1088.5266897455115,
+     79
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2026.1419982679954,
+     80
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3367.807369502112,
+     81
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     4128.583045363945,
+     82
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     833.3817220735909,
+     83
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1389.7642766664271,
+     84
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1972.8223276973974,
+     85
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1241.3510811275967,
+     86
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     778.2210347908947,
+     87
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1181.2447013096428,
+     88
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1041.9234018250938,
+     89
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     966.7840010372875,
+     90
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     781.8656712227538,
+     91
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1224.6070446694937,
+     92
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2079.2785375114267,
+     93
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1974.9428312449504,
+     94
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1290.7816942594939,
+     95
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1776.676280667917,
+     96
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3496.6119876470666,
+     97
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1999.6883128956529,
+     98
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1213.2900276836508,
+     99
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3680.2907248923475,
+     100
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2667.9777568409354,
+     101
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3470.405152993967,
+     102
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2814.297421358378,
+     103
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1896.876523946658,
+     104
+    ],
+    [
+     "Rotenone",
+     "s2",
+     5747.711790911824,
+     105
+    ],
+    [
+     "Rotenone",
+     "s2",
+     9459.987704908484,
+     106
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2437.3039826567847,
+     107
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2612.8234600457686,
+     108
+    ],
+    [
+     "Rotenone",
+     "s2",
+     4296.247630452166,
+     109
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2428.146730443998,
+     110
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3037.5252803387875,
+     111
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2942.711391629018,
+     112
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3654.8316541723248,
+     113
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2650.5743907929586,
+     114
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3794.350956174848,
+     115
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2221.080465079423,
+     116
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2995.3729444150213,
+     117
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1117.014047453179,
+     118
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1471.0406936245784,
+     119
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3612.1916628111435,
+     120
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2074.8514738465797,
+     121
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3313.202688712998,
+     122
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3263.7832667987677,
+     123
+    ]
+   ],
+   "result": {
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni",
+    "n_cells": 122,
+    "n_fields": 12,
+    "summary": [
+     {
+      "condition": "DMSO",
+      "n_cells": 29,
+      "n_fields": 3,
+      "cells": {
+       "n": 29,
+       "mean": 1146.915701134673,
+       "sd": 620.1102401412619,
+       "sem": 115.15158075008448,
+       "median": 1081.5196519008382,
+       "q1": 688.7787709332275,
+       "q3": 1536.113278611244,
+       "iqr": 847.3345076780164,
+       "ci95_low": 911.0383807371882,
+       "ci95_high": 1382.793021532158,
+       "cv_percent": 54.067638931769
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1045.3604807869015,
+       "sd": 448.23813059162654,
+       "sem": 258.7904053581302,
+       "median": 898.7597617007323,
+       "q1": 793.7692663169798,
+       "q3": 1223.6513357137385,
+       "iqr": 429.88206939675865,
+       "ci95_low": -68.12476326022738,
+       "ci95_high": 2158.84572483403,
+       "cv_percent": 42.87880963839503
+      }
+     },
+     {
+      "condition": "FCCP",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1476.8923698883889,
+       "sd": 485.5865740386441,
+       "sem": 87.21392329035757,
+       "median": 1459.0595436214799,
+       "q1": 1175.746879898958,
+       "q3": 1787.6744808506194,
+       "iqr": 611.9276009516614,
+       "ci95_low": 1298.7777765465225,
+       "ci95_high": 1655.0069632302552,
+       "cv_percent": 32.878941210546074
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1552.1622615552296,
+       "sd": 202.80626359454854,
+       "sem": 117.0902508796548,
+       "median": 1519.6021054799048,
+       "q1": 1443.6040248199931,
+       "q3": 1644.440420252804,
+       "iqr": 200.83639543281083,
+       "ci95_low": 1048.3635739808335,
+       "ci95_high": 2055.9609491296255,
+       "cv_percent": 13.066047836476935
+      }
+     },
+     {
+      "condition": "Oligomycin",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1885.7559789522272,
+       "sd": 956.9306574077631,
+       "sem": 171.86981974240157,
+       "median": 1628.2481983562607,
+       "q1": 1098.961859459914,
+       "q3": 2508.398281248047,
+       "iqr": 1409.4364217881332,
+       "ci95_low": 1534.7509800228618,
+       "ci95_high": 2236.7609778815927,
+       "cv_percent": 50.74520076237316
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1797.3797927528121,
+       "sd": 641.4094372696726,
+       "sem": 370.3179112684119,
+       "median": 1898.0603698928808,
+       "q1": 1504.8222107301244,
+       "q3": 2140.277663345534,
+       "iqr": 635.4554526154097,
+       "ci95_low": 204.03042095866067,
+       "ci95_high": 3390.7291645469636,
+       "cv_percent": 35.68580440571825
+      }
+     },
+     {
+      "condition": "Rotenone",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 2951.350627974552,
+       "sd": 1565.870472528031,
+       "sem": 281.2386391532058,
+       "median": 2667.9777568409354,
+       "q1": 2037.2698933711163,
+       "q3": 3483.508570320517,
+       "iqr": 1446.2386769494005,
+       "ci95_low": 2376.984701584317,
+       "ci95_high": 3525.716554364787,
+       "cv_percent": 53.05606381315168
+      },
+      "fields": {
+       "n": 3,
+       "mean": 2604.2601054945153,
+       "sd": 530.2024371375609,
+       "sem": 306.11251980636644,
+       "median": 2822.97366760399,
+       "q1": 2411.3309902498213,
+       "q3": 2906.5460017939467,
+       "iqr": 495.21501154412545,
+       "ci95_low": 1287.1642365391665,
+       "ci95_high": 3921.3559744498643,
+       "cv_percent": 20.3590430932352
+      }
+     }
+    ],
+    "levels": {
+     "cells": {
+      "unit": "cell",
+      "default": "nonparametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 41.36538710433513,
+        "df": 3,
+        "p": 5.4704271174214535e-09,
+        "effect_name": "epsilon-squared",
+        "effect": 0.3418627033416126,
+        "smallest_p": null,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted",
+       "adjustment": "Bonferroni",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 1.6297502503723895,
+         "df": null,
+         "p": 0.1031542922244633,
+         "p_adjusted": 0.3094628766733899,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.30589543937708563,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 2.879732773369996,
+         "df": null,
+         "p": 0.003980123657611474,
+         "p_adjusted": 0.011940370972834423,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.45717463848720796,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 6.16358516429591,
+         "df": null,
+         "p": 7.111610189664252e-10,
+         "p_adjusted": 2.1334830568992754e-09,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.835372636262514,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 13.421810906444165,
+        "df": 3.0,
+        "df2": 62.1534455339991,
+        "p": 7.417112936017978e-07,
+        "effect_name": "eta-squared",
+        "effect": 0.3210277086646713,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.2725966127262287,
+         "df": 118.0,
+         "p": null,
+         "p_adjusted": 0.43775508469093094,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.5872298138570621,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 2.8494306535293106,
+         "df": 118.0,
+         "p": null,
+         "p_adjusted": 0.014214244431046241,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.8981166986812482,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 6.959030723154641,
+         "df": 118.0,
+         "p": null,
+         "p_adjusted": 6.167318877814409e-10,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.4770472541632071,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     },
+     "fields": {
+      "unit": "field",
+      "default": "parametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 7.205128205128204,
+        "df": 3,
+        "p": 0.06563922151138182,
+        "effect_name": "epsilon-squared",
+        "effect": 0.6550116550116549,
+        "smallest_p": 0.015564397458593152,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted",
+       "adjustment": "Bonferroni",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 0.792593923901217,
+         "df": null,
+         "p": 0.42801444993475524,
+         "p_adjusted": 1.0,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.5555555555555556,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 1.3587324409735149,
+         "df": null,
+         "p": 0.17423138824802498,
+         "p_adjusted": 0.5226941647440749,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.7777777777777777,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 2.60423717853257,
+         "df": null,
+         "p": 0.009207901182984923,
+         "p_adjusted": 0.02762370354895477,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 1.0,
+         "smallest_p": null
+        }
+       ],
+       "notes": [
+        "With these numbers of fields, the Kruskal-Wallis test cannot give a P value below 0.016.",
+        "Dunn's test rests on a normal approximation, which is rough with fewer than 5 fields in a condition; treat its P values as approximate."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 3.9475929801692033,
+        "df": 3.0,
+        "df2": 3.9843990123811377,
+        "p": 0.1093633579651444,
+        "effect_name": "eta-squared",
+        "effect": 0.6704695286121856,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.2841276271590067,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.4735052911750738,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.1623652548908545,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.9054565538197554,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.20922736095185823,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.0844101987933812,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 3.949919183433058,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.010745685377562708,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 2.533583698248314,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     }
+    },
+    "has_replicates": false,
+    "replicate_note": "These results record conditions, fields of view and cells only, with no column for independent experiments or biological replicates, so no replicate-level statistics are given.",
+    "caution": "Cells from the same field of view are not independent samples: they share one dish, one staining and one image. Counting every cell as a separate sample makes P values far smaller than the experiment supports (pseudoreplication). Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, P values from independent experiments.",
+    "measurement": "X_CTCF",
+    "filters": {
+     "exclude_zeros": false,
+     "positive_only": false
+    }
+   }
+  },
+  {
+   "name": "four, no zeros, log axis",
+   "rows": "four",
+   "request": {
+    "measurement": {
+     "column": "X_CTCF",
+     "numerator": null,
+     "denominator": null
+    },
+    "exclude_zeros": true,
+    "positive_only": true,
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni"
+   },
+   "cells": [
+    [
+     "DMSO",
+     "s1",
+     1805.2179713876699,
+     1
+    ],
+    [
+     "DMSO",
+     "s1",
+     901.8293947503807,
+     2
+    ],
+    [
+     "DMSO",
+     "s1",
+     895.6901286510839,
+     4
+    ],
+    [
+     "DMSO",
+     "s1",
+     1389.1380624709109,
+     5
+    ],
+    [
+     "DMSO",
+     "s1",
+     1081.5196519008382,
+     6
+    ],
+    [
+     "DMSO",
+     "s1",
+     528.275681882311,
+     8
+    ],
+    [
+     "DMSO",
+     "s2",
+     1560.9725408422457,
+     9
+    ],
+    [
+     "DMSO",
+     "s2",
+     2129.811112054441,
+     10
+    ],
+    [
+     "DMSO",
+     "s2",
+     1536.113278611244,
+     11
+    ],
+    [
+     "DMSO",
+     "s2",
+     1394.0908576419251,
+     12
+    ],
+    [
+     "DMSO",
+     "s2",
+     1952.5300206994327,
+     13
+    ],
+    [
+     "DMSO",
+     "s2",
+     2256.2120560732474,
+     14
+    ],
+    [
+     "DMSO",
+     "s2",
+     1496.1123341645205,
+     15
+    ],
+    [
+     "DMSO",
+     "s2",
+     1526.1793314105075,
+     16
+    ],
+    [
+     "DMSO",
+     "s2",
+     2134.348310318529,
+     17
+    ],
+    [
+     "DMSO",
+     "s2",
+     1145.3905355258887,
+     18
+    ],
+    [
+     "DMSO",
+     "s2",
+     885.2621290618117,
+     19
+    ],
+    [
+     "DMSO",
+     "s2",
+     1900.0394702882736,
+     20
+    ],
+    [
+     "DMSO",
+     "s3",
+     430.1879938005708,
+     21
+    ],
+    [
+     "DMSO",
+     "s3",
+     669.6378731947968,
+     22
+    ],
+    [
+     "DMSO",
+     "s3",
+     769.1757758168612,
+     23
+    ],
+    [
+     "DMSO",
+     "s3",
+     575.4069635258462,
+     24
+    ],
+    [
+     "DMSO",
+     "s3",
+     510.4909912084432,
+     25
+    ],
+    [
+     "DMSO",
+     "s3",
+     941.0663760305067,
+     26
+    ],
+    [
+     "DMSO",
+     "s3",
+     1327.772820854921,
+     27
+    ],
+    [
+     "DMSO",
+     "s3",
+     844.8048998050845,
+     28
+    ],
+    [
+     "DMSO",
+     "s3",
+     688.7787709332275,
+     29
+    ],
+    [
+     "FCCP",
+     "s1",
+     1421.2680035688136,
+     31
+    ],
+    [
+     "FCCP",
+     "s1",
+     1992.5610995596808,
+     32
+    ],
+    [
+     "FCCP",
+     "s1",
+     2431.9754353328517,
+     33
+    ],
+    [
+     "FCCP",
+     "s1",
+     1475.1668445340797,
+     34
+    ],
+    [
+     "FCCP",
+     "s1",
+     1157.3668361807156,
+     35
+    ],
+    [
+     "FCCP",
+     "s1",
+     1841.56160900176,
+     36
+    ],
+    [
+     "FCCP",
+     "s1",
+     1769.278735025703,
+     37
+    ],
+    [
+     "FCCP",
+     "s1",
+     2487.0040174059395,
+     38
+    ],
+    [
+     "FCCP",
+     "s1",
+     958.6026395575534,
+     39
+    ],
+    [
+     "FCCP",
+     "s2",
+     811.8616818681584,
+     40
+    ],
+    [
+     "FCCP",
+     "s2",
+     567.3581878732828,
+     41
+    ],
+    [
+     "FCCP",
+     "s2",
+     1194.1269236172006,
+     42
+    ],
+    [
+     "FCCP",
+     "s2",
+     1402.088868326753,
+     43
+    ],
+    [
+     "FCCP",
+     "s2",
+     844.7838153657907,
+     44
+    ],
+    [
+     "FCCP",
+     "s2",
+     1976.0508212034147,
+     45
+    ],
+    [
+     "FCCP",
+     "s2",
+     1577.1370710887047,
+     46
+    ],
+    [
+     "FCCP",
+     "s2",
+     1459.0595436214799,
+     47
+    ],
+    [
+     "FCCP",
+     "s2",
+     1333.1230199934098,
+     48
+    ],
+    [
+     "FCCP",
+     "s2",
+     1663.808604099037,
+     49
+    ],
+    [
+     "FCCP",
+     "s2",
+     666.3431856519707,
+     50
+    ],
+    [
+     "FCCP",
+     "s2",
+     1451.2327268884064,
+     51
+    ],
+    [
+     "FCCP",
+     "s3",
+     767.8595029354433,
+     52
+    ],
+    [
+     "FCCP",
+     "s3",
+     1789.1684703627902,
+     53
+    ],
+    [
+     "FCCP",
+     "s3",
+     1408.8452408408773,
+     54
+    ],
+    [
+     "FCCP",
+     "s3",
+     2128.777790653197,
+     55
+    ],
+    [
+     "FCCP",
+     "s3",
+     1306.4506784232958,
+     56
+    ],
+    [
+     "FCCP",
+     "s3",
+     1545.9561501505214,
+     57
+    ],
+    [
+     "FCCP",
+     "s3",
+     1786.1804913384485,
+     58
+    ],
+    [
+     "FCCP",
+     "s3",
+     1096.8410261737708,
+     59
+    ],
+    [
+     "FCCP",
+     "s3",
+     1978.5763850877117,
+     60
+    ],
+    [
+     "FCCP",
+     "s3",
+     1493.2480608092883,
+     61
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1501.7489182220233,
+     62
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2857.2110572425395,
+     63
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2357.1332788138902,
+     64
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1723.1523363095348,
+     65
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2382.4949567981876,
+     66
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3062.609840401213,
+     67
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3787.990177778123,
+     68
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     986.0332811587816,
+     69
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2634.301605697907,
+     70
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1769.978741517766,
+     71
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1228.5638359635464,
+     72
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3038.5708615091307,
+     73
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1109.3970291743165,
+     74
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2305.482620688887,
+     75
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3093.363612566461,
+     76
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     969.1306300207281,
+     77
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1628.2481983562607,
+     78
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1088.5266897455115,
+     79
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2026.1419982679954,
+     80
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3367.807369502112,
+     81
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     4128.583045363945,
+     82
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     833.3817220735909,
+     83
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1389.7642766664271,
+     84
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1972.8223276973974,
+     85
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1241.3510811275967,
+     86
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     778.2210347908947,
+     87
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1181.2447013096428,
+     88
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1041.9234018250938,
+     89
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     966.7840010372875,
+     90
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     781.8656712227538,
+     91
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1224.6070446694937,
+     92
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2079.2785375114267,
+     93
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1974.9428312449504,
+     94
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1290.7816942594939,
+     95
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1776.676280667917,
+     96
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3496.6119876470666,
+     97
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1999.6883128956529,
+     98
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1213.2900276836508,
+     99
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3680.2907248923475,
+     100
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2667.9777568409354,
+     101
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3470.405152993967,
+     102
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2814.297421358378,
+     103
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1896.876523946658,
+     104
+    ],
+    [
+     "Rotenone",
+     "s2",
+     5747.711790911824,
+     105
+    ],
+    [
+     "Rotenone",
+     "s2",
+     9459.987704908484,
+     106
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2437.3039826567847,
+     107
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2612.8234600457686,
+     108
+    ],
+    [
+     "Rotenone",
+     "s2",
+     4296.247630452166,
+     109
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2428.146730443998,
+     110
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3037.5252803387875,
+     111
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2942.711391629018,
+     112
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3654.8316541723248,
+     113
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2650.5743907929586,
+     114
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3794.350956174848,
+     115
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2221.080465079423,
+     116
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2995.3729444150213,
+     117
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1117.014047453179,
+     118
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1471.0406936245784,
+     119
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3612.1916628111435,
+     120
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2074.8514738465797,
+     121
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3313.202688712998,
+     122
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3263.7832667987677,
+     123
+    ]
+   ],
+   "result": {
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni",
+    "n_cells": 120,
+    "n_fields": 12,
+    "summary": [
+     {
+      "condition": "DMSO",
+      "n_cells": 27,
+      "n_fields": 3,
+      "cells": {
+       "n": 27,
+       "mean": 1232.4464938113156,
+       "sd": 551.3229908014514,
+       "sem": 106.1021590498825,
+       "median": 1145.3905355258887,
+       "q1": 806.9903378109728,
+       "q3": 1548.5429097267447,
+       "iqr": 741.5525719157719,
+       "ci95_low": 1014.3503823807137,
+       "ci95_high": 1450.5426052419175,
+       "cv_percent": 44.73403052951178
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1076.3320679951937,
+       "sd": 436.08917492979754,
+       "sem": 251.77620253640043,
+       "median": 991.6745233256095,
+       "q1": 840.2266471294186,
+       "q3": 1270.108716526177,
+       "iqr": 429.8820693967584,
+       "ci95_low": -6.9734971340030825,
+       "ci95_high": 2159.6376331243905,
+       "cv_percent": 40.51622987895078
+      }
+     },
+     {
+      "condition": "FCCP",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1476.8923698883889,
+       "sd": 485.5865740386441,
+       "sem": 87.21392329035757,
+       "median": 1459.0595436214799,
+       "q1": 1175.746879898958,
+       "q3": 1787.6744808506194,
+       "iqr": 611.9276009516614,
+       "ci95_low": 1298.7777765465225,
+       "ci95_high": 1655.0069632302552,
+       "cv_percent": 32.878941210546074
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1552.1622615552296,
+       "sd": 202.80626359454854,
+       "sem": 117.0902508796548,
+       "median": 1519.6021054799048,
+       "q1": 1443.6040248199931,
+       "q3": 1644.440420252804,
+       "iqr": 200.83639543281083,
+       "ci95_low": 1048.3635739808335,
+       "ci95_high": 2055.9609491296255,
+       "cv_percent": 13.066047836476935
+      }
+     },
+     {
+      "condition": "Oligomycin",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1885.7559789522272,
+       "sd": 956.9306574077631,
+       "sem": 171.86981974240157,
+       "median": 1628.2481983562607,
+       "q1": 1098.961859459914,
+       "q3": 2508.398281248047,
+       "iqr": 1409.4364217881332,
+       "ci95_low": 1534.7509800228618,
+       "ci95_high": 2236.7609778815927,
+       "cv_percent": 50.74520076237316
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1797.3797927528121,
+       "sd": 641.4094372696726,
+       "sem": 370.3179112684119,
+       "median": 1898.0603698928808,
+       "q1": 1504.8222107301244,
+       "q3": 2140.277663345534,
+       "iqr": 635.4554526154097,
+       "ci95_low": 204.03042095866067,
+       "ci95_high": 3390.7291645469636,
+       "cv_percent": 35.68580440571825
+      }
+     },
+     {
+      "condition": "Rotenone",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 2951.350627974552,
+       "sd": 1565.870472528031,
+       "sem": 281.2386391532058,
+       "median": 2667.9777568409354,
+       "q1": 2037.2698933711163,
+       "q3": 3483.508570320517,
+       "iqr": 1446.2386769494005,
+       "ci95_low": 2376.984701584317,
+       "ci95_high": 3525.716554364787,
+       "cv_percent": 53.05606381315168
+      },
+      "fields": {
+       "n": 3,
+       "mean": 2604.2601054945153,
+       "sd": 530.2024371375609,
+       "sem": 306.11251980636644,
+       "median": 2822.97366760399,
+       "q1": 2411.3309902498213,
+       "q3": 2906.5460017939467,
+       "iqr": 495.21501154412545,
+       "ci95_low": 1287.1642365391665,
+       "ci95_high": 3921.3559744498643,
+       "cv_percent": 20.3590430932352
+      }
+     }
+    ],
+    "levels": {
+     "cells": {
+      "unit": "cell",
+      "default": "nonparametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 38.90306584910695,
+        "df": 3,
+        "p": 1.819702384696752e-08,
+        "effect_name": "epsilon-squared",
+        "effect": 0.32691651974039454,
+        "smallest_p": null,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted",
+       "adjustment": "Bonferroni",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 1.3410321889984127,
+         "df": null,
+         "p": 0.17991000187471828,
+         "p_adjusted": 0.5397300056241549,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.2544802867383513,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 2.5881216677342405,
+         "df": null,
+         "p": 0.009650088883385309,
+         "p_adjusted": 0.028950266650155924,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.4169653524492234,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 5.864373688141923,
+         "df": null,
+         "p": 4.508311325994736e-09,
+         "p_adjusted": 1.3524933977984208e-08,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.8231780167264038,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 12.403782678817137,
+        "df": 3.0,
+        "df2": 61.463214715191505,
+        "p": 1.916527564918599e-06,
+        "effect_name": "eta-squared",
+        "effect": 0.3088731672252188,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 0.9285790566134586,
+         "df": 116.0,
+         "p": null,
+         "p_adjusted": 0.6671551649291088,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.4663176498735468,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 2.4817334418744568,
+         "df": 116.0,
+         "p": null,
+         "p_adjusted": 0.03812805191364488,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.8109274185934898,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 27,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 6.529618764388615,
+         "df": 116.0,
+         "p": null,
+         "p_adjusted": 5.446217254956309e-09,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.4059928987962675,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     },
+     "fields": {
+      "unit": "field",
+      "default": "parametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 7.205128205128204,
+        "df": 3,
+        "p": 0.06563922151138182,
+        "effect_name": "epsilon-squared",
+        "effect": 0.6550116550116549,
+        "smallest_p": 0.015564397458593152,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted",
+       "adjustment": "Bonferroni",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 0.792593923901217,
+         "df": null,
+         "p": 0.42801444993475524,
+         "p_adjusted": 1.0,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.5555555555555556,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 1.3587324409735149,
+         "df": null,
+         "p": 0.17423138824802498,
+         "p_adjusted": 0.5226941647440749,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 0.7777777777777777,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 2.60423717853257,
+         "df": null,
+         "p": 0.009207901182984923,
+         "p_adjusted": 0.02762370354895477,
+         "adjustment": "Bonferroni",
+         "effect_name": "rank-biserial r",
+         "effect": 1.0,
+         "smallest_p": null
+        }
+       ],
+       "notes": [
+        "With these numbers of fields, the Kruskal-Wallis test cannot give a P value below 0.016.",
+        "Dunn's test rests on a normal approximation, which is rough with fewer than 5 fields in a condition; treat its P values as approximate."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 3.883018888798817,
+        "df": 3.0,
+        "df2": 3.9935550518127823,
+        "p": 0.11168372288785906,
+        "effect_name": "eta-squared",
+        "effect": 0.6653953544597042,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.2126425530152947,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.5142361505700079,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.116388474710285,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.837573919498716,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.23020551760792018,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 1.0489926255088993,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 3.893890260209082,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.011610230727903237,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 2.5113924695368173,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     }
+    },
+    "has_replicates": false,
+    "replicate_note": "These results record conditions, fields of view and cells only, with no column for independent experiments or biological replicates, so no replicate-level statistics are given.",
+    "caution": "Cells from the same field of view are not independent samples: they share one dish, one staining and one image. Counting every cell as a separate sample makes P values far smaller than the experiment supports (pseudoreplication). Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, P values from independent experiments.",
+    "measurement": "X_CTCF",
+    "filters": {
+     "exclude_zeros": true,
+     "positive_only": true
+    }
+   }
+  },
+  {
+   "name": "four, JC-1 ratio, Holm, field means",
+   "rows": "four",
+   "request": {
+    "measurement": {
+     "column": null,
+     "numerator": "Red_CTCF",
+     "denominator": "Green_CTCF"
+    },
+    "exclude_zeros": false,
+    "positive_only": false,
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "mean",
+    "adjust": "holm"
+   },
+   "cells": [
+    [
+     "DMSO",
+     "s1",
+     1.0179665169456922,
+     0
+    ],
+    [
+     "DMSO",
+     "s1",
+     1.9392945036915505,
+     1
+    ],
+    [
+     "DMSO",
+     "s1",
+     0.7028404163052905,
+     2
+    ],
+    [
+     "DMSO",
+     "s1",
+     2.7991845056065237,
+     4
+    ],
+    [
+     "DMSO",
+     "s1",
+     0.6852832186341979,
+     5
+    ],
+    [
+     "DMSO",
+     "s1",
+     5.5910447761194035,
+     6
+    ],
+    [
+     "DMSO",
+     "s1",
+     1.0616561656165617,
+     7
+    ],
+    [
+     "DMSO",
+     "s1",
+     0.6563314583619152,
+     8
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.8726251003478727,
+     9
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.780812073302192,
+     10
+    ],
+    [
+     "DMSO",
+     "s2",
+     4.115384615384616,
+     11
+    ],
+    [
+     "DMSO",
+     "s2",
+     0.22825033908157333,
+     12
+    ],
+    [
+     "DMSO",
+     "s2",
+     0.9956742523979687,
+     13
+    ],
+    [
+     "DMSO",
+     "s2",
+     0.7059605583868823,
+     14
+    ],
+    [
+     "DMSO",
+     "s2",
+     2.6539416511483553,
+     15
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.4690956408588158,
+     16
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.4484568549233676,
+     17
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.8514025777103864,
+     18
+    ],
+    [
+     "DMSO",
+     "s2",
+     1.1870352716873214,
+     19
+    ],
+    [
+     "DMSO",
+     "s3",
+     3.0316455696202538,
+     21
+    ],
+    [
+     "DMSO",
+     "s3",
+     1.1807193396226416,
+     22
+    ],
+    [
+     "DMSO",
+     "s3",
+     1.260904044409199,
+     23
+    ],
+    [
+     "DMSO",
+     "s3",
+     2.2675044883303412,
+     24
+    ],
+    [
+     "DMSO",
+     "s3",
+     0.8183379858277862,
+     25
+    ],
+    [
+     "DMSO",
+     "s3",
+     0.7254131893307151,
+     26
+    ],
+    [
+     "DMSO",
+     "s3",
+     0.7227662178702571,
+     27
+    ],
+    [
+     "DMSO",
+     "s3",
+     1.4684198696336255,
+     28
+    ],
+    [
+     "DMSO",
+     "s3",
+     0.31966053748231965,
+     29
+    ],
+    [
+     "DMSO",
+     "s3",
+     1.3822000415886881,
+     30
+    ],
+    [
+     "FCCP",
+     "s1",
+     2.18600583090379,
+     31
+    ],
+    [
+     "FCCP",
+     "s1",
+     1.0870653685674547,
+     32
+    ],
+    [
+     "FCCP",
+     "s1",
+     0.3490809661248671,
+     33
+    ],
+    [
+     "FCCP",
+     "s1",
+     2.7315942028985507,
+     34
+    ],
+    [
+     "FCCP",
+     "s1",
+     1.092121212121212,
+     35
+    ],
+    [
+     "FCCP",
+     "s1",
+     1.670701427684668,
+     36
+    ],
+    [
+     "FCCP",
+     "s1",
+     1.7840290381125226,
+     37
+    ],
+    [
+     "FCCP",
+     "s1",
+     2.624178047546788,
+     38
+    ],
+    [
+     "FCCP",
+     "s1",
+     2.055925749643027,
+     39
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.256316130425394,
+     40
+    ],
+    [
+     "FCCP",
+     "s2",
+     0.8343438718059766,
+     41
+    ],
+    [
+     "FCCP",
+     "s2",
+     6.232851985559567,
+     42
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.385334501898919,
+     43
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.3191217224472391,
+     44
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.0561588055649813,
+     45
+    ],
+    [
+     "FCCP",
+     "s2",
+     0.7891487371375118,
+     46
+    ],
+    [
+     "FCCP",
+     "s2",
+     0.20113014303372773,
+     47
+    ],
+    [
+     "FCCP",
+     "s2",
+     0.695027445915402,
+     48
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.0805594900849858,
+     49
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.7890295358649788,
+     50
+    ],
+    [
+     "FCCP",
+     "s2",
+     1.4280855199222544,
+     51
+    ],
+    [
+     "FCCP",
+     "s3",
+     2.703574203574204,
+     52
+    ],
+    [
+     "FCCP",
+     "s3",
+     11.697492163009404,
+     54
+    ],
+    [
+     "FCCP",
+     "s3",
+     1.008070432868672,
+     55
+    ],
+    [
+     "FCCP",
+     "s3",
+     4.055524079320113,
+     56
+    ],
+    [
+     "FCCP",
+     "s3",
+     2.542049469964664,
+     58
+    ],
+    [
+     "FCCP",
+     "s3",
+     1.3505183922738246,
+     59
+    ],
+    [
+     "FCCP",
+     "s3",
+     1.373913043478261,
+     60
+    ],
+    [
+     "FCCP",
+     "s3",
+     1.0390365448504983,
+     61
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1.794160161896502,
+     62
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.8304642670839854,
+     63
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.28991275065054345,
+     64
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.5786838340486409,
+     65
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1.5011758557616932,
+     66
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1.028186062597268,
+     67
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.3133842901284762,
+     68
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.34615384615384615,
+     69
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     0.9621145374449339,
+     70
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.025732031943212,
+     71
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.8407810739767179,
+     72
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.0065058711520152,
+     73
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2.034369885433715,
+     74
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.9782687432089823,
+     75
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     9.606481481481483,
+     76
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.91286589516678,
+     77
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     0.37540774358247053,
+     78
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3.1813953488372095,
+     79
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.302531385058654,
+     80
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.9755052051439068,
+     81
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1.231335855066693,
+     82
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1.2618635926993276,
+     83
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     2.705353494074377,
+     84
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     0.43793911007025754,
+     85
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     0.8411526553941415,
+     86
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1.3974934972806812,
+     87
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1.5706314988587369,
+     88
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     0.5858286391935962,
+     89
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1.3968435063700324,
+     90
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     0.6213445884835695,
+     91
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     0.8925408384176343,
+     92
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2.2015873015873013,
+     93
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1.3562186978297162,
+     94
+    ],
+    [
+     "Rotenone",
+     "s1",
+     0.5177098495875788,
+     95
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1.4178346536664634,
+     96
+    ],
+    [
+     "Rotenone",
+     "s1",
+     0.6703511053315995,
+     97
+    ],
+    [
+     "Rotenone",
+     "s1",
+     0.9680851063829787,
+     98
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1.1186824239376414,
+     99
+    ],
+    [
+     "Rotenone",
+     "s1",
+     0.2819937135159407,
+     100
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1.0827001753360608,
+     101
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1.8742138364779874,
+     102
+    ],
+    [
+     "Rotenone",
+     "s2",
+     0.4975,
+     103
+    ],
+    [
+     "Rotenone",
+     "s2",
+     0.9427083333333333,
+     104
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1.6477591036414565,
+     105
+    ],
+    [
+     "Rotenone",
+     "s2",
+     0.6485557959027867,
+     106
+    ],
+    [
+     "Rotenone",
+     "s2",
+     5.238839285714286,
+     107
+    ],
+    [
+     "Rotenone",
+     "s2",
+     0.8649309802551111,
+     108
+    ],
+    [
+     "Rotenone",
+     "s2",
+     0.7427055702917771,
+     109
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1.1804584304584307,
+     110
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2.631684876365727,
+     111
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1.1534349104517507,
+     112
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1.8188952610926652,
+     113
+    ],
+    [
+     "Rotenone",
+     "s3",
+     0.33111988513998564,
+     114
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2.1218938885157823,
+     116
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1.7811338289962826,
+     117
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1.7202255109231852,
+     118
+    ],
+    [
+     "Rotenone",
+     "s3",
+     7.983561643835616,
+     119
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1.927148548662493,
+     120
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2.613253012048193,
+     121
+    ],
+    [
+     "Rotenone",
+     "s3",
+     0.5831101589001965,
+     122
+    ],
+    [
+     "Rotenone",
+     "s3",
+     0.30228108903605594,
+     123
+    ]
+   ],
+   "result": {
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "mean",
+    "adjust": "holm",
+    "n_cells": 119,
+    "n_fields": 12,
+    "summary": [
+     {
+      "condition": "DMSO",
+      "n_cells": 29,
+      "n_fields": 3,
+      "cells": {
+       "n": 29,
+       "mean": 1.5841314406974594,
+       "sd": 1.1670387908043613,
+       "sem": 0.2167136629241536,
+       "median": 1.260904044409199,
+       "q1": 0.7254131893307151,
+       "q3": 1.8726251003478727,
+       "iqr": 1.1472119110171577,
+       "ci95_low": 1.1402136258390159,
+       "ci95_high": 2.028049255555903,
+       "cv_percent": 73.67057813653007
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1.5962930149720702,
+       "sd": 0.25149049906153975,
+       "sem": 0.14519810733181332,
+       "median": 1.6644217213844863,
+       "q1": 1.4910894248780344,
+       "q3": 1.7355609582723142,
+       "iqr": 0.24447153339427974,
+       "ci95_low": 0.9715559821063883,
+       "ci95_high": 2.2210300478377523,
+       "cv_percent": 15.754657616286067
+      }
+     },
+     {
+      "condition": "FCCP",
+      "n_cells": 29,
+      "n_fields": 3,
+      "cells": {
+       "n": 29,
+       "mean": 2.0488961400897745,
+       "sd": 2.2070600652299963,
+       "sem": 0.40984076518995033,
+       "median": 1.373913043478261,
+       "q1": 1.0561588055649813,
+       "q3": 2.18600583090379,
+       "iqr": 1.1298470253388087,
+       "ci95_low": 1.2093753896758521,
+       "ci95_high": 2.888416890503697,
+       "cv_percent": 107.71947011102729
+      },
+      "fields": {
+       "n": 3,
+       "mean": 2.15268456967984,
+       "sd": 0.9322731705345393,
+       "sem": 0.5382481659663821,
+       "median": 1.7311890937336534,
+       "q1": 1.6183907089360323,
+       "q3": 2.4762306924505544,
+       "iqr": 0.8578399835145221,
+       "ci95_low": -0.16321037089805568,
+       "ci95_high": 4.468579510257736,
+       "cv_percent": 43.30746750663951
+      }
+     },
+     {
+      "condition": "Oligomycin",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1.5105292756987123,
+       "sd": 1.6591549127665346,
+       "sem": 0.29799301921664084,
+       "median": 1.231335855066693,
+       "q1": 0.7259044277837774,
+       "q3": 1.81747061793661,
+       "iqr": 1.0915661901528326,
+       "ci95_low": 0.9019463403825213,
+       "ci95_high": 2.119112211014903,
+       "cv_percent": 109.83930860916772
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1.4365745657245512,
+       "sd": 0.7557710535543575,
+       "sem": 0.4363446212153354,
+       "median": 1.1710991420842354,
+       "q1": 1.0102293269180005,
+       "q3": 1.7301820927109444,
+       "iqr": 0.7199527657929439,
+       "ci95_low": -0.4408648098591066,
+       "ci95_high": 3.3140139413082093,
+       "cv_percent": 52.60924643846639
+      }
+     },
+     {
+      "condition": "Rotenone",
+      "n_cells": 30,
+      "n_fields": 3,
+      "cells": {
+       "n": 30,
+       "mean": 1.6073525659072794,
+       "sd": 1.5568539840418267,
+       "sem": 0.2842413486004988,
+       "median": 1.1669466704550908,
+       "q1": 0.6884397215716439,
+       "q3": 1.8603841926316569,
+       "iqr": 1.171944471060013,
+       "ci95_low": 1.026013734229764,
+       "ci95_high": 2.188691397584795,
+       "cv_percent": 96.85827596654575
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1.607783532637854,
+       "sd": 0.5415997789590834,
+       "sem": 0.31269277817506863,
+       "median": 1.6034738653321092,
+       "q1": 1.3359126563980146,
+       "q3": 1.8774995752248207,
+       "iqr": 0.5415869188268061,
+       "ci95_low": 0.2623750970499521,
+       "ci95_high": 2.953191968225756,
+       "cv_percent": 33.68611308454521
+      }
+     }
+    ],
+    "levels": {
+     "cells": {
+      "unit": "cell",
+      "default": "nonparametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 2.3916413818029127,
+        "df": 3,
+        "p": 0.4951924734837386,
+        "effect_name": "epsilon-squared",
+        "effect": 0.020268147303414516,
+        "smallest_p": null,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Holm-adjusted",
+       "adjustment": "Holm",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 29,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 0.7574702823407544,
+         "df": null,
+         "p": 0.44876816339290126,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": 0.11771700356718195,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": -0.6794995364198769,
+         "df": null,
+         "p": 0.4968214012607375,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": -0.0923248053392659,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 30,
+         "n_reference": 29,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": -0.42249148072618753,
+         "df": null,
+         "p": 0.6726663177192277,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": -0.07586206896551728,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 0.4100411195974926,
+        "df": 3.0,
+        "df2": 62.590502028176964,
+        "p": 0.7463345161883905,
+        "effect_name": "eta-squared",
+        "effect": 0.01581092134505901,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 29,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.048881391415427,
+         "df": 115.0,
+         "p": null,
+         "p_adjusted": 0.5896301490807153,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.25972256278079037,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": -0.16885116248330143,
+         "df": 115.0,
+         "p": null,
+         "p_adjusted": 0.9965519371671774,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": -0.05035411878060338,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 30,
+         "n_reference": 29,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 0.05284770422718946,
+         "df": 115.0,
+         "p": null,
+         "p_adjusted": 0.9998921519082533,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.01661395080638766,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     },
+     "fields": {
+      "unit": "field",
+      "default": "parametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 1.3589743589743648,
+        "df": 3,
+        "p": 0.7151789046875239,
+        "effect_name": "epsilon-squared",
+        "effect": 0.12354312354312408,
+        "smallest_p": 0.015564397458593152,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": "Dunn's multiple comparisons test against DMSO, Holm-adjusted",
+       "adjustment": "Holm",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": 0.566138517072298,
+         "df": null,
+         "p": 0.5712996214994485,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": 0.33333333333333326,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": -0.566138517072298,
+         "df": null,
+         "p": 0.5712996214994485,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": -0.33333333333333337,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunn's test",
+         "method": "normal approximation, tie-corrected",
+         "statistic_name": "z",
+         "statistic": -0.22645540682891926,
+         "df": null,
+         "p": 0.8208472385419283,
+         "p_adjusted": 1.0,
+         "adjustment": "Holm",
+         "effect_name": "rank-biserial r",
+         "effect": -0.11111111111111116,
+         "smallest_p": null
+        }
+       ],
+       "notes": [
+        "With these numbers of fields, the Kruskal-Wallis test cannot give a P value below 0.016.",
+        "Dunn's test rests on a normal approximation, which is rough with fewer than 5 fields in a condition; treat its P values as approximate."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 0.29427263114209395,
+        "df": 3.0,
+        "df2": 3.931488670425908,
+        "p": 0.8286695498087714,
+        "effect_name": "eta-squared",
+        "effect": 0.1968250452673934,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": "Dunnett's multiple comparisons test against DMSO",
+       "adjustment": "Dunnett",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 1.0167029564022603,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.6333224353158399,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.6501879894849376,
+         "smallest_p": null
+        },
+        {
+         "condition": "Oligomycin",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": -0.29185601069596767,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.9821191347921395,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": -0.22626416161464355,
+         "smallest_p": null
+        },
+        {
+         "condition": "Rotenone",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Dunnett's test",
+         "method": "pooled variance, exact multivariate t probability",
+         "statistic_name": "t",
+         "statistic": 0.020996801950976203,
+         "df": 8.0,
+         "p": null,
+         "p_adjusted": 0.999992752090728,
+         "adjustment": "Dunnett",
+         "effect_name": "Hedges' g",
+         "effect": 0.021712883820093145,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     }
+    },
+    "has_replicates": false,
+    "replicate_note": "These results record conditions, fields of view and cells only, with no column for independent experiments or biological replicates, so no replicate-level statistics are given.",
+    "caution": "Cells from the same field of view are not independent samples: they share one dish, one staining and one image. Counting every cell as a separate sample makes P values far smaller than the experiment supports (pseudoreplication). Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, P values from independent experiments.",
+    "measurement": "Red_CTCF / Green_CTCF",
+    "filters": {
+     "exclude_zeros": false,
+     "positive_only": false
+    }
+   }
+  },
+  {
+   "name": "four, no reference",
+   "rows": "four",
+   "request": {
+    "measurement": {
+     "column": "X_CTCF",
+     "numerator": null,
+     "denominator": null
+    },
+    "exclude_zeros": false,
+    "positive_only": false,
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": null,
+    "field_value": "median",
+    "adjust": "bonferroni"
+   },
+   "cells": [
+    [
+     "DMSO",
+     "s1",
+     0.0,
+     0
+    ],
+    [
+     "DMSO",
+     "s1",
+     1805.2179713876699,
+     1
+    ],
+    [
+     "DMSO",
+     "s1",
+     901.8293947503807,
+     2
+    ],
+    [
+     "DMSO",
+     "s1",
+     895.6901286510839,
+     4
+    ],
+    [
+     "DMSO",
+     "s1",
+     1389.1380624709109,
+     5
+    ],
+    [
+     "DMSO",
+     "s1",
+     1081.5196519008382,
+     6
+    ],
+    [
+     "DMSO",
+     "s1",
+     -15.5,
+     7
+    ],
+    [
+     "DMSO",
+     "s1",
+     528.275681882311,
+     8
+    ],
+    [
+     "DMSO",
+     "s2",
+     1560.9725408422457,
+     9
+    ],
+    [
+     "DMSO",
+     "s2",
+     2129.811112054441,
+     10
+    ],
+    [
+     "DMSO",
+     "s2",
+     1536.113278611244,
+     11
+    ],
+    [
+     "DMSO",
+     "s2",
+     1394.0908576419251,
+     12
+    ],
+    [
+     "DMSO",
+     "s2",
+     1952.5300206994327,
+     13
+    ],
+    [
+     "DMSO",
+     "s2",
+     2256.2120560732474,
+     14
+    ],
+    [
+     "DMSO",
+     "s2",
+     1496.1123341645205,
+     15
+    ],
+    [
+     "DMSO",
+     "s2",
+     1526.1793314105075,
+     16
+    ],
+    [
+     "DMSO",
+     "s2",
+     2134.348310318529,
+     17
+    ],
+    [
+     "DMSO",
+     "s2",
+     1145.3905355258887,
+     18
+    ],
+    [
+     "DMSO",
+     "s2",
+     885.2621290618117,
+     19
+    ],
+    [
+     "DMSO",
+     "s2",
+     1900.0394702882736,
+     20
+    ],
+    [
+     "DMSO",
+     "s3",
+     430.1879938005708,
+     21
+    ],
+    [
+     "DMSO",
+     "s3",
+     669.6378731947968,
+     22
+    ],
+    [
+     "DMSO",
+     "s3",
+     769.1757758168612,
+     23
+    ],
+    [
+     "DMSO",
+     "s3",
+     575.4069635258462,
+     24
+    ],
+    [
+     "DMSO",
+     "s3",
+     510.4909912084432,
+     25
+    ],
+    [
+     "DMSO",
+     "s3",
+     941.0663760305067,
+     26
+    ],
+    [
+     "DMSO",
+     "s3",
+     1327.772820854921,
+     27
+    ],
+    [
+     "DMSO",
+     "s3",
+     844.8048998050845,
+     28
+    ],
+    [
+     "DMSO",
+     "s3",
+     688.7787709332275,
+     29
+    ],
+    [
+     "FCCP",
+     "s1",
+     1421.2680035688136,
+     31
+    ],
+    [
+     "FCCP",
+     "s1",
+     1992.5610995596808,
+     32
+    ],
+    [
+     "FCCP",
+     "s1",
+     2431.9754353328517,
+     33
+    ],
+    [
+     "FCCP",
+     "s1",
+     1475.1668445340797,
+     34
+    ],
+    [
+     "FCCP",
+     "s1",
+     1157.3668361807156,
+     35
+    ],
+    [
+     "FCCP",
+     "s1",
+     1841.56160900176,
+     36
+    ],
+    [
+     "FCCP",
+     "s1",
+     1769.278735025703,
+     37
+    ],
+    [
+     "FCCP",
+     "s1",
+     2487.0040174059395,
+     38
+    ],
+    [
+     "FCCP",
+     "s1",
+     958.6026395575534,
+     39
+    ],
+    [
+     "FCCP",
+     "s2",
+     811.8616818681584,
+     40
+    ],
+    [
+     "FCCP",
+     "s2",
+     567.3581878732828,
+     41
+    ],
+    [
+     "FCCP",
+     "s2",
+     1194.1269236172006,
+     42
+    ],
+    [
+     "FCCP",
+     "s2",
+     1402.088868326753,
+     43
+    ],
+    [
+     "FCCP",
+     "s2",
+     844.7838153657907,
+     44
+    ],
+    [
+     "FCCP",
+     "s2",
+     1976.0508212034147,
+     45
+    ],
+    [
+     "FCCP",
+     "s2",
+     1577.1370710887047,
+     46
+    ],
+    [
+     "FCCP",
+     "s2",
+     1459.0595436214799,
+     47
+    ],
+    [
+     "FCCP",
+     "s2",
+     1333.1230199934098,
+     48
+    ],
+    [
+     "FCCP",
+     "s2",
+     1663.808604099037,
+     49
+    ],
+    [
+     "FCCP",
+     "s2",
+     666.3431856519707,
+     50
+    ],
+    [
+     "FCCP",
+     "s2",
+     1451.2327268884064,
+     51
+    ],
+    [
+     "FCCP",
+     "s3",
+     767.8595029354433,
+     52
+    ],
+    [
+     "FCCP",
+     "s3",
+     1789.1684703627902,
+     53
+    ],
+    [
+     "FCCP",
+     "s3",
+     1408.8452408408773,
+     54
+    ],
+    [
+     "FCCP",
+     "s3",
+     2128.777790653197,
+     55
+    ],
+    [
+     "FCCP",
+     "s3",
+     1306.4506784232958,
+     56
+    ],
+    [
+     "FCCP",
+     "s3",
+     1545.9561501505214,
+     57
+    ],
+    [
+     "FCCP",
+     "s3",
+     1786.1804913384485,
+     58
+    ],
+    [
+     "FCCP",
+     "s3",
+     1096.8410261737708,
+     59
+    ],
+    [
+     "FCCP",
+     "s3",
+     1978.5763850877117,
+     60
+    ],
+    [
+     "FCCP",
+     "s3",
+     1493.2480608092883,
+     61
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1501.7489182220233,
+     62
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2857.2110572425395,
+     63
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2357.1332788138902,
+     64
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     1723.1523363095348,
+     65
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2382.4949567981876,
+     66
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3062.609840401213,
+     67
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     3787.990177778123,
+     68
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     986.0332811587816,
+     69
+    ],
+    [
+     "Oligomycin",
+     "s1",
+     2634.301605697907,
+     70
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1769.978741517766,
+     71
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1228.5638359635464,
+     72
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3038.5708615091307,
+     73
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1109.3970291743165,
+     74
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2305.482620688887,
+     75
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3093.363612566461,
+     76
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     969.1306300207281,
+     77
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1628.2481983562607,
+     78
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     1088.5266897455115,
+     79
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     2026.1419982679954,
+     80
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     3367.807369502112,
+     81
+    ],
+    [
+     "Oligomycin",
+     "s2",
+     4128.583045363945,
+     82
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     833.3817220735909,
+     83
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1389.7642766664271,
+     84
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1972.8223276973974,
+     85
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1241.3510811275967,
+     86
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     778.2210347908947,
+     87
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1181.2447013096428,
+     88
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1041.9234018250938,
+     89
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     966.7840010372875,
+     90
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     781.8656712227538,
+     91
+    ],
+    [
+     "Oligomycin",
+     "s3",
+     1224.6070446694937,
+     92
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2079.2785375114267,
+     93
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1974.9428312449504,
+     94
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1290.7816942594939,
+     95
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1776.676280667917,
+     96
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3496.6119876470666,
+     97
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1999.6883128956529,
+     98
+    ],
+    [
+     "Rotenone",
+     "s1",
+     1213.2900276836508,
+     99
+    ],
+    [
+     "Rotenone",
+     "s1",
+     3680.2907248923475,
+     100
+    ],
+    [
+     "Rotenone",
+     "s1",
+     2667.9777568409354,
+     101
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3470.405152993967,
+     102
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2814.297421358378,
+     103
+    ],
+    [
+     "Rotenone",
+     "s2",
+     1896.876523946658,
+     104
+    ],
+    [
+     "Rotenone",
+     "s2",
+     5747.711790911824,
+     105
+    ],
+    [
+     "Rotenone",
+     "s2",
+     9459.987704908484,
+     106
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2437.3039826567847,
+     107
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2612.8234600457686,
+     108
+    ],
+    [
+     "Rotenone",
+     "s2",
+     4296.247630452166,
+     109
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2428.146730443998,
+     110
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3037.5252803387875,
+     111
+    ],
+    [
+     "Rotenone",
+     "s2",
+     2942.711391629018,
+     112
+    ],
+    [
+     "Rotenone",
+     "s2",
+     3654.8316541723248,
+     113
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2650.5743907929586,
+     114
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3794.350956174848,
+     115
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2221.080465079423,
+     116
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2995.3729444150213,
+     117
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1117.014047453179,
+     118
+    ],
+    [
+     "Rotenone",
+     "s3",
+     1471.0406936245784,
+     119
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3612.1916628111435,
+     120
+    ],
+    [
+     "Rotenone",
+     "s3",
+     2074.8514738465797,
+     121
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3313.202688712998,
+     122
+    ],
+    [
+     "Rotenone",
+     "s3",
+     3263.7832667987677,
+     123
+    ]
+   ],
+   "result": {
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": null,
+    "field_value": "median",
+    "adjust": "bonferroni",
+    "n_cells": 122,
+    "n_fields": 12,
+    "summary": [
+     {
+      "condition": "DMSO",
+      "n_cells": 29,
+      "n_fields": 3,
+      "cells": {
+       "n": 29,
+       "mean": 1146.915701134673,
+       "sd": 620.1102401412619,
+       "sem": 115.15158075008448,
+       "median": 1081.5196519008382,
+       "q1": 688.7787709332275,
+       "q3": 1536.113278611244,
+       "iqr": 847.3345076780164,
+       "ci95_low": 911.0383807371882,
+       "ci95_high": 1382.793021532158,
+       "cv_percent": 54.067638931769
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1045.3604807869015,
+       "sd": 448.23813059162654,
+       "sem": 258.7904053581302,
+       "median": 898.7597617007323,
+       "q1": 793.7692663169798,
+       "q3": 1223.6513357137385,
+       "iqr": 429.88206939675865,
+       "ci95_low": -68.12476326022738,
+       "ci95_high": 2158.84572483403,
+       "cv_percent": 42.87880963839503
+      }
+     },
+     {
+      "condition": "FCCP",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1476.8923698883889,
+       "sd": 485.5865740386441,
+       "sem": 87.21392329035757,
+       "median": 1459.0595436214799,
+       "q1": 1175.746879898958,
+       "q3": 1787.6744808506194,
+       "iqr": 611.9276009516614,
+       "ci95_low": 1298.7777765465225,
+       "ci95_high": 1655.0069632302552,
+       "cv_percent": 32.878941210546074
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1552.1622615552296,
+       "sd": 202.80626359454854,
+       "sem": 117.0902508796548,
+       "median": 1519.6021054799048,
+       "q1": 1443.6040248199931,
+       "q3": 1644.440420252804,
+       "iqr": 200.83639543281083,
+       "ci95_low": 1048.3635739808335,
+       "ci95_high": 2055.9609491296255,
+       "cv_percent": 13.066047836476935
+      }
+     },
+     {
+      "condition": "Oligomycin",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1885.7559789522272,
+       "sd": 956.9306574077631,
+       "sem": 171.86981974240157,
+       "median": 1628.2481983562607,
+       "q1": 1098.961859459914,
+       "q3": 2508.398281248047,
+       "iqr": 1409.4364217881332,
+       "ci95_low": 1534.7509800228618,
+       "ci95_high": 2236.7609778815927,
+       "cv_percent": 50.74520076237316
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1797.3797927528121,
+       "sd": 641.4094372696726,
+       "sem": 370.3179112684119,
+       "median": 1898.0603698928808,
+       "q1": 1504.8222107301244,
+       "q3": 2140.277663345534,
+       "iqr": 635.4554526154097,
+       "ci95_low": 204.03042095866067,
+       "ci95_high": 3390.7291645469636,
+       "cv_percent": 35.68580440571825
+      }
+     },
+     {
+      "condition": "Rotenone",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 2951.350627974552,
+       "sd": 1565.870472528031,
+       "sem": 281.2386391532058,
+       "median": 2667.9777568409354,
+       "q1": 2037.2698933711163,
+       "q3": 3483.508570320517,
+       "iqr": 1446.2386769494005,
+       "ci95_low": 2376.984701584317,
+       "ci95_high": 3525.716554364787,
+       "cv_percent": 53.05606381315168
+      },
+      "fields": {
+       "n": 3,
+       "mean": 2604.2601054945153,
+       "sd": 530.2024371375609,
+       "sem": 306.11251980636644,
+       "median": 2822.97366760399,
+       "q1": 2411.3309902498213,
+       "q3": 2906.5460017939467,
+       "iqr": 495.21501154412545,
+       "ci95_low": 1287.1642365391665,
+       "ci95_high": 3921.3559744498643,
+       "cv_percent": 20.3590430932352
+      }
+     }
+    ],
+    "levels": {
+     "cells": {
+      "unit": "cell",
+      "default": "nonparametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 41.36538710433513,
+        "df": 3,
+        "p": 5.4704271174214535e-09,
+        "effect_name": "epsilon-squared",
+        "effect": 0.3418627033416126,
+        "smallest_p": null,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": null,
+       "adjustment": null,
+       "comparisons": [],
+       "notes": [
+        "No reference condition is chosen, so no condition is compared with a reference."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 13.421810906444165,
+        "df": 3.0,
+        "df2": 62.1534455339991,
+        "p": 7.417112936017978e-07,
+        "effect_name": "eta-squared",
+        "effect": 0.3210277086646713,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": null,
+       "adjustment": null,
+       "comparisons": [],
+       "notes": [
+        "No reference condition is chosen, so no condition is compared with a reference."
+       ]
+      }
+     },
+     "fields": {
+      "unit": "field",
+      "default": "parametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Kruskal-Wallis test",
+        "statistic_name": "H",
+        "statistic": 7.205128205128204,
+        "df": 3,
+        "p": 0.06563922151138182,
+        "effect_name": "epsilon-squared",
+        "effect": 0.6550116550116549,
+        "smallest_p": 0.015564397458593152,
+        "method": "chi-square approximation, tie-corrected"
+       },
+       "pairwise_test": null,
+       "adjustment": null,
+       "comparisons": [],
+       "notes": [
+        "With these numbers of fields, the Kruskal-Wallis test cannot give a P value below 0.016.",
+        "No reference condition is chosen, so no condition is compared with a reference."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP",
+        "Oligomycin",
+        "Rotenone"
+       ],
+       "omnibus": {
+        "test": "Welch's ANOVA",
+        "statistic_name": "F",
+        "statistic": 3.9475929801692033,
+        "df": 3.0,
+        "df2": 3.9843990123811377,
+        "p": 0.1093633579651444,
+        "effect_name": "eta-squared",
+        "effect": 0.6704695286121856,
+        "method": "Welch's F, Satterthwaite df",
+        "smallest_p": null
+       },
+       "pairwise_test": null,
+       "adjustment": null,
+       "comparisons": [],
+       "notes": [
+        "No reference condition is chosen, so no condition is compared with a reference."
+       ]
+      }
+     }
+    },
+    "has_replicates": false,
+    "replicate_note": "These results record conditions, fields of view and cells only, with no column for independent experiments or biological replicates, so no replicate-level statistics are given.",
+    "caution": "Cells from the same field of view are not independent samples: they share one dish, one staining and one image. Counting every cell as a separate sample makes P values far smaller than the experiment supports (pseudoreplication). Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, P values from independent experiments.",
+    "measurement": "X_CTCF",
+    "filters": {
+     "exclude_zeros": false,
+     "positive_only": false
+    }
+   }
+  },
+  {
+   "name": "two groups",
+   "rows": "two",
+   "request": {
+    "measurement": {
+     "column": "X_CTCF",
+     "numerator": null,
+     "denominator": null
+    },
+    "exclude_zeros": false,
+    "positive_only": false,
+    "order": [
+     "DMSO",
+     "FCCP",
+     "Oligomycin",
+     "Rotenone"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni"
+   },
+   "cells": [
+    [
+     "DMSO",
+     "s1",
+     0.0,
+     0
+    ],
+    [
+     "DMSO",
+     "s1",
+     1805.2179713876699,
+     1
+    ],
+    [
+     "DMSO",
+     "s1",
+     901.8293947503807,
+     2
+    ],
+    [
+     "DMSO",
+     "s1",
+     895.6901286510839,
+     3
+    ],
+    [
+     "DMSO",
+     "s1",
+     1389.1380624709109,
+     4
+    ],
+    [
+     "DMSO",
+     "s1",
+     1081.5196519008382,
+     5
+    ],
+    [
+     "DMSO",
+     "s1",
+     -15.5,
+     6
+    ],
+    [
+     "DMSO",
+     "s1",
+     528.275681882311,
+     7
+    ],
+    [
+     "DMSO",
+     "s2",
+     1560.9725408422457,
+     8
+    ],
+    [
+     "DMSO",
+     "s2",
+     2129.811112054441,
+     9
+    ],
+    [
+     "DMSO",
+     "s2",
+     1536.113278611244,
+     10
+    ],
+    [
+     "DMSO",
+     "s2",
+     1394.0908576419251,
+     11
+    ],
+    [
+     "DMSO",
+     "s2",
+     1952.5300206994327,
+     12
+    ],
+    [
+     "DMSO",
+     "s2",
+     2256.2120560732474,
+     13
+    ],
+    [
+     "DMSO",
+     "s2",
+     1496.1123341645205,
+     14
+    ],
+    [
+     "DMSO",
+     "s2",
+     1526.1793314105075,
+     15
+    ],
+    [
+     "DMSO",
+     "s2",
+     2134.348310318529,
+     16
+    ],
+    [
+     "DMSO",
+     "s2",
+     1145.3905355258887,
+     17
+    ],
+    [
+     "DMSO",
+     "s2",
+     885.2621290618117,
+     18
+    ],
+    [
+     "DMSO",
+     "s2",
+     1900.0394702882736,
+     19
+    ],
+    [
+     "DMSO",
+     "s3",
+     430.1879938005708,
+     20
+    ],
+    [
+     "DMSO",
+     "s3",
+     669.6378731947968,
+     21
+    ],
+    [
+     "DMSO",
+     "s3",
+     769.1757758168612,
+     22
+    ],
+    [
+     "DMSO",
+     "s3",
+     575.4069635258462,
+     23
+    ],
+    [
+     "DMSO",
+     "s3",
+     510.4909912084432,
+     24
+    ],
+    [
+     "DMSO",
+     "s3",
+     941.0663760305067,
+     25
+    ],
+    [
+     "DMSO",
+     "s3",
+     1327.772820854921,
+     26
+    ],
+    [
+     "DMSO",
+     "s3",
+     844.8048998050845,
+     27
+    ],
+    [
+     "DMSO",
+     "s3",
+     688.7787709332275,
+     28
+    ],
+    [
+     "FCCP",
+     "s1",
+     1421.2680035688136,
+     30
+    ],
+    [
+     "FCCP",
+     "s1",
+     1992.5610995596808,
+     31
+    ],
+    [
+     "FCCP",
+     "s1",
+     2431.9754353328517,
+     32
+    ],
+    [
+     "FCCP",
+     "s1",
+     1475.1668445340797,
+     33
+    ],
+    [
+     "FCCP",
+     "s1",
+     1157.3668361807156,
+     34
+    ],
+    [
+     "FCCP",
+     "s1",
+     1841.56160900176,
+     35
+    ],
+    [
+     "FCCP",
+     "s1",
+     1769.278735025703,
+     36
+    ],
+    [
+     "FCCP",
+     "s1",
+     2487.0040174059395,
+     37
+    ],
+    [
+     "FCCP",
+     "s1",
+     958.6026395575534,
+     38
+    ],
+    [
+     "FCCP",
+     "s2",
+     811.8616818681584,
+     39
+    ],
+    [
+     "FCCP",
+     "s2",
+     567.3581878732828,
+     40
+    ],
+    [
+     "FCCP",
+     "s2",
+     1194.1269236172006,
+     41
+    ],
+    [
+     "FCCP",
+     "s2",
+     1402.088868326753,
+     42
+    ],
+    [
+     "FCCP",
+     "s2",
+     844.7838153657907,
+     43
+    ],
+    [
+     "FCCP",
+     "s2",
+     1976.0508212034147,
+     44
+    ],
+    [
+     "FCCP",
+     "s2",
+     1577.1370710887047,
+     45
+    ],
+    [
+     "FCCP",
+     "s2",
+     1459.0595436214799,
+     46
+    ],
+    [
+     "FCCP",
+     "s2",
+     1333.1230199934098,
+     47
+    ],
+    [
+     "FCCP",
+     "s2",
+     1663.808604099037,
+     48
+    ],
+    [
+     "FCCP",
+     "s2",
+     666.3431856519707,
+     49
+    ],
+    [
+     "FCCP",
+     "s2",
+     1451.2327268884064,
+     50
+    ],
+    [
+     "FCCP",
+     "s3",
+     767.8595029354433,
+     51
+    ],
+    [
+     "FCCP",
+     "s3",
+     1789.1684703627902,
+     52
+    ],
+    [
+     "FCCP",
+     "s3",
+     1408.8452408408773,
+     53
+    ],
+    [
+     "FCCP",
+     "s3",
+     2128.777790653197,
+     54
+    ],
+    [
+     "FCCP",
+     "s3",
+     1306.4506784232958,
+     55
+    ],
+    [
+     "FCCP",
+     "s3",
+     1545.9561501505214,
+     56
+    ],
+    [
+     "FCCP",
+     "s3",
+     1786.1804913384485,
+     57
+    ],
+    [
+     "FCCP",
+     "s3",
+     1096.8410261737708,
+     58
+    ],
+    [
+     "FCCP",
+     "s3",
+     1978.5763850877117,
+     59
+    ],
+    [
+     "FCCP",
+     "s3",
+     1493.2480608092883,
+     60
+    ]
+   ],
+   "result": {
+    "order": [
+     "DMSO",
+     "FCCP"
+    ],
+    "reference": "DMSO",
+    "field_value": "median",
+    "adjust": "bonferroni",
+    "n_cells": 60,
+    "n_fields": 6,
+    "summary": [
+     {
+      "condition": "DMSO",
+      "n_cells": 29,
+      "n_fields": 3,
+      "cells": {
+       "n": 29,
+       "mean": 1146.915701134673,
+       "sd": 620.1102401412619,
+       "sem": 115.15158075008448,
+       "median": 1081.5196519008382,
+       "q1": 688.7787709332275,
+       "q3": 1536.113278611244,
+       "iqr": 847.3345076780164,
+       "ci95_low": 911.0383807371882,
+       "ci95_high": 1382.793021532158,
+       "cv_percent": 54.067638931769
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1045.3604807869015,
+       "sd": 448.23813059162654,
+       "sem": 258.7904053581302,
+       "median": 898.7597617007323,
+       "q1": 793.7692663169798,
+       "q3": 1223.6513357137385,
+       "iqr": 429.88206939675865,
+       "ci95_low": -68.12476326022738,
+       "ci95_high": 2158.84572483403,
+       "cv_percent": 42.87880963839503
+      }
+     },
+     {
+      "condition": "FCCP",
+      "n_cells": 31,
+      "n_fields": 3,
+      "cells": {
+       "n": 31,
+       "mean": 1476.8923698883889,
+       "sd": 485.5865740386441,
+       "sem": 87.21392329035757,
+       "median": 1459.0595436214799,
+       "q1": 1175.746879898958,
+       "q3": 1787.6744808506194,
+       "iqr": 611.9276009516614,
+       "ci95_low": 1298.7777765465225,
+       "ci95_high": 1655.0069632302552,
+       "cv_percent": 32.878941210546074
+      },
+      "fields": {
+       "n": 3,
+       "mean": 1552.1622615552296,
+       "sd": 202.80626359454854,
+       "sem": 117.0902508796548,
+       "median": 1519.6021054799048,
+       "q1": 1443.6040248199931,
+       "q3": 1644.440420252804,
+       "iqr": 200.83639543281083,
+       "ci95_low": 1048.3635739808335,
+       "ci95_high": 2055.9609491296255,
+       "cv_percent": 13.066047836476935
+      }
+     }
+    ],
+    "levels": {
+     "cells": {
+      "unit": "cell",
+      "default": "nonparametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP"
+       ],
+       "omnibus": null,
+       "pairwise_test": "Mann-Whitney test, two-sided",
+       "adjustment": "none",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Mann-Whitney test",
+         "method": "normal approximation with tie and continuity corrections",
+         "statistic_name": "U",
+         "statistic": 587.0,
+         "df": null,
+         "p": 0.04270410625144026,
+         "p_adjusted": 0.04270410625144026,
+         "adjustment": "none",
+         "effect_name": "rank-biserial r",
+         "effect": 0.30589543937708563,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "cells",
+       "unit": "cell",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP"
+       ],
+       "omnibus": null,
+       "pairwise_test": "Welch's t test, two-sided",
+       "adjustment": "none",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 31,
+         "n_reference": 29,
+         "test": "Welch's t test",
+         "method": "Welch-Satterthwaite df",
+         "statistic_name": "t",
+         "statistic": 2.2843467068717955,
+         "df": 53.045629551731416,
+         "p": 0.02638011845646501,
+         "p_adjusted": 0.02638011845646501,
+         "adjustment": "none",
+         "effect_name": "Hedges' g",
+         "effect": 0.5872298138570621,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     },
+     "fields": {
+      "unit": "field",
+      "default": "parametric",
+      "nonparametric": {
+       "family": "nonparametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP"
+       ],
+       "omnibus": null,
+       "pairwise_test": "Mann-Whitney test, two-sided",
+       "adjustment": "none",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Mann-Whitney test",
+         "method": "exact",
+         "statistic_name": "U",
+         "statistic": 7.0,
+         "df": null,
+         "p": 0.4,
+         "p_adjusted": 0.4,
+         "adjustment": "none",
+         "effect_name": "rank-biserial r",
+         "effect": 0.5555555555555556,
+         "smallest_p": 0.1
+        }
+       ],
+       "notes": [
+        "With 3 and 3 fields, a two-sided Mann-Whitney test cannot give a P value below 0.1."
+       ]
+      },
+      "parametric": {
+       "family": "parametric",
+       "level": "fields",
+       "unit": "field",
+       "available": true,
+       "conditions": [
+        "DMSO",
+        "FCCP"
+       ],
+       "omnibus": null,
+       "pairwise_test": "Welch's t test, two-sided",
+       "adjustment": "none",
+       "comparisons": [
+        {
+         "condition": "FCCP",
+         "reference": "DMSO",
+         "n": 3,
+         "n_reference": 3,
+         "test": "Welch's t test",
+         "method": "Welch-Satterthwaite df",
+         "statistic_name": "t",
+         "statistic": 1.7842191145782584,
+         "df": 2.7859157973413327,
+         "p": 0.17939791901800006,
+         "p_adjusted": 0.17939791901800006,
+         "adjustment": "none",
+         "effect_name": "Hedges' g",
+         "effect": 1.1623652548908545,
+         "smallest_p": null
+        }
+       ],
+       "notes": []
+      }
+     }
+    },
+    "has_replicates": false,
+    "replicate_note": "These results record conditions, fields of view and cells only, with no column for independent experiments or biological replicates, so no replicate-level statistics are given.",
+    "caution": "Cells from the same field of view are not independent samples: they share one dish, one staining and one image. Counting every cell as a separate sample makes P values far smaller than the experiment supports (pseudoreplication). Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, P values from independent experiments.",
+    "measurement": "X_CTCF",
+    "filters": {
+     "exclude_zeros": false,
+     "positive_only": false
+    }
+   }
+  }
+ ]
+}

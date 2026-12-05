@@ -15,7 +15,9 @@ from cellquant.api.schemas.quantification import (
     ResultsViewResponse,
     SummaryStatsResponse,
     QCSummaryResponse,
+    StatisticsRequest,
 )
+from cellquant.api.statistics import statistics_for
 from cellquant.results_view import ViewError, cached_order, parse_filters, results_order, results_version
 from cellquant.tasks.worker import run_quantification_task
 
@@ -168,6 +170,18 @@ async def get_chart_data(session_id: str):
         "data": chart_df.to_dict(orient="records"),
         "total_rows": len(chart_df),
     }
+
+
+@router.post("/statistics/{session_id}")
+async def get_statistics(session_id: str, req: StatisticsRequest):
+    """Compare the conditions of a Results figure at every level: cells, fields of view and,
+    when the results have one, replicates; both test families at each level (core/stats)."""
+    session = get_session(session_id)
+    if session.results_df is None:
+        session.load_results()
+    if session.results_df is None or len(session.results_df) == 0:
+        raise HTTPException(404, "No results yet")
+    return statistics_for(session.results_df, req)
 
 
 @router.get("/summary/{session_id}", response_model=SummaryStatsResponse)
