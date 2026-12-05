@@ -15,6 +15,7 @@ import {
 	carryDisplay,
 	cellNavAllowed,
 	cellOrder,
+	countPresent,
 	centreOnCell,
 	deepLinkStep,
 	deepLinkTarget,
@@ -90,6 +91,13 @@ describe('cells', () => {
 		const flags = new Set([3, 1]);
 		expect(cellOrder([cell(1, 9), cell(2), cell(3, 2)], 'area', flags, true).map((c) => c.id)).toEqual([3, 1]);
 		expect(cellOrder([cell(1), cell(2)], 'id', flags, false)).toHaveLength(2);
+	});
+
+	it('the id order of cells already in id order is the list itself: no copy, no sort', () => {
+		const cells = [cell(1), cell(4), cell(9)];
+		expect(cellOrder(cells, 'id', new Set(), false)).toBe(cells);
+		expect(countPresent(cells, [4, 5, 9])).toBe(2);
+		expect(countPresent([], [1])).toBe(0);
 	});
 
 	it('nextCell wraps both ways', () => {

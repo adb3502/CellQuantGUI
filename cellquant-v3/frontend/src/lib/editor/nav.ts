@@ -31,9 +31,12 @@ const byId = (a: CellStat, b: CellStat) => a.id - b.id;
 
 /**
  * The cells in list order: by id; by area (smallest first, then id); or
- * flagged first, then by id. Returns a new array.
+ * flagged first, then by id. Cells already in id order are returned as they
+ * are for the id sort; otherwise a new array.
  */
-export function sortCells(cells: readonly CellStat[], sort: CellSort, flags: FlagLookup): CellStat[] {
+export function sortCells(cells: readonly CellStat[], sort: CellSort, flags: FlagLookup): readonly CellStat[] {
+	// The editor keeps its cells in ascending id: the id order is the list itself, not a 100k-row copy and sort.
+	if (sort === 'id' && ascendingIds(cells)) return cells;
 	const out = cells.slice();
 	if (sort === 'area') return out.sort((a, b) => a.area - b.area || a.id - b.id);
 	if (sort === 'flag') {
@@ -49,8 +52,29 @@ export function cellOrder(
 	sort: CellSort,
 	flags: FlagLookup,
 	onlyFlagged: boolean
-): CellStat[] {
+): readonly CellStat[] {
 	return sortCells(onlyFlagged ? cells.filter((c) => flags.has(c.id)) : cells, sort, flags);
+}
+
+function ascendingIds(cells: readonly CellStat[]): boolean {
+	for (let i = 1; i < cells.length; i++) if (cells[i - 1].id >= cells[i].id) return false;
+	return true;
+}
+
+/** How many of `flagged` are among `cells` (ascending id): binary searches, not a pass over every cell. */
+export function countPresent(cells: readonly CellStat[], flagged: Iterable<number>): number {
+	let n = 0;
+	for (const id of flagged) {
+		let lo = 0;
+		let hi = cells.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (cells[mid].id < id) lo = mid + 1;
+			else hi = mid;
+		}
+		if (lo < cells.length && cells[lo].id === id) n++;
+	}
+	return n;
 }
 
 /**

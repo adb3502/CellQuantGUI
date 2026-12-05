@@ -13,7 +13,8 @@ import type { Viewport } from './viewport';
 
 export interface PerfRecord {
 	frames: number[];
-	marks: { name: string; ms: number }[];
+	/** `t`: when the input happened (`performance.now()`), for input marks. */
+	marks: { name: string; ms: number; t?: number }[];
 	/**
 	 * Where an edit's time went: `performance.now()` of each step, from the
 	 * input to the frame that shows it (`frame`: that frame's start, `drawn`:
@@ -82,7 +83,7 @@ export function markFrame(start?: number): void {
 	const t = start ?? now;
 	r.frames.push(t);
 	(r.drawMs ??= []).push(now - t);
-	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: t - p.t });
+	for (const p of pending.splice(0)) r.marks.push({ name: p.name, ms: t - p.t, t: p.t });
 	if (pendingPhases.length) {
 		r.phases ??= [];
 		for (const p of pendingPhases.splice(0)) r.phases.push({ ...p, frame: t, drawn: now });

@@ -15,6 +15,16 @@ import { levelFor, visibleTiles, type Viewport } from './viewport';
 export const FLAG_SELECTED = 1;
 export const FLAG_FLAGGED = 2;
 export const FLAG_DIMMED = 4;
+/** Drawn as background: a cell whose delete is on its way to Rust (shown gone in the frame of the key press). */
+export const FLAG_HIDDEN = 8;
+
+/**
+ * Tile bytes one frame may upload to the GPU. A zoom across a pyramid level
+ * makes dozens of tiles visible at once; uploading them all in one frame
+ * stalled it for tens of ms. The rest wait for the next frames, and the
+ * coarser level already on the GPU is drawn in their place meanwhile.
+ */
+export const UPLOAD_BUDGET_BYTES = 4 * 1024 * 1024;
 
 /** GPU memory for tile textures before the least recently drawn are dropped. */
 export const GPU_TEXTURE_CAP_BYTES = 384 * 1024 * 1024;
@@ -56,6 +66,9 @@ export class EditorRenderer {
 	readonly supported: boolean;
 	/** Whether the last frame drew every visible layer from tiles of the target level. */
 	lastDrawComplete = false;
+	/** The last draw left tiles it could have drawn un-uploaded (the frame's budget ran out): draw again. */
+	uploadsDeferred = false;
+	private uploadBudget = UPLOAD_BUDGET_BYTES;
 
 	private gl: WebGL2RenderingContext | null;
 	private info: OpenInfo | null = null;
@@ -268,6 +281,8 @@ export class EditorRenderer {
 		const gl = this.live();
 		this.lastViewport = v;
 		this.lastDrawComplete = false;
+		this.uploadsDeferred = false;
+		this.uploadBudget = UPLOAD_BUDGET_BYTES;
 		if (!gl) return;
 		this.frame++;
 		gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -406,9 +421,13 @@ export class EditorRenderer {
 			let gpu = this.tiles.get(key);
 			if (!gpu) {
 				const t = this.source(key);
-				if (t) {
+				// Within the frame's upload budget; the coarsest level always (else nothing is drawn).
+				if (t && (t.data.byteLength <= this.uploadBudget || l === levels - 1)) {
+					this.uploadBudget -= t.data.byteLength;
 					this.upload(t);
 					gpu = this.tiles.get(key);
+				} else if (t) {
+					this.uploadsDeferred = true;
 				}
 			}
 			if (gpu) {

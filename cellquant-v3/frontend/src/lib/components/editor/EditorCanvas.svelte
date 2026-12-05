@@ -42,6 +42,7 @@
 		clearSelection,
 		closeEditor,
 		conflictReason,
+		hideOptimistically,
 		editor,
 		idToIndex,
 		pickAt,
@@ -53,7 +54,8 @@
 		setCells,
 		setIndexSink,
 		setOpened,
-		tileCache
+		tileCache,
+		unhide
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
 	import { importRois as importRoisCall, openInFiji as openInFijiCall } from '$lib/editor/core';
@@ -161,6 +163,8 @@
 		renderer.draw(view);
 		drawOverlay();
 		markFrame(start);
+		// Tiles left for the next frames by the per-frame upload budget.
+		if (renderer.uploadsDeferred) requestDraw();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
 			markTilesComplete();
@@ -210,8 +214,11 @@
 				addIndexPairs(batch.newIndices);
 				for (const t of batch.tiles) {
 					if (t.layer === 0 && epoch !== labelEpoch) continue; // read before an edit: refetched
-					tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-					renderer?.upload(t);
+					const key = tileKey(t.layer, t.level, t.tx, t.ty);
+					tileCache.put(key, t);
+					// A replacement (a refetch after an edit) goes up now; a new tile is uploaded by the
+					// frames that draw it, within their budget, not all in this callback.
+					if (renderer?.has(key)) renderer.upload(t);
 				}
 				requestDraw();
 			})
@@ -358,7 +365,18 @@
 					return redo(h).then((r) => ({ r }));
 			}
 		};
-		void queueEdit(run, action, t0);
+		if (action !== 'delete') {
+			void queueEdit(run, action, t0);
+			return;
+		}
+		// Shown gone in this frame; the label tiles Rust patches say the truth once it answers (or fails).
+		hideOptimistically(ids);
+		markInput('delete-shown', t0);
+		requestDraw();
+		void queueEdit(run, action, t0).finally(() => {
+			unhide(ids);
+			requestDraw();
+		});
 	}
 
 	/** A view-only mask: refuse an edit, with a toast the first time (per image) the person asks by key or pointer. */

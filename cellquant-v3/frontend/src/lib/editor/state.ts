@@ -18,7 +18,7 @@ import {
 	type SaveState,
 	type Tile
 } from './protocol';
-import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
+import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_HIDDEN, FLAG_SELECTED } from './renderer';
 import { noteEdited, noteOpened, noteSaved } from './recovery';
 import { CPU_CACHE_BYTES, TileCache, tileKey } from './tilecache';
 import { BRUSH_DEFAULT, type Tool } from './tools';
@@ -94,6 +94,7 @@ function resetMaps(): void {
 	indexToId = new Uint32Array(1024);
 	idToIndex.clear();
 	maxIndex = 0;
+	pendingHidden.clear();
 	tileCache.clear();
 }
 
@@ -164,7 +165,32 @@ function flagsFor(id: number, s: EditorState): number {
 	if (s.selection.has(id)) f |= FLAG_SELECTED;
 	if (s.flags.has(id)) f |= FLAG_FLAGGED;
 	else if (s.onlyFlagged) f |= FLAG_DIMMED;
+	if (pendingHidden.has(id)) f |= FLAG_HIDDEN;
 	return f;
+}
+
+/** Cells whose delete has been asked for and not yet answered: drawn as background meanwhile. */
+const pendingHidden = new Set<number>();
+
+/**
+ * Draw these cells as background now, before Rust answers (a delete shown in
+ * the frame of the key press). {@link unhide} when the answer is applied or
+ * the edit fails: the label tiles then say the truth either way.
+ */
+export function hideOptimistically(ids: Iterable<number>): void {
+	const list = [...ids];
+	for (const id of list) pendingHidden.add(id);
+	pushIds(list);
+}
+
+export function unhide(ids: Iterable<number>): void {
+	const list = [...ids].filter((id) => pendingHidden.delete(id));
+	pushIds(list);
+}
+
+/** Whether a cell is drawn hidden (tests). */
+export function isHidden(id: number): boolean {
+	return pendingHidden.has(id);
 }
 
 function rgbaFor(indices: ArrayLike<number>, s: EditorState): Uint8Array {
@@ -247,6 +273,39 @@ export function clearSelection(): void {
  * cells, and the list can hold 100 000 (a whole rebuild and sort per edit cost tens of ms there).
  */
 export function updateCells(cells: readonly CellStat[], removed: ReadonlySet<number>, changed: readonly CellStat[]): CellStat[] {
+	// An edit touches a few cells: find each by binary search and splice (a native copy)
+	// rather than walking 100k rows in JS. Many touched cells (a whole-image op) take one merge pass.
+	if (removed.size + changed.length > SPLICE_LIMIT) return mergeCells(cells, removed, changed);
+	const out = cells.slice();
+	for (const id of removed) {
+		const at = lowerBound(out, id);
+		if (at < out.length && out[at].id === id) out.splice(at, 1);
+	}
+	for (const c of changed) {
+		if (removed.has(c.id)) continue;
+		const at = lowerBound(out, c.id);
+		if (at < out.length && out[at].id === c.id) out[at] = c;
+		else out.splice(at, 0, c);
+	}
+	return out;
+}
+
+/** Above this many touched cells, {@link updateCells} walks the list once instead of splicing. */
+const SPLICE_LIMIT = 256;
+
+/** The first position in `cells` (ascending id) whose id is at least `id`. */
+export function lowerBound(cells: readonly CellStat[], id: number): number {
+	let lo = 0;
+	let hi = cells.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (cells[mid].id < id) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
+function mergeCells(cells: readonly CellStat[], removed: ReadonlySet<number>, changed: readonly CellStat[]): CellStat[] {
 	const update = new Map(changed.map((c) => [c.id, c]));
 	const kept: CellStat[] = [];
 	for (const c of cells) {

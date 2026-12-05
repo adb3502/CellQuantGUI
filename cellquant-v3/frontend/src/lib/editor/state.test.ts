@@ -5,7 +5,7 @@ const { pickExactMock } = vi.hoisted(() => ({ pickExactMock: vi.fn() }));
 vi.mock('./core', () => ({ pickExact: pickExactMock }));
 
 import type { EditResult, LabelPatch, OpenInfo, Tile } from './protocol';
-import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_SELECTED } from './renderer';
+import { FLAG_DIMMED, FLAG_FLAGGED, FLAG_HIDDEN, FLAG_SELECTED } from './renderer';
 import { hashColor } from './display';
 import {
 	addIndexPairs,
@@ -13,7 +13,9 @@ import {
 	clearSelection,
 	editBlockedReason,
 	editor,
+	hideOptimistically,
 	idToIndex,
+	isHidden,
 	indexToId,
 	pickAt,
 	pickCoarse,
@@ -24,6 +26,7 @@ import {
 	setIndexSink,
 	setOpened,
 	tileCache,
+	unhide,
 	updateCells
 } from './state';
 import { tileKey } from './tilecache';
@@ -114,6 +117,31 @@ describe('editor state', () => {
 		const [indices, rgba] = last as [Uint32Array, Uint8Array];
 		expect([...indices].sort()).toEqual([1, 2, 3]);
 		for (let k = 0; k < indices.length; k++) expect(rgba[k * 4 + 3] & FLAG_SELECTED).toBe(0);
+	});
+
+	it('a delete hides its cells at once and unhide shows what the tiles say', () => {
+		const sink = { setIndexState: vi.fn() };
+		setIndexSink(sink);
+		addIndexPairs([
+			[1, 11],
+			[2, 22]
+		]);
+		select(11, false);
+		hideOptimistically([11, 99]); // 99 has no index: nothing to draw
+		let [indices, rgba] = sink.setIndexState.mock.calls.at(-1)! as [Uint32Array, Uint8Array];
+		expect([...indices]).toEqual([1]);
+		expect(rgba[3] & FLAG_HIDDEN).toBe(FLAG_HIDDEN);
+		expect(rgba[3] & FLAG_SELECTED).toBe(FLAG_SELECTED);
+		expect(isHidden(11)).toBe(true);
+		// Every later push (a selection change, a full refresh) keeps it hidden.
+		const all = refreshIndexState();
+		expect(all.rgba[[...all.indices].indexOf(1) * 4 + 3] & FLAG_HIDDEN).toBe(FLAG_HIDDEN);
+		expect(all.rgba[[...all.indices].indexOf(2) * 4 + 3] & FLAG_HIDDEN).toBe(0);
+		unhide([11, 22]); // 22 was never hidden: not pushed
+		[indices, rgba] = sink.setIndexState.mock.calls.at(-1)! as [Uint32Array, Uint8Array];
+		expect([...indices]).toEqual([1]);
+		expect(rgba[3] & FLAG_HIDDEN).toBe(0);
+		expect(isHidden(11)).toBe(false);
 	});
 
 	it('pickAt reads a cached level-0 label tile without asking Rust', async () => {
@@ -324,6 +352,24 @@ describe('updateCells', () => {
 		const out = updateCells(cells, new Set([2]), [cell(5, 9)]);
 		expect(out.map((c) => c.id)).toEqual([1, 3, 5]);
 		expect(out[0]).toBe(cells[0]);
+	});
+
+	it('a whole-image edit (hundreds of touched cells) gives the same list as a rebuild', () => {
+		const cells = Array.from({ length: 2000 }, (_, i) => cell(2 * i + 1));
+		const removed = new Set(Array.from({ length: 300 }, (_, i) => 6 * i + 1));
+		const changed = Array.from({ length: 300 }, (_, i) => cell(4 * i + 2, 7));
+		const byId = new Map(cells.map((c) => [c.id, c]));
+		for (const id of removed) byId.delete(id);
+		for (const c of changed) byId.set(c.id, c);
+		expect(updateCells(cells, removed, changed)).toEqual([...byId.values()].sort((a, b) => a.id - b.id));
+	});
+
+	it('updates a 100k-cell list in well under a frame', () => {
+		const cells = Array.from({ length: 100_000 }, (_, i) => cell(i + 1));
+		updateCells(cells, new Set([500]), [cell(100_001)]); // warm
+		const t0 = performance.now();
+		for (let k = 0; k < 20; k++) updateCells(cells, new Set([1000 + k]), [cell(2000 + k, 5), cell(200_000 + k)]);
+		expect((performance.now() - t0) / 20).toBeLessThan(4);
 	});
 });
 

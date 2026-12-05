@@ -72,6 +72,7 @@ uniform uint u_hover;        // dense index under the pointer, 0 = none
 const uint FLAG_SELECTED = 1u;
 const uint FLAG_FLAGGED = 2u;
 const uint FLAG_DIMMED = 4u;
+const uint FLAG_HIDDEN = 8u;
 ${blocks}
 uint labelAt(ivec2 a) { return texelFetch(u_labels, a, 0).r; }
 
@@ -82,8 +83,9 @@ void main() {
     ivec2 size = textureSize(u_labels, 0) - 2;           // without the apron
     ivec2 a = clamp(ivec2(floor(t)), ivec2(0), size - 1) + 1;
     uint idx = labelAt(a);
-    if (idx != 0u) {
-      uvec4 st = texelFetch(u_state, ivec2(int(idx % ${STATE_WIDTH}u), int(idx / ${STATE_WIDTH}u)), 0);
+    uvec4 st = uvec4(0u);
+    if (idx != 0u) st = texelFetch(u_state, ivec2(int(idx % ${STATE_WIDTH}u), int(idx / ${STATE_WIDTH}u)), 0);
+    if (idx != 0u && (st.a & FLAG_HIDDEN) == 0u) {
       vec3 col = vec3(st.rgb) / 255.0;
       bool selected = (st.a & FLAG_SELECTED) != 0u;
       bool flagged = (st.a & FLAG_FLAGGED) != 0u;
