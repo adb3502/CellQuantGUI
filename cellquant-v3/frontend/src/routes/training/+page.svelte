@@ -1,16 +1,37 @@
 <script lang="ts">
-	import { Brain, Trash2, Play, Loader2, CheckCircle, AlertCircle } from 'lucide-svelte';
+	import { countOf } from '$lib/ui/number';
+	import { Trash2, Play, CheckCircle, AlertCircle, RefreshCw } from 'lucide-svelte';
+	import { goto } from '$app/navigation';
 	import { sessionId } from '$stores/session';
 	import {
 		getTrainingData, removeTrainingPair, startFinetune,
 		getFinetuneStatus, listCustomModels
 	} from '$api/client';
 	import { onMount } from 'svelte';
-	import ProgressBar from '$components/progress/ProgressBar.svelte';
 	import GpuWait from '$components/progress/GpuWait.svelte';
 	import { isWaitingForGpu } from '$lib/stage';
 	import { projectAccess } from '$stores/experiment';
 	import { recordedModelLabel } from '../segmentation/models';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue, ControlValueError, requiredNumber, textValue } from '$lib/shell/control-values';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import NumberField from '$lib/ui/NumberField.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import VirtualTable, { type Column } from '$lib/ui/VirtualTable.svelte';
+	import { arraySource, type Row } from '$lib/ui/sources';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
+	import ParamRow from '$lib/components/workspace/ParamRow.svelte';
+	import TextField from '$lib/components/workspace/TextField.svelte';
+	import JobProgress from '$lib/components/workspace/JobProgress.svelte';
 
 	let pairs = $state<{ key: string; condition: string; base_name: string; collected_at: number }[]>([]);
 	let pairCount = $state(0);
@@ -42,9 +63,15 @@
 		finetuneMessage = '';
 	}
 
+	let loading = $state(true);
+
 	onMount(() => {
-		loadData();
+		loadData().finally(() => (loading = false));
+		const unregister = registerCommands([
+			{ id: 'run.main', title: 'Start fine-tuning', group: 'Analyze', run: handleStartFinetune, enabled: () => canStart }
+		]);
 		return () => {
+			unregister();
 			if (pollInterval) clearInterval(pollInterval);
 		};
 	});
@@ -135,346 +162,229 @@
 	// The bundled Cellpose has one built-in model; Cyto3, Cyto2 and Nuclei all
 	// fine-tuned from Cellpose-SAM, so only it is offered.
 	const baseModels = [{ value: 'cpsam', label: 'Cellpose-SAM' }];
+
+	// The assistant's handles: this page's own state with each control's own rules.
+	useControls({
+		'training.model_name': {
+			get: () => modelName,
+			set: (x) => {
+				const name = textValue(x).trim();
+				if (!name) throw new ControlValueError('The model needs a name.');
+				modelName = name;
+			}
+		},
+		'training.base_model': { get: () => baseModel, set: (x) => (baseModel = choiceValue(x, baseModels.map((m) => m.value))) },
+		'training.n_epochs': { get: () => nEpochs, set: (x) => (nEpochs = requiredNumber(x, { min: 10, max: 1000, integer: true })) },
+		'training.learning_rate': { get: () => learningRate, set: (x) => (learningRate = requiredNumber(x, { min: 0.0000001 })) }
+	});
+
+	// ── Studio Panels ────────────────────────────────────────────
+	const canStart = $derived(pairCount >= 1 && finetuneStatus !== 'running' && !$projectAccess.readOnly && !!$sessionId);
+
+	/** A pair the person asked to remove, waiting for their confirmation. */
+	let pendingRemove = $state<{ condition: string; base_name: string } | null>(null);
+
+	async function confirmRemove() {
+		const p = pendingRemove;
+		pendingRemove = null;
+		if (p) await handleRemovePair(p.condition, p.base_name);
+	}
+
+	function fmtCreated(v: unknown): string {
+		if (typeof v !== 'number' || !v) return '—';
+		return new Date(v * 1000).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+	}
+
+	const modelColumns: Column[] = [
+		{ id: 'name', label: 'Name', width: 170, mono: true },
+		{ id: 'base_model', label: 'Base', width: 200, format: (v) => recordedModelLabel(v as string | undefined) },
+		{ id: 'n_training_images', label: 'Images', width: 64, align: 'right', mono: true },
+		{ id: 'final_loss', label: 'Loss', width: 72, align: 'right', mono: true, format: (v) => (typeof v === 'number' ? v.toFixed(4) : '—') },
+		{ id: 'created_at', label: 'Created', width: 150, mono: true, format: fmtCreated },
+		{ id: 'path', label: 'Path', width: 360, mono: true }
+	];
+	const modelSource = $derived(arraySource(models as unknown as Row[], { keyOf: (r) => r.path as string }));
+
+	useContextBar(contextBar);
 </script>
 
-<div class="page-training">
-	<div class="section">
-		<h2 class="section-title font-ui">
-			<Brain size={18} />
-			Training Data
-		</h2>
-		<p class="section-desc font-ui">
-			Corrected masks collected from the editor are used as training data for fine-tuning.
-			Edit masks in the editor, then navigate between images to auto-collect pairs.
-		</p>
+{#snippet contextBar()}
+	<!-- No zero counters: the empty panels already say there is nothing yet. -->
+	{#if pairCount}<span class="ctx-count">{countOf(pairCount, 'training pair')}</span>{/if}
+	{#if models.length}<span class="ctx-count">{countOf(models.length, 'model')} in the library</span>{/if}
+	<span class="ctx-spacer"></span>
+	<Button
+		variant="primary"
+		icon={Play}
+		keys="Ctrl+R"
+		onclick={handleStartFinetune}
+		disabled={!canStart}
+		title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		data-testid="training-start"
+	>
+		{finetuneStatus === 'running' ? 'Training…' : `Start fine-tuning (${pairCount} image${pairCount !== 1 ? 's' : ''})`}
+	</Button>
+{/snippet}
 
-		{#if pairCount === 0}
-			<div class="empty-state font-ui">
-				No training data collected yet. Edit masks in the Editor tab first.
-			</div>
-		{:else}
-			<div class="pair-badge font-mono">{pairCount} training pair{pairCount !== 1 ? 's' : ''}</div>
-			<div class="pair-list">
-				{#each pairs as pair}
-					<div class="pair-item">
-						<span class="font-mono pair-key">{pair.condition}/{pair.base_name}</span>
-						<button
-							class="btn-icon"
-							onclick={() => handleRemovePair(pair.condition, pair.base_name)}
-							disabled={$projectAccess.readOnly}
-							title={$projectAccess.readOnly ? 'Read-only project' : 'Remove'}
-						>
-							<Trash2 size={14} />
-						</button>
-					</div>
-				{/each}
-			</div>
-		{/if}
-	</div>
-
-	<div class="section">
-		<h2 class="section-title font-ui">
-			<Play size={18} />
-			Fine-Tune Model
-		</h2>
-
-		<div class="form-grid">
-			<div class="form-field">
-				<label class="font-ui">Model Name</label>
-				<input type="text" class="font-mono" bind:value={modelName} placeholder="custom_senescent" />
-			</div>
-			<div class="form-field">
-				<label class="font-ui">Base Model</label>
-				<select class="font-ui" bind:value={baseModel}>
-					{#each baseModels as m}
-						<option value={m.value}>{m.label}</option>
-					{/each}
-				</select>
-			</div>
-			<div class="form-field">
-				<label class="font-ui">Epochs</label>
-				<input type="number" class="font-mono" bind:value={nEpochs} min="10" max="1000" />
-			</div>
-			<div class="form-field">
-				<label class="font-ui">Learning Rate</label>
-				<input type="number" class="font-mono" bind:value={learningRate} step="0.000001" min="0.0000001" />
-			</div>
+<Workspace id="training">
+	{#if !$sessionId}
+		<div class="whole">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
 		</div>
-
-		<button
-			class="btn-primary font-ui"
-			onclick={handleStartFinetune}
-			disabled={pairCount < 1 || finetuneStatus === 'running' || $projectAccess.readOnly}
-			title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-		>
-			{#if finetuneStatus === 'running'}
-				<Loader2 size={16} class="spin" />
-				Training...
-			{:else}
-				<Play size={16} />
-				Start Fine-Tuning ({pairCount} image{pairCount !== 1 ? 's' : ''})
-			{/if}
-		</button>
-
-		{#if waiting}
-			<div class="progress-section">
-				<GpuWait taskId={finetuneTaskId} message={finetuneMessage} oncancelled={handleCancelledWaiting} />
-			</div>
-		{:else if finetuneStatus === 'running'}
-			<div class="progress-section">
-				<ProgressBar percent={finetuneProgress} />
-				<p class="font-mono progress-msg">{finetuneMessage}</p>
-			</div>
-		{:else if finetuneStatus === 'complete'}
-			<div class="status-complete font-ui">
-				<CheckCircle size={16} />
-				Training complete! Model saved to library.
-			</div>
-		{:else if finetuneStatus === 'error'}
-			<div class="status-error font-ui">
-				<AlertCircle size={16} />
-				{finetuneMessage}
-			</div>
-		{/if}
-	</div>
-
-	<div class="section">
-		<h2 class="section-title font-ui">
-			<Brain size={18} />
-			Model Library
-		</h2>
-
-		{#if models.length === 0}
-			<div class="empty-state font-ui">
-				No custom models yet. Fine-tune a model above.
-			</div>
-		{:else}
-			<div class="model-list">
-				{#each models as model}
-					<div class="model-card">
-						<div class="model-name font-mono">{model.name}</div>
-						<div class="model-meta font-ui">
-							Base: {recordedModelLabel(model.base_model)} | {model.n_training_images} images
-							{#if model.final_loss != null}
-								| Loss: {model.final_loss.toFixed(4)}
+	{:else}
+		<WorkspaceDock id="training" sides={['data', 'finetune']}>
+			<DockColumn id="data" size={280} min={220} max={420} collapsible label="Training data">
+				<Panel id="data" title="Training data" meta="{pairCount} pair{pairCount !== 1 ? 's' : ''}" data-testid="training-data">
+					{#snippet actions()}
+						<IconButton label="Refresh training data" icon={RefreshCw} size={12} onclick={loadPairs} />
+					{/snippet}
+					<PanelState
+						state={loading && pairs.length === 0 ? 'loading' : pairCount === 0 ? 'empty' : 'ready'}
+						empty={{ title: 'No training data yet', body: 'Corrected masks collected from the editor are used as training data. Edit masks in the editor, then move between images to collect pairs.' }}
+					>
+						<ul class="pairs" aria-label="Training pairs">
+							{#each pairs as pair (pair.key ?? `${pair.condition}/${pair.base_name}`)}
+								<li class="pair">
+									<span class="pair-key" title="{pair.condition}/{pair.base_name}">{pair.condition}/{pair.base_name}</span>
+									<IconButton
+										label="Remove {pair.condition}/{pair.base_name}"
+										icon={Trash2}
+										size={12}
+										disabled={$projectAccess.readOnly}
+										onclick={() => (pendingRemove = { condition: pair.condition, base_name: pair.base_name })}
+									/>
+								</li>
+							{/each}
+						</ul>
+					</PanelState>
+				</Panel>
+			</DockColumn>
+			<DockColumn id="finetune" size={320} min={260} max={460} collapsible label="Fine-tune">
+				<Panel id="finetune" title="Fine-tune" data-testid="training-finetune">
+					<div class="scroll">
+						<KeyValue>
+							<ParamRow key="Model name" control="training.model_name" value={modelName}>
+								<TextField label="Model name" mono value={modelName} placeholder="custom_senescent" oninput={(v) => (modelName = v)} />
+							</ParamRow>
+							<ParamRow key="Base model" control="training.base_model" value={baseModel}>
+								<Select label="Base model" value={baseModel} options={baseModels} onchange={(v) => (baseModel = v)} />
+							</ParamRow>
+							<ParamRow key="Epochs" control="training.n_epochs" value={nEpochs}>
+								<NumberField label="Epochs" value={nEpochs} min={10} max={1000} step={10} onchange={(v) => (nEpochs = v ?? nEpochs)} />
+							</ParamRow>
+							<ParamRow key="Learning rate" control="training.learning_rate" value={learningRate}>
+								<NumberField label="Learning rate" value={learningRate} min={0.0000001} step={0.000001} onchange={(v) => (learningRate = v ?? learningRate)} />
+							</ParamRow>
+						</KeyValue>
+						<div class="status">
+							{#if waiting}
+								<GpuWait taskId={finetuneTaskId} message={finetuneMessage} oncancelled={handleCancelledWaiting} />
+							{:else if finetuneStatus === 'running'}
+								<JobProgress progress={finetuneProgress} message={finetuneMessage} label="Fine-tuning progress" />
+							{:else if finetuneStatus === 'complete'}
+								<p class="done" role="status"><CheckCircle size={13} aria-hidden="true" /> Training complete. The model is in the library.</p>
+							{:else if finetuneStatus === 'error'}
+								<p class="failed" role="alert"><AlertCircle size={13} aria-hidden="true" /> {finetuneMessage}</p>
+							{:else}
+								<p class="idle">Uses every collected pair. Start from the context bar or with Ctrl+R.</p>
 							{/if}
 						</div>
-						<div class="model-path font-mono">{model.path}</div>
 					</div>
-				{/each}
-			</div>
-		{/if}
-	</div>
-</div>
+				</Panel>
+			</DockColumn>
+			<DockColumn id="library" fill label="Model library">
+				<Panel id="library" title="Model library" meta={countOf(models.length, 'model')} data-testid="training-library">
+					<PanelState
+						state={loading && models.length === 0 ? 'loading' : models.length === 0 ? 'empty' : 'ready'}
+						empty={{ title: 'No custom models yet', body: 'Fine-tune a model to add it here.' }}
+					>
+						<VirtualTable id="training.models" label="Model library" columns={modelColumns} source={modelSource} data-testid="training-models" />
+					</PanelState>
+				</Panel>
+			</DockColumn>
+		</WorkspaceDock>
+	{/if}
+</Workspace>
+
+<ConfirmDialog
+	open={pendingRemove !== null}
+	title="Remove training pair?"
+	message={pendingRemove ? `Remove ${pendingRemove.condition}/${pendingRemove.base_name} from the training data? The image and its masks are not deleted.` : ''}
+	actions={[
+		{ label: 'Cancel', variant: 'secondary', onclick: () => (pendingRemove = null) },
+		{ label: 'Remove', variant: 'danger', onclick: confirmRemove }
+	]}
+/>
 
 <style>
-	.page-training {
+	.whole {
 		display: flex;
 		flex-direction: column;
-		gap: 24px;
-		max-width: 700px;
+		height: 100%;
+		background: var(--cq-p1);
 	}
-
-	.section {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
+	.ctx-count {
+		color: var(--cq-faint-aa);
+		flex: none;
 	}
-
-	.section-title {
+	.ctx-spacer {
+		flex: 1;
+	}
+	.scroll {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
+	.pairs {
+		list-style: none;
+		margin: 0;
+		padding: var(--cq-s2) 0;
+		overflow: auto;
+		flex: 1;
+		min-height: 0;
+	}
+	.pair {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		font-size: 15px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0;
+		gap: var(--cq-s3);
+		height: var(--cq-h-tree);
+		padding: 0 4px 0 8px;
 	}
-
-	.section-desc {
-		font-size: 12px;
-		color: var(--text-muted);
-		margin: 0;
-		line-height: 1.5;
+	.pair:hover {
+		background: var(--cq-p2);
 	}
-
-	.empty-state {
-		padding: 24px;
-		text-align: center;
-		color: var(--text-faint);
-		font-size: 13px;
-		background: var(--bg-sunken);
-		border-radius: var(--radius-md);
-	}
-
-	.pair-badge {
-		display: inline-block;
-		padding: 4px 10px;
-		background: var(--accent-soft);
-		color: var(--accent);
-		border-radius: var(--radius-pill);
-		font-size: 12px;
-		align-self: flex-start;
-	}
-
-	.pair-list {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		max-height: 200px;
-		overflow-y: auto;
-	}
-
-	.pair-item {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 6px 10px;
-		background: var(--bg-elevated);
-		border-radius: var(--radius-sm);
-	}
-
 	.pair-key {
-		font-size: 12px;
-		color: var(--text);
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 	}
-
-	.btn-icon {
-		background: none;
-		border: none;
-		padding: 4px;
-		cursor: pointer;
-		color: var(--text-muted);
-		border-radius: var(--radius-sm);
+	.status {
+		padding: var(--cq-s4) 0;
 	}
-
-	.btn-icon:hover {
-		color: var(--danger);
-		background: var(--danger-soft, rgba(255, 0, 0, 0.1));
-	}
-
-	.form-grid {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 12px;
-	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.form-field label {
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-	}
-
-	.form-field input, .form-field select {
-		padding: 8px 10px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 13px;
-	}
-
-	.form-field input:focus, .form-field select:focus {
-		border-color: var(--accent);
-		outline: none;
-	}
-
-	.btn-primary {
+	.status p {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 10px 20px;
-		background: var(--accent);
-		color: white;
-		border: none;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 500;
-		cursor: pointer;
-		align-self: flex-start;
-	}
-
-	.btn-primary:hover:not(:disabled) {
-		opacity: 0.9;
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.progress-section {
-		display: flex;
-		flex-direction: column;
 		gap: 6px;
-	}
-
-	.progress-msg {
-		font-size: 11px;
-		color: var(--text-muted);
 		margin: 0;
+		padding: 0 8px;
+		line-height: 1.4;
 	}
-
-	.status-complete {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		color: var(--success, #22c55e);
-		font-size: 13px;
+	.idle {
+		color: var(--cq-faint-aa);
 	}
-
-	.status-error {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		color: var(--danger, #ef4444);
-		font-size: 13px;
+	.done {
+		color: var(--cq-ok);
 	}
-
-	.model-list {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.model-card {
-		padding: 12px;
-		background: var(--bg-elevated);
-		border-radius: var(--radius-md);
-		border: 1px solid var(--border);
-	}
-
-	.model-name {
-		font-size: 14px;
-		font-weight: 600;
-		color: var(--text);
-	}
-
-	.model-meta {
-		font-size: 11px;
-		color: var(--text-muted);
-		margin-top: 4px;
-	}
-
-	.model-path {
-		font-size: 10px;
-		color: var(--text-faint);
-		margin-top: 4px;
-		word-break: break-all;
-	}
-
-	:global(.spin) {
-		animation: spin 1s linear infinite;
-	}
-
-	@keyframes spin {
-		from { transform: rotate(0deg); }
-		to { transform: rotate(360deg); }
+	.failed {
+		color: var(--cq-bad);
 	}
 </style>

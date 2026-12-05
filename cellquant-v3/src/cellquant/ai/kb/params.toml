@@ -1,0 +1,1187 @@
+# Plain-language notes for every parameter in params.generated.json.
+#
+# One table per parameter id. Fields:
+#   label           the control's name as the person sees it
+#   screen          the screen the parameter belongs to (a screens.toml id)
+#   control         the parameter's own control id (= the parameter id) when it
+#                   is shown on that screen, or "" when no control shows it
+#   unit            "" when the value has no unit
+#   range           [min, max] for numbers, taken from the UI control
+#   range_note      present when no UI control bounds the number and the
+#                   range was chosen by hand
+#   choices         only for text values whose allowed values come from the UI
+#                   (values from the code are in params.generated.json)
+#   plain           2-4 sentences for a biologist; no code names
+#   when_to_change, raise, lower, pitfalls
+#   no_effect       true when the code ignores the setting in this version
+#                   (the assistant may explain it but never suggest it)
+#   ineffective_values  values the code treats as "off" (never suggested)
+#
+# Every statement here was checked against the code that uses the parameter
+# (tasks/worker.py, core/*, and the screens in frontend/src/routes). Keep it so.
+
+# ── Segmentation ───────────────────────────────────────────────────
+
+["segmentation.model_type"]
+label = "Model"
+screen = "segmentation"
+control = "segmentation.model_type"
+unit = ""
+choices = ["cpsam"]
+plain = "Which Cellpose model finds the cells. Cellpose-SAM handles most cell types, stains and brightfield images. It is the only model built into the version of Cellpose that CellQuant uses, so the list offers Cellpose-SAM and the lab's own fine-tuned models."
+when_to_change = "Keep Cellpose-SAM, or pick a model your lab fine-tuned on its own corrected masks."
+raise = ""
+lower = ""
+pitfalls = "Older model names (Cyto3, Cyto2, Nuclei, TissueNet) are no longer offered. A setting saved with one of them still runs Cellpose-SAM, and the screen shows it as, for example, Cellpose-SAM (was: Cyto3). The run record names the model that really ran on each image."
+
+["segmentation.diameter"]
+label = "Diameter (px)"
+screen = "segmentation"
+control = "segmentation.diameter"
+unit = "px"
+range = [0, 500]
+plain = "The typical width of one cell in your images, in pixels. Cellpose resizes each image so that cells of this width come out at the size it works best with. 0 or blank gives no size hint, and Cellpose-SAM then works on the image at its own scale."
+when_to_change = "Set it when cells are split into pieces or merged together, or when they are much smaller or larger than about 30 pixels across. Measure a few typical cells to get a value."
+raise = "Cells are cut into several pieces, or small debris is outlined as cells."
+lower = "Neighbouring cells are merged into one mask, or small cells are missed."
+pitfalls = "A value far from the real cell size makes masks worse, not better. Blank is a good first try with Cellpose-SAM. One value applies to every image unless a condition has its own diameter."
+
+["segmentation.flow_threshold"]
+label = "Flow threshold"
+screen = "segmentation"
+control = "segmentation.flow_threshold"
+unit = ""
+range = [0, 3]
+plain = "How strictly Cellpose checks each shape it found before keeping it as a cell. Higher values keep more shapes, including irregular ones. Lower values keep only shapes Cellpose is confident about. The default is 0.4."
+when_to_change = "Change it when cells you can clearly see are missing, or when ragged, implausible shapes are kept as cells."
+raise = "Visible cells are missing from the masks. Try 0.6 to 1.0."
+lower = "Masks include ragged or implausible shapes. Try 0.2 to 0.3."
+pitfalls = "Change it in small steps and look at a few images in the mask editor after each run."
+
+["segmentation.cellprob_threshold"]
+label = "Cell probability"
+screen = "segmentation"
+control = "segmentation.cellprob_threshold"
+unit = ""
+range = [-6, 6]
+plain = "How cell-like a pixel must look before Cellpose counts it as part of a cell. Lower values find more and larger cells, including dim ones. Higher values find fewer, smaller cells and ignore faint areas. The default is 0."
+when_to_change = "Change it when dim cells are missed, or when background haze is outlined as cells."
+raise = "Background or haze is outlined as cells, or masks spill past the cell edges. Try 1 to 2."
+lower = "Dim cells are missed, or masks stop short of the cell edges. Try -1 to -3."
+pitfalls = "Very low values can merge faint background into neighbouring cells."
+
+["segmentation.min_size"]
+label = "Min cell size (px)"
+screen = "segmentation"
+control = "segmentation.min_size"
+unit = "px²"
+range = [1, 1000]
+plain = "The smallest object, measured as an area in pixels, that is kept as a cell. Anything smaller is discarded as debris. The default is 15 pixels."
+when_to_change = "Raise it when specks and fragments appear as cells; lower it when genuinely small cells disappear."
+raise = "Small specks, debris or cell fragments appear in the masks."
+lower = "Genuinely small cells are missing from the masks."
+pitfalls = "This is an area, not a width: a round cell 10 pixels across covers about 80 pixels."
+
+["segmentation.batch_size"]
+label = "Batch size"
+screen = "segmentation"
+control = ""
+unit = ""
+range = [1, 32]
+range_note = "No screen shows this value any more; the range is the one the old control had."
+no_effect = true
+plain = "How many images would be sent to the graphics card together. In this version of CellQuant each image is segmented on its own, so this setting changes neither speed nor results, and the Segmentation screen no longer shows it."
+when_to_change = "Leave it at the default."
+raise = "No effect in this version of CellQuant."
+lower = "No effect in this version of CellQuant."
+pitfalls = ""
+
+["segmentation.use_gpu"]
+label = "Use GPU"
+screen = "segmentation"
+control = "segmentation.use_gpu"
+unit = ""
+plain = "Runs Cellpose on the graphics card (GPU) when one is available, which is usually much faster than the processor. If no suitable graphics card is found, CellQuant uses the processor instead."
+when_to_change = "Turn it off only when the graphics card runs out of memory or is needed for other work."
+raise = ""
+lower = ""
+pitfalls = "Only one graphics-card job runs at a time on this computer, so a run may wait for someone else's job to finish."
+
+["segmentation.skip_existing"]
+label = "Continue / start fresh"
+screen = "segmentation"
+control = ""
+unit = ""
+plain = "When some images already have masks, Continue segments only the images without one and keeps the existing masks as they are. Start fresh segments every image again. You choose between them in the dialog that opens when you run segmentation."
+when_to_change = "Use Continue after an interrupted run, or when masks were corrected by hand."
+raise = ""
+lower = ""
+pitfalls = "Start fresh replaces every existing mask. Masks corrected in the mask editor are kept unless you choose to overwrite them in the dialog that asks about them."
+
+["segmentation.edited"]
+label = "Masks edited by hand"
+screen = "segmentation"
+control = ""
+unit = ""
+plain = "What a segmentation run does with images whose masks were corrected in the mask editor. When a run would replace such masks, CellQuant lists the images and asks: skip them, so they keep their edited masks, or overwrite their edits. The choice applies to that run only."
+when_to_change = "Skip keeps the hand corrections. Overwrite only when the edits are no longer wanted, for example after changing the segmentation channel."
+raise = ""
+lower = ""
+pitfalls = "Overwritten edits cannot be recovered. An ImageJ RoiSet saved beside an overwritten mask is removed or set aside, because it describes cells that are gone."
+
+["segmentation.segmentation_suffixes"]
+label = "Segmentation channels"
+screen = "segmentation"
+control = ""
+unit = ""
+plain = "Which channels Cellpose looks at to find the cells. They are the channels ticked in the Seg column of the channel table on the Experiment screen. Several ticked channels are given to Cellpose together. With none ticked, CellQuant uses the whole-cell channel, or the nuclear channel when there is no whole-cell channel."
+when_to_change = "Tick the channel that shows the whole cell outline best, such as brightfield or a cytoplasm stain; add the nuclear stain if cells touch each other."
+raise = ""
+lower = ""
+pitfalls = "Tick at most three channels: CellQuant passes only the first three to Cellpose. A channel that does not show cell outlines (for example a dim, spotty marker) makes the masks worse."
+
+# ── Segmentation: per-condition settings ───────────────────────────
+
+["segmentation.override.diameter"]
+label = "Diameter (this condition)"
+screen = "segmentation"
+control = "segmentation.override.diameter"
+unit = "px"
+range = [0, 500]
+plain = "A cell diameter used for one condition only, instead of the main Diameter setting. Leave it blank to use the main setting."
+when_to_change = "Use it when one condition's cells are clearly larger or smaller than the others, for example after a treatment that makes cells swell."
+raise = "This condition's cells are cut into pieces."
+lower = "This condition's neighbouring cells are merged together."
+pitfalls = "Different diameters per condition change how cells are outlined, so check that the masks look comparable before comparing conditions."
+
+["segmentation.override.flow_threshold"]
+label = "Flow (this condition)"
+screen = "segmentation"
+control = "segmentation.override.flow_threshold"
+unit = ""
+range = [0, 3]
+plain = "A flow threshold used for one condition only, instead of the main Flow threshold. Leave it blank to use the main setting."
+when_to_change = "Use it when one condition's cells have an unusual shape and lose or gain masks compared with the others."
+raise = "Visible cells in this condition are missing."
+lower = "This condition's masks include ragged shapes."
+pitfalls = "Different thresholds per condition can create differences between conditions that are not biological."
+
+["segmentation.override.cellprob_threshold"]
+label = "Cell probability (this condition)"
+screen = "segmentation"
+control = ""
+unit = ""
+range = [-6, 6]
+plain = "A cell-probability threshold used for one condition only, instead of the main Cell probability setting. It is not shown on any screen in this version, so the main setting always applies."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Background is outlined as cells in this condition."
+lower = "Dim cells are missed in this condition."
+pitfalls = ""
+
+["segmentation.override.min_size"]
+label = "Min size (this condition)"
+screen = "segmentation"
+control = "segmentation.override.min_size"
+unit = "px²"
+range = [1, 1000]
+plain = "A smallest-cell area, in pixels, used for one condition only, instead of the main Min Cell Size. Leave it blank to use the main setting."
+when_to_change = "Use it when one condition has much more debris, or much smaller cells, than the others."
+raise = "Debris appears as cells in this condition."
+lower = "Small cells in this condition are missing."
+pitfalls = ""
+
+["segmentation.override.model_type"]
+label = "Model (this condition)"
+screen = "segmentation"
+control = "segmentation.override.model_type"
+unit = ""
+choices = ["cpsam"]
+plain = "A Cellpose model used for one condition only. Global means the main Model setting applies."
+when_to_change = "Rarely needed: Cellpose-SAM is the only model built in."
+raise = ""
+lower = ""
+pitfalls = "A fine-tuned model can be used for one condition only when it is also the main Model. An older model name saved here (Cyto3, Cyto2, Nuclei) runs Cellpose-SAM and is shown as Cellpose-SAM (was: ...)."
+
+["segmentation.override.pre_smooth_sigma"]
+label = "Pre-blur σ (this condition)"
+screen = "segmentation"
+control = "segmentation.override.pre_smooth_sigma"
+unit = "px"
+range = [0, 10]
+range_note = "The screen sets no upper limit; 10 pixels was chosen by hand."
+plain = "Blurs the images of one condition slightly before Cellpose looks at them. This fills in hollow or ring-shaped nuclei so they are found as one object. It only affects how cells are found; brightness is still measured on the original images. 0 or blank means no blur."
+when_to_change = "Use it when nuclei or cells with a bright rim and a dark centre are split or missed."
+raise = "Ring-shaped cells are still split or missed. Try 1 to 3."
+lower = "Neighbouring cells start to merge."
+pitfalls = "Too much blur merges neighbouring cells."
+
+["segmentation.override.segmentation_suffixes"]
+label = "Seg channels (this condition)"
+screen = "segmentation"
+control = "segmentation.override.segmentation_suffixes"
+unit = ""
+plain = "Which channels Cellpose looks at to find cells in one condition only, instead of the Seg column of the channel table."
+when_to_change = "Use it when one condition lacks a channel, or when another channel shows the cell outlines better there."
+raise = ""
+lower = ""
+pitfalls = "Outlines found from different channels can differ in size, which affects comparisons between conditions."
+
+# ── Quantification ─────────────────────────────────────────────────
+
+["quantification.background_method"]
+label = "Background method"
+screen = "quantification"
+control = "quantification.background_method"
+unit = ""
+plain = "How CellQuant estimates the background glow that is subtracted from each cell's brightness. Auto picks a method per image from how much of the image is covered by cells and how even the background is. Local methods give each cell its own background from the space around it."
+when_to_change = "Keep Auto unless you need every image to use the same method, for example to match an earlier analysis."
+raise = ""
+lower = ""
+pitfalls = "Auto may choose different methods for different images; the results table records the method used for each one. A manual background value or a negative-control image replaces the chosen method."
+
+["quantification.background_scope"]
+label = "Background away from"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Which pixels may count as background. All objects keeps every segmented object out of the background, including cells removed by the quality filters or for touching the edge. Kept cells is the rule of earlier versions: a removed cell counted as background for its neighbours, which raised their background and lowered their CTCF. The run buttons always use All objects; the run record says which rule each run used."
+when_to_change = "Keep All objects. Kept cells exists only to reproduce numbers from runs made before this change."
+raise = ""
+lower = ""
+pitfalls = "Do not compare CTCF values measured under the two rules. A manual background value or a negative-control image is not affected by this setting."
+
+["quantification.outlier_threshold"]
+label = "Outlier threshold (MAD)"
+screen = "quantification"
+control = "quantification.outlier_threshold"
+unit = ""
+range = [1, 10]
+plain = "How unusual a cell must be before it is flagged as an outlier. Each cell is compared with the other cells of its condition, separately for its area and for each marker, using a robust score based on the median. Flagged cells are marked in the results, not deleted."
+when_to_change = "3.5 is the standard choice and rarely needs changing."
+raise = "Too many ordinary-looking cells are flagged. 5 flags only extreme cells."
+lower = "Clearly abnormal cells are not flagged. Values below 3 flag many ordinary cells."
+pitfalls = "Exports from the Results screen leave flagged cells out unless you tick the option to include outliers. Conditions with fewer than three cells are never flagged."
+
+["quantification.manual_background_value"]
+label = "Manual background value"
+screen = "quantification"
+control = "quantification.manual_background_value"
+unit = "intensity"
+range = [0, 65535]
+range_note = "The screen sets no limits; 0 to 65535 (the 16-bit range) was chosen by hand."
+plain = "A fixed background brightness, in the image's intensity units, subtracted from every cell in every image and every marker. It replaces the background method and any negative-control image. Leave it empty to let CellQuant estimate the background."
+when_to_change = "Use it only when you measured the background yourself and want exactly that value used everywhere."
+raise = "Measurements look too high because the value entered is below the real background."
+lower = "Many cells come out with a corrected fluorescence of zero, a sign the value is above the real background."
+pitfalls = "One number for all images and all markers ignores differences between them."
+
+["quantification.negative_control_path"]
+label = "Negative control path"
+screen = "quantification"
+control = "quantification.negative_control_path"
+unit = ""
+plain = "An image of a cell-free or unstained field taken with the same settings. CellQuant uses its median brightness as the background for every cell in every image. It replaces the background method, unless a manual background value is also given."
+when_to_change = "Use it when cells cover so much of the image that there is little background left to measure."
+raise = ""
+lower = ""
+pitfalls = "The same image serves every marker channel, so it fits best when you measure one marker. If the file cannot be read, CellQuant notes it in the log and uses the background method instead."
+
+["quantification.marker_suffixes"]
+label = "Marker channels"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "The channels whose brightness is measured in each cell. They are the channels ticked in the Quant column of the channel table on the Experiment screen. Each gives its own set of columns in the results."
+when_to_change = "Change the Quant column on the Experiment screen."
+raise = ""
+lower = ""
+pitfalls = "An excluded channel is never measured, even when Quant is ticked."
+
+["quantification.marker_names"]
+label = "Marker names"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "The names given to the measured channels in the results columns. They come from the Name column of the channel table on the Experiment screen."
+when_to_change = "Rename a channel on the Experiment screen before quantifying."
+raise = ""
+lower = ""
+pitfalls = "Give each measured channel a different name, or their result columns get mixed up."
+
+["quantification.mitochondrial_markers"]
+label = "Mitochondrial markers"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Marker channels whose signal inside the nucleus is subtracted from the cell's total, so only signal outside the nucleus counts. To find the nuclei, CellQuant runs Cellpose a second time on the nuclear channel. They are the channels ticked in the Mito column of the channel table."
+when_to_change = "Tick Mito for a mitochondrial dye whose signal over the nucleus is out-of-focus light rather than mitochondria."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role; without one the subtraction is skipped. The extra Cellpose run makes quantification slower."
+
+["quantification.nuclear_quant_markers"]
+label = "Nucleus markers"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Marker channels also measured inside the nucleus of each cell. They are the quantified channels ticked in the Nucleus column of the channel table on the Experiment screen."
+when_to_change = "Tick Nucleus for a channel on the Experiment screen."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role. Nuclei come from the edited nuclear mask of an image if there is one, otherwise from the automatic nuclei pass, which makes quantification slower."
+
+["quantification.cyto_quant_markers"]
+label = "Cytoplasm markers"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Marker channels also measured in the cytoplasm of each cell, the whole cell minus its nucleus. They are the quantified channels ticked in the Cytoplasm column of the channel table on the Experiment screen."
+when_to_change = "Tick Cytoplasm for a channel on the Experiment screen."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role. A cell with no nucleus found has no cytoplasm value."
+["quantification.use_gpu"]
+label = "Use GPU (nuclear correction)"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Whether the extra Cellpose run that finds nuclei for the mitochondrial correction uses the graphics card. It matters only when a mitochondrial marker is set. It follows the Use GPU setting of the Segmentation screen."
+when_to_change = "Change Use GPU on the Segmentation screen."
+raise = ""
+lower = ""
+pitfalls = ""
+
+# ── Quantification: QC filters ─────────────────────────────────────
+
+["quantification.qc.enabled"]
+label = "Enable QC filtering"
+screen = "quantification"
+control = "quantification.qc.enabled"
+unit = ""
+plain = "Turns the cell quality filters on or off. When it is off, every cell in the masks is measured, including cells touching the image edge. The masks themselves are never changed by the filters."
+when_to_change = "Keep it on; turn it off only to measure every outlined cell."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["quantification.qc.remove_border_objects"]
+label = "Remove border objects"
+screen = "quantification"
+control = "quantification.qc.remove_border_objects"
+unit = ""
+plain = "Leaves out cells that touch the edge of the image. The frame cuts these cells off, so their area and brightness are incomplete. It is on by default."
+when_to_change = "Keep it on for per-cell measurements. Turn it off only if you need every cell counted."
+raise = ""
+lower = ""
+pitfalls = "Large cells touch the edge more often, so this removes a bigger share of them."
+
+["quantification.qc.min_area"]
+label = "Minimum area"
+screen = "quantification"
+control = ""
+unit = "px²"
+range = [1, 1000000]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "Cells smaller than this area, in pixels, are left out of the measurements. Empty means no lower limit. It is not shown on any screen in this version."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Small fragments are being measured as cells."
+lower = "Real small cells are being left out."
+pitfalls = ""
+
+["quantification.qc.max_area"]
+label = "Maximum area"
+screen = "quantification"
+control = ""
+unit = "px²"
+range = [1, 1000000]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "Cells larger than this area, in pixels, are left out of the measurements. Empty means no upper limit. It is not shown on any screen in this version."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Real large cells are being left out."
+lower = "Clumps of merged cells are being measured as one cell."
+pitfalls = ""
+
+["quantification.qc.area_iqr_factor"]
+label = "Area filter (IQR fences)"
+screen = "quantification"
+control = "quantification.qc.area_iqr_factor"
+unit = ""
+range = [0.5, 5]
+plain = "How far a cell's area may lie outside the typical range of its image before it is left out. CellQuant takes the cells left after the border and shape filters, finds the middle half of their areas, and draws a fence this many times that spread below and above it. It applies only when the Area filter box is ticked, and is skipped for an image with fewer than 4 cells left."
+when_to_change = "Tick the Area filter when debris or clumps of merged cells are being measured. 1.5 is the standard value; 3.0 is lenient."
+raise = "Real small or large cells are being left out. 3.0 removes only extreme sizes."
+lower = "Debris or clumps still get through. Values below 1.5 remove many ordinary cells."
+pitfalls = "The fences are set per image from its own cells, so an image where most cells are enlarged keeps them. Where cell size is the phenotype (for example senescence), compare with the filter off before relying on it."
+["quantification.qc.min_solidity"]
+label = "Solidity filter"
+screen = "quantification"
+control = "quantification.qc.min_solidity"
+unit = ""
+range = [0, 1]
+plain = "Solidity compares a cell's area with the area of the tightest convex outline around it. Smooth, rounded cells score close to 1. Cells with deep notches, or two cells stuck together, score lower. Cells below the minimum are left out of the measurements."
+when_to_change = "Turn on the Solidity Filter when merged pairs of cells or ragged masks are being measured."
+raise = "Merged pairs or ragged masks still get through. Try 0.85 to 0.9."
+lower = "Healthy cells with irregular shapes, such as well-spread or senescent cells, are being left out."
+pitfalls = "It applies only while the Solidity filter box is ticked; changing the value alone does nothing."
+
+["quantification.qc.max_eccentricity"]
+label = "Eccentricity filter"
+screen = "quantification"
+control = "quantification.qc.max_eccentricity"
+unit = ""
+range = [0, 1]
+plain = "Eccentricity describes how stretched an ellipse fitted to the cell is: 0 is a circle and values near 1 are long and thin. Cells above the maximum are left out of the measurements."
+when_to_change = "Turn on the Eccentricity Filter when thin slivers or streaks are outlined as cells."
+raise = "Naturally elongated cells, such as fibroblasts, are being left out."
+lower = "Thin slivers or streaks are still measured."
+pitfalls = "It applies only while the Eccentricity filter box is ticked; changing the value alone does nothing. Elongated cell types need a high value."
+
+["quantification.qc.min_circularity"]
+label = "Circularity filter"
+screen = "quantification"
+control = "quantification.qc.min_circularity"
+unit = ""
+range = [0, 1]
+plain = "Circularity compares a cell's outline with a circle of the same area: 1 is a perfect circle and lower values mean longer, more irregular outlines. Cells below the minimum are left out of the measurements."
+when_to_change = "Turn on the Circularity Filter when outlines with jagged or tangled edges are being measured."
+raise = "Jagged or tangled outlines still get through."
+lower = "Normal cells with irregular edges are being left out."
+pitfalls = "It applies only while the Circularity filter box is ticked; changing the value alone does nothing. Spread cells with protrusions score low even when the mask is correct."
+
+["quantification.qc.max_aspect_ratio"]
+label = "Aspect ratio filter"
+screen = "quantification"
+control = "quantification.qc.max_aspect_ratio"
+unit = ""
+range = [1, 10]
+plain = "The length of a cell divided by its width, from an ellipse fitted to its outline. 1 is round; 3 means three times as long as wide. Cells above the maximum are left out of the measurements."
+when_to_change = "Turn on the Aspect Ratio Filter when long thin artefacts are outlined as cells."
+raise = "Naturally elongated cells are being left out."
+lower = "Long thin artefacts are still measured."
+pitfalls = "It applies only while the Aspect ratio filter box is ticked; changing the value alone does nothing."
+
+["quantification.qc.use_area_iqr"]
+label = "Area filter (on/off)"
+screen = "quantification"
+control = "quantification.qc.use_area_iqr"
+unit = ""
+plain = "The box that turns this quality filter on. While it is ticked, the filter's value (Area filter (IQR fences)) is applied to every image; while it is clear, the value is ignored. It is off until you tick it."
+when_to_change = "Tick it when debris or clumps of merged cells are being measured as cells."
+raise = ""
+lower = ""
+pitfalls = "QC filtering as a whole must also be on for any filter to apply."
+
+["quantification.qc.use_solidity"]
+label = "Solidity filter (on/off)"
+screen = "quantification"
+control = "quantification.qc.use_solidity"
+unit = ""
+plain = "The box that turns this quality filter on. While it is ticked, the filter's value (Min Solidity) is applied to every image; while it is clear, the value is ignored. It is off until you tick it."
+when_to_change = "Tick it when merged pairs of cells or ragged masks are being measured."
+raise = ""
+lower = ""
+pitfalls = "QC filtering as a whole must also be on for any filter to apply."
+
+["quantification.qc.use_eccentricity"]
+label = "Eccentricity filter (on/off)"
+screen = "quantification"
+control = "quantification.qc.use_eccentricity"
+unit = ""
+plain = "The box that turns this quality filter on. While it is ticked, the filter's value (Max Eccentricity) is applied to every image; while it is clear, the value is ignored. It is off until you tick it."
+when_to_change = "Tick it when thin slivers or streaks are outlined as cells."
+raise = ""
+lower = ""
+pitfalls = "QC filtering as a whole must also be on for any filter to apply."
+
+["quantification.qc.use_circularity"]
+label = "Circularity filter (on/off)"
+screen = "quantification"
+control = "quantification.qc.use_circularity"
+unit = ""
+plain = "The box that turns this quality filter on. While it is ticked, the filter's value (Min Circularity) is applied to every image; while it is clear, the value is ignored. It is off until you tick it."
+when_to_change = "Tick it when outlines with jagged or tangled edges are being measured."
+raise = ""
+lower = ""
+pitfalls = "QC filtering as a whole must also be on for any filter to apply."
+
+["quantification.qc.use_aspect_ratio"]
+label = "Aspect ratio filter (on/off)"
+screen = "quantification"
+control = "quantification.qc.use_aspect_ratio"
+unit = ""
+plain = "The box that turns this quality filter on. While it is ticked, the filter's value (Max Aspect Ratio) is applied to every image; while it is clear, the value is ignored. It is off until you tick it."
+when_to_change = "Tick it when long thin artefacts are outlined as cells."
+raise = ""
+lower = ""
+pitfalls = "QC filtering as a whole must also be on for any filter to apply."
+
+# ── Quantification: JC-1 ───────────────────────────────────────────
+
+["quantification.jc1.enabled"]
+label = "JC-1 ratio"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Adds a red-to-green JC-1 ratio for each cell to the results, as a measure of mitochondrial membrane potential. These settings are not on any screen in this version; the JC-1 Ratio tab on the Results screen compares the red and green channels you pick there."
+when_to_change = "Use the JC-1 Ratio tab on the Results screen."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["quantification.jc1.red_marker"]
+label = "JC-1 red channel"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "The name of the red channel, which shows JC-1 aggregates in polarised mitochondria. It must match a marker name in the results. Not shown on any screen in this version."
+when_to_change = "Use the JC-1 Ratio tab on the Results screen."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["quantification.jc1.green_marker"]
+label = "JC-1 green channel"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "The name of the green channel, which shows JC-1 monomers. It must match a marker name in the results. Not shown on any screen in this version."
+when_to_change = "Use the JC-1 Ratio tab on the Results screen."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["quantification.jc1.min_area"]
+label = "JC-1 minimum cell area"
+screen = "quantification"
+control = ""
+unit = "px²"
+range = [0, 100000]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "Cells smaller than this area, in pixels, are left out of the JC-1 ratio as likely debris. The default is 50 pixels. Not shown on any screen in this version."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Debris is included in the ratio."
+lower = "Small real cells are left out of the ratio."
+pitfalls = ""
+
+["quantification.jc1.require_positive"]
+label = "JC-1: drop non-positive cells"
+screen = "quantification"
+control = ""
+unit = ""
+plain = "Removes cells whose corrected fluorescence is zero or below in either channel before the ratio is taken, because a ratio is meaningless for them. Keep it on. Not shown on any screen in this version."
+when_to_change = "Do not turn it off."
+raise = ""
+lower = ""
+pitfalls = ""
+
+# ── Experiment: channel set-up ─────────────────────────────────────
+
+["experiment.nuclear_suffix"]
+label = "Nuclear channel"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "The channel whose role is Nuclear in the channel table, for example DAPI or Hoechst. CellQuant saves it with the experiment and uses it to find nuclei for the mitochondrial correction."
+when_to_change = "Set the Role column of the channel table."
+raise = ""
+lower = ""
+pitfalls = "Only one channel should have the Nuclear role."
+
+["experiment.cyto_suffix"]
+label = "Whole-cell channel"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "The channel whose role is Whole Cell in the channel table, often brightfield or a cytoplasm stain. CellQuant saves it with the experiment as part of the channel set-up."
+when_to_change = "Set the Role column of the channel table."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.marker_suffixes"]
+label = "Marker channels (set-up)"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "The channels whose role is Marker in the channel table. CellQuant saves them with the experiment. Which channels are actually measured is set by the Quant column."
+when_to_change = "Set the Role column of the channel table."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.marker_names"]
+label = "Marker names (set-up)"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "The names of the Marker channels, from the Name column of the channel table. CellQuant saves them with the experiment."
+when_to_change = "Edit the Name column of the channel table."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.mitochondrial_markers"]
+label = "Mitochondrial markers (set-up)"
+screen = "experiment"
+control = ""
+unit = ""
+plain = "The channels ticked in the Mito column of the channel table. CellQuant saves them with the experiment."
+when_to_change = "Tick the Mito column of the channel table."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.channel.role"]
+label = "Role"
+screen = "experiment"
+control = "experiment.channel.role"
+unit = ""
+plain = "What a channel shows: Nuclear for a DNA stain, Whole Cell for brightfield or a cytoplasm stain, and Marker for a signal you want to measure. CellQuant guesses the role from the emission wavelength or the channel name when the folder is scanned. The role sets the defaults of the other columns."
+when_to_change = "Correct it whenever the guess is wrong, before segmenting."
+raise = ""
+lower = ""
+pitfalls = "A blue-emitting marker is guessed as Nuclear and needs correcting by hand."
+
+["experiment.channel.name"]
+label = "Name"
+screen = "experiment"
+control = "experiment.channel.name"
+unit = ""
+plain = "The name used for this channel on screen and in the result columns, for example the protein or dye it shows."
+when_to_change = "Name every measured channel before quantifying, so the results are easy to read."
+raise = ""
+lower = ""
+pitfalls = "Two measured channels with the same name mix up their result columns."
+
+["experiment.channel.color"]
+label = "LUT"
+screen = "experiment"
+control = "experiment.channel.color"
+unit = ""
+plain = "The colour used to display this channel in previews. It changes only the display, never the measurements."
+when_to_change = "Change it if two channels look alike in previews."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.channel.useForSegmentation"]
+label = "Seg"
+screen = "experiment"
+control = "experiment.channel.useForSegmentation"
+unit = ""
+plain = "Whether Cellpose looks at this channel to find the cells. Tick the channel that shows the cell outline best, often brightfield or a cytoplasm stain. Several channels can be ticked."
+when_to_change = "Tick a different channel when cells are not outlined well."
+raise = ""
+lower = ""
+pitfalls = "CellQuant passes at most the first three ticked channels to Cellpose."
+
+["experiment.channel.quantify"]
+label = "Quant"
+screen = "experiment"
+control = "experiment.channel.quantify"
+unit = ""
+plain = "Whether this channel's brightness is measured in each cell. Each ticked channel gets its own corrected-fluorescence columns in the results."
+when_to_change = "Tick every channel you want numbers for; untick brightfield and channels used only to find cells."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["experiment.channel.isMitochondrial"]
+label = "Mito"
+screen = "experiment"
+control = "experiment.channel.isMitochondrial"
+unit = ""
+plain = "Marks a Marker channel as a mitochondrial stain, so the signal over the nucleus is subtracted from the cell's total. It needs a channel with the Nuclear role. Only Marker channels can be ticked."
+when_to_change = "Tick it for mitochondrial dyes whose signal over the nucleus is out-of-focus light."
+raise = ""
+lower = ""
+pitfalls = "In this version the subtraction happens when quantification runs from the Segmentation screen with its quantify option on."
+
+["experiment.channel.isNuclearQuant"]
+label = "Nucleus"
+screen = "experiment"
+control = "experiment.channel.isNuclearQuant"
+unit = ""
+plain = "Measures this marker inside the nucleus of each cell as well as over the whole cell: the nuclear area, the background-corrected nuclear CTCF and the mean nuclear intensity. With Cytoplasm also ticked, the results add the ratio of nuclear to cytoplasmic mean. Nuclei come from the edited nuclear mask of an image if there is one, otherwise from the automatic nuclei pass on the Nuclear channel."
+when_to_change = "Tick it for a marker whose nuclear signal matters, for example a transcription factor that moves into the nucleus."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role; without one the column is disabled. A cell with no nucleus found gets empty nuclear values and is flagged in the results as having no nucleus, never zeros. Values are not clamped at zero, so a negative value means the background is higher than the signal there."
+
+["experiment.channel.isCytoQuant"]
+label = "Cytoplasm"
+screen = "experiment"
+control = "experiment.channel.isCytoQuant"
+unit = ""
+plain = "Measures this marker in the cytoplasm of each cell, the whole cell minus its nucleus: the cytoplasm area, the background-corrected cytoplasmic CTCF and the mean cytoplasmic intensity. With Nucleus also ticked, the results add the ratio of nuclear to cytoplasmic mean."
+when_to_change = "Tick it for a marker whose cytoplasmic signal matters on its own, apart from the nucleus."
+raise = ""
+lower = ""
+pitfalls = "It needs a channel with the Nuclear role; without one the column is disabled. A cell whose nucleus fills it has no cytoplasm, so its cytoplasmic values are empty. Both columns are off by default; values saved by older versions were reset to off once."
+
+["experiment.channel.excluded"]
+label = "Exclude channel (eye icon)"
+screen = "experiment"
+control = "experiment.channel.excluded"
+unit = ""
+plain = "Hides a channel from the analysis: it is neither used to find cells nor measured. The files are not touched."
+when_to_change = "Exclude channels you do not need, such as a duplicate or empty channel."
+raise = ""
+lower = ""
+pitfalls = ""
+
+# ── Preprocessing ──────────────────────────────────────────────────
+
+["preprocessing.dark_frame_paths"]
+label = "Dark frame"
+screen = "quantification"
+control = "preprocessing.dark_frame_paths"
+unit = ""
+plain = "Images taken with no light reaching the camera. CellQuant combines them pixel by pixel (median) and subtracts the result from each image before measuring. This removes the camera's own offset and hot pixels."
+when_to_change = "Use it when you recorded dark frames with the same camera settings as your images."
+raise = ""
+lower = ""
+pitfalls = "The correction applies to the measurements only; cells are found on the uncorrected images."
+
+["preprocessing.flat_field_paths"]
+label = "Flat field"
+screen = "quantification"
+control = "preprocessing.flat_field_paths"
+unit = ""
+plain = "Images of an evenly bright, uniform sample. CellQuant combines them (median), scales the result so its middle value is 1, and divides each image by it before measuring. This evens out illumination that is brighter in the centre than at the edges."
+when_to_change = "Use it when cells at the edge of the field look dimmer than cells in the centre for no biological reason."
+raise = ""
+lower = ""
+pitfalls = "The correction applies to the measurements only; cells are found on the uncorrected images."
+
+# ── Video ──────────────────────────────────────────────────────────
+
+["video.mode"]
+label = "Mode"
+screen = "video"
+control = "video.mode"
+unit = ""
+plain = "Per-cell finds the cells once, on a single image made from the whole recording, and follows each cell's brightness over time in a fixed outline. Whole field measures the entire image as one region, with no cell outlines."
+when_to_change = "Use Whole field for a quick overall response, or when cells cannot be outlined."
+raise = ""
+lower = ""
+pitfalls = "Per-cell outlines do not move, so cells that migrate during the recording drift out of them."
+
+["video.projection"]
+label = "Segment on"
+screen = "video"
+control = "video.projection"
+unit = ""
+plain = "How the frames of a recording are combined into the single image on which cells are found. Max keeps every cell that lit up at any time and is the default. Percentile is like max but ignores hot pixels. Std highlights pixels that changed; mean gives the steadiest image but dims cells that responded only briefly."
+when_to_change = "Keep Max unless hot pixels or noise get outlined as cells (try Percentile)."
+raise = ""
+lower = ""
+pitfalls = "Std drops cells that stay bright without changing, which biases results toward responders."
+
+["video.projection_percentile"]
+label = "Percentile"
+screen = "video"
+control = "video.projection_percentile"
+unit = "%"
+range = [90, 99.9]
+plain = "For the Percentile projection, which brightness percentile of each pixel over time is used. 99 is close to the maximum but ignores the brightest 1 percent of frames."
+when_to_change = "Lower it when hot pixels or flashes are still outlined as cells."
+raise = "Dim responding cells are not found."
+lower = "Hot pixels or brief flashes are outlined as cells."
+pitfalls = ""
+
+["video.diameter"]
+label = "Cell diameter (px)"
+screen = "video"
+control = "video.diameter"
+unit = "px"
+range = [5, 300]
+plain = "The typical width of one cell in the recording, in pixels, used when finding cells for Per-cell mode."
+when_to_change = "Set it to the size of a typical cell when cells are split or merged."
+raise = "Cells are cut into pieces."
+lower = "Neighbouring cells are merged together."
+pitfalls = ""
+
+["video.model_type"]
+label = "Video segmentation model"
+screen = "video"
+control = ""
+unit = ""
+plain = "The Cellpose model used to find cells for Per-cell mode. It is Cellpose-SAM and is not shown on any screen."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["video.baseline_mode"]
+label = "Baseline (F₀)"
+screen = "video"
+control = "video.baseline_mode"
+unit = ""
+plain = "Which frames give each cell's resting brightness (F0), against which every change is measured as dF/F0. First fraction uses the start of the recording. Frames before stimulus uses everything before the stimulus frame. Auto-detect finds where each cell first rises clearly above its starting level."
+when_to_change = "Use Frames before stimulus whenever you know when the stimulus was added."
+raise = ""
+lower = ""
+pitfalls = "With Auto-detect, response times cannot be measured, because each cell's baseline ends at its own onset."
+
+["video.baseline_fraction"]
+label = "Baseline fraction"
+screen = "video"
+control = "video.baseline_fraction"
+unit = "fraction"
+range = [0.02, 0.5]
+plain = "For the First-fraction baseline, the share of the recording at its start used as each cell's resting brightness. 0.10 means the first 10 percent of frames."
+when_to_change = "Match it to the stretch of the recording before anything was added."
+raise = "The baseline is noisy because it covers too few frames."
+lower = "The baseline window runs into the response."
+pitfalls = "Without a stimulus frame, the end of this window is treated as the moment of stimulation."
+
+["video.stim_frame"]
+label = "Stimulus frame"
+screen = "video"
+control = "video.stim_frame"
+unit = "frame"
+range = [1, 100000]
+range_note = "The screen sets only a minimum of 1; the maximum was chosen by hand."
+plain = "The frame at which the agonist or stimulus was added. Response times are measured from here, and activity before it counts as spontaneous, not as a response."
+when_to_change = "Set it for every recording with a defined stimulus; scrub the preview to the frame where it went in."
+raise = "The stimulus went in later than the frame set."
+lower = "The stimulus went in earlier than the frame set."
+pitfalls = "A wrong stimulus frame shifts every response time and can turn spontaneous activity into responses."
+
+["video.interval_s"]
+label = "Frame interval (s)"
+screen = "video"
+control = "video.interval_s"
+unit = "s"
+range = [0, 3600]
+range_note = "The screen sets only a minimum of 0; the maximum was chosen by hand."
+plain = "The time between two frames, in seconds. With it, times in the results are in seconds; without it, they are in frames. CellQuant never guesses it from the file."
+when_to_change = "Always set it when you know the acquisition rate."
+raise = "The real time between frames is longer than entered: times in the results come out too short."
+lower = "The real time between frames is shorter than entered: times in the results come out too long."
+pitfalls = ""
+
+["video.event_threshold_sigma"]
+label = "Response threshold"
+screen = "video"
+control = "video.event_threshold_sigma"
+unit = "noise SD"
+range = [1, 8]
+plain = "How far above its noise a cell's dF/F0 must rise to count as a response: a cell responds when it stays above this many noise standard deviations for at least 3 frames after the stimulus. The default is 3."
+when_to_change = "Raise it if noise is counted as responses; lower it if clear responses are missed."
+raise = "Noisy cells are counted as responders."
+lower = "Clear but small responses are missed."
+pitfalls = "It also sets how the Auto-detect baseline finds each cell's onset."
+
+["video.detrend"]
+label = "Photobleaching correction"
+screen = "video"
+control = ""
+unit = ""
+plain = "Divides out a slow exponential fade fitted to the baseline frames, to correct for photobleaching. It is off and not shown on any screen in this version."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["video.event_refractory_frames"]
+label = "Event gap (frames)"
+screen = "video"
+control = ""
+unit = "frames"
+range = [1, 100]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "Two above-threshold stretches closer together than this many frames are counted as one response when oscillations are counted. The default is 5. Not shown on any screen in this version."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "One response that dips briefly is counted as several oscillations."
+lower = "Separate oscillations are merged into one."
+pitfalls = ""
+
+# ── Tracking ───────────────────────────────────────────────────────
+
+["tracking.model"]
+label = "Pretrained model"
+screen = "tracking"
+control = "tracking.model"
+unit = ""
+choices = ["general_2d"]
+plain = "The Trackastra model that links cells from one frame to the next. General 2D is the only choice offered."
+when_to_change = "No change is possible in this version."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["tracking.mode"]
+label = "Linking mode"
+screen = "tracking"
+control = "tracking.mode"
+unit = ""
+choices = ["greedy", "greedy_nodiv", "ilp"]
+plain = "How cells are linked between frames. Greedy is fast and allows a cell to divide into two. Greedy (no divisions) never splits a track. ILP looks for the best links overall and is slower."
+when_to_change = "Use Greedy (no divisions) for cells that do not divide during the recording; try ILP when tracks swap between neighbouring cells."
+raise = ""
+lower = ""
+pitfalls = "ILP needs an extra package (ilpy) that may not be installed on this computer."
+
+["tracking.device"]
+label = "Tracking device"
+screen = "tracking"
+control = ""
+unit = ""
+plain = "Where tracking runs. The default, automatic, lets the tracking software choose between the graphics card and the processor. Not shown on any screen."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = ""
+lower = ""
+pitfalls = ""
+
+# ── Training ───────────────────────────────────────────────────────
+
+["training.base_model"]
+label = "Base model"
+screen = "training"
+control = "training.base_model"
+unit = ""
+choices = ["cpsam"]
+plain = "The Cellpose model that training starts from. Your corrected masks teach it your cells. Cellpose-SAM is the only base offered."
+when_to_change = "No change is possible in this version."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["training.model_name"]
+label = "Model name"
+screen = "training"
+control = "training.model_name"
+unit = ""
+plain = "The name under which the trained model is saved."
+when_to_change = "Give every training run a new, descriptive name, such as the cell type and date."
+raise = ""
+lower = ""
+pitfalls = "Reusing a name saves the new model over the old one."
+
+["training.n_epochs"]
+label = "Epochs"
+screen = "training"
+control = "training.n_epochs"
+unit = "epochs"
+range = [10, 1000]
+plain = "How many times training passes over all your corrected images. More passes fit your images more closely but take longer. The default is 100."
+when_to_change = "Raise it when the trained model is still clearly worse than your corrections; lower it for a quick test."
+raise = "The trained model still misses cells it was shown."
+lower = "Training takes too long, or the model works on the training images but worse on new ones."
+pitfalls = "About a fifth of the images, and always at least one, are held back to check the model rather than to train it, so use several corrected images."
+
+["training.learning_rate"]
+label = "Learning rate"
+screen = "training"
+control = "training.learning_rate"
+unit = ""
+range = [0.0000001, 0.01]
+range_note = "The screen sets only a minimum; the maximum was chosen by hand."
+plain = "How big a step the model takes each time it learns from an image. The default, 0.00001, suits fine-tuning. Larger steps learn faster but can undo what the base model already knew."
+when_to_change = "Leave it at the default unless training clearly fails."
+raise = "Training improves very slowly."
+lower = "The trained model gets worse than the base model."
+pitfalls = ""
+
+["training.batch_size"]
+label = "Training batch size"
+screen = "training"
+control = ""
+unit = "images"
+range = [1, 16]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "How many images the model learns from at once. The default is 2. Not shown on any screen."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Training is slower than the graphics card allows."
+lower = "The graphics card runs out of memory during training."
+pitfalls = ""
+
+# ── Nellie (organelle analysis) ────────────────────────────────────
+
+["nellie.channel_suffix"]
+label = "Channel"
+screen = "nellie"
+control = "nellie.channel_suffix"
+unit = ""
+plain = "The channel with the organelle stain, for example a mitochondrial dye, that Nellie analyses. Auto uses the first available channel."
+when_to_change = "Always pick the organelle channel explicitly."
+raise = ""
+lower = ""
+pitfalls = "Auto may pick a nuclear or brightfield channel."
+
+["nellie.channel_index"]
+label = "Channel index"
+screen = "nellie"
+control = ""
+unit = ""
+range = [0, 10]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "For files that hold several channels in one image, which channel Nellie reads, counting from 0. Not shown on any screen."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Nellie is reading an earlier channel than the organelle stain."
+lower = "Nellie is reading a later channel than the organelle stain."
+pitfalls = ""
+
+["nellie.include_levels"]
+label = "Features"
+screen = "nellie"
+control = "nellie.include_levels"
+unit = ""
+choices = ["organelle", "branch", "image"]
+plain = "Which Nellie measurements are collected: per organelle, per branch of the organelle network, or per whole image."
+when_to_change = "Keep organelle and branch for per-cell network measurements."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["nellie.device"]
+label = "Device"
+screen = "nellie"
+control = "nellie.device"
+unit = ""
+choices = ["auto", "cpu", "gpu"]
+plain = "Where Nellie runs. Auto and GPU use the graphics card when the needed package is installed; otherwise Nellie runs on the processor."
+when_to_change = "Choose CPU if the graphics card runs out of memory."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["nellie.remove_edges"]
+label = "Remove edges"
+screen = "nellie"
+control = "nellie.remove_edges"
+unit = ""
+plain = "Leaves out organelles that touch the edge of the image, because they are cut off."
+when_to_change = "Turn it on when measuring organelle size or shape."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["nellie.otsu_thresh_intensity"]
+label = "Otsu threshold"
+screen = "nellie"
+control = "nellie.otsu_thresh_intensity"
+unit = ""
+plain = "Uses one brightness cut-off for the whole image (Otsu's method) instead of Nellie's adaptive threshold to decide what counts as organelle."
+when_to_change = "Try it when the adaptive threshold picks up too much background."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["nellie.threshold"]
+label = "Manual threshold"
+screen = "nellie"
+control = ""
+unit = "intensity"
+range = [0, 65535]
+range_note = "No screen shows this value; the range was chosen by hand."
+plain = "A fixed brightness cut-off for what counts as organelle. Empty means Nellie chooses one. Not shown on any screen."
+when_to_change = "It cannot be changed from the screens in this version."
+raise = "Background is counted as organelle."
+lower = "Dim organelles are missed."
+pitfalls = ""
+
+["nellie.low_memory"]
+label = "Low memory"
+screen = "nellie"
+control = "nellie.low_memory"
+unit = ""
+plain = "Asks Nellie to use less memory while it works."
+when_to_change = "Turn it on if Nellie runs out of memory on large images."
+raise = ""
+lower = ""
+pitfalls = ""
+
+["nellie.pixel_size_xy"]
+label = "XY (µm)"
+screen = "nellie"
+control = "nellie.pixel_size_xy"
+unit = "µm/px"
+range = [0, 10]
+range_note = "The screen sets only a minimum of 0; the maximum was chosen by hand."
+plain = "The width of one pixel in micrometres. Nellie uses it to report sizes and lengths in micrometres. Empty means it is read from the image file."
+when_to_change = "Set it when the image file does not record the pixel size."
+raise = "The value is below the true pixel width: reported sizes come out too small."
+lower = "The value is above the true pixel width: reported sizes come out too large."
+pitfalls = "A wrong value scales every size and length Nellie reports."
+
+["nellie.pixel_size_z"]
+label = "Z (µm)"
+screen = "nellie"
+control = "nellie.pixel_size_z"
+unit = "µm"
+range = [0, 50]
+range_note = "The screen sets only a minimum of 0; the maximum was chosen by hand."
+plain = "The distance between two focal planes in micrometres, for 3-D stacks. Empty means a 2-D image or the value recorded in the file."
+when_to_change = "Set it for 3-D stacks whose file does not record the step size."
+raise = "The value is below the true step between focal planes."
+lower = "The value is above the true step between focal planes."
+pitfalls = ""
+
+["nellie.time_interval"]
+label = "T (s)"
+screen = "nellie"
+control = "nellie.time_interval"
+unit = "s"
+range = [0, 3600]
+range_note = "The screen sets only a minimum of 0; the maximum was chosen by hand."
+plain = "The time between frames in seconds, for recordings. Empty means a single time point."
+when_to_change = "Set it for time-lapse recordings."
+raise = "The real time between frames is longer than the value entered."
+lower = "The real time between frames is shorter than the value entered."
+pitfalls = ""
+
+# ── SA-β-gal ───────────────────────────────────────────────────────
+
+["sabetagal.white_percentile"]
+label = "White percentile"
+screen = "sabetagal"
+control = "sabetagal.white_percentile"
+unit = "%"
+range = [50, 100]
+plain = "How CellQuant finds the colour of empty, unstained slide in each brightfield image: it takes this percentile of the pixel brightness as the white reference. Every pixel's staining (optical density) is measured against that white, so the blue X-gal colour is judged relative to clear background."
+when_to_change = "Keep 95 unless the images have very little clear background, or bright artefacts such as glare."
+raise = "Cells cover most of the image, so 95 still falls on stained cells and staining is underestimated. Use 98 to 99."
+lower = "Glare or bright dust makes the white reference too bright, so every cell looks more stained. Try 90."
+pitfalls = "Use the same value for every condition you compare; the white reference shifts every cell's staining."
+
+["sabetagal.threshold"]
+label = "OD threshold"
+screen = "sabetagal"
+control = "sabetagal.threshold"
+unit = "OD"
+range = [0, 3]
+range_note = "The screen sets only a minimum of 0; the maximum 3 was chosen by hand (stained cells rarely exceed an optical density of 1)."
+plain = "The staining level (mean optical density of the X-gal proxy channel inside a cell) above which a cell counts as SA-β-gal positive. Empty means CellQuant picks the split automatically per run with Otsu's method on all cells' staining."
+when_to_change = "Set it from a negative control (an unstained or non-senescent sample) before reporting percent positive, and keep it the same for every condition you compare."
+raise = "Cells that look unstained are counted as positive."
+lower = "Clearly blue cells are counted as negative."
+pitfalls = "The automatic split assumes two groups of cells; when nearly all cells are positive or nearly all negative it puts the line in the wrong place and misreports percent positive. The stain separation is a literature default, not calibrated to this lab's X-gal, so the numbers are provisional."
+
+["sabetagal.min_area"]
+label = "Min area"
+screen = "sabetagal"
+control = "sabetagal.min_area"
+unit = "px"
+range = [1, 100000]
+range_note = "The screen sets only a minimum of 1; the maximum was chosen by hand."
+plain = "Cells smaller than this area, in pixels, are left out of the SA-β-gal results. It removes debris and fragments that Cellpose outlined as cells."
+when_to_change = "Raise it when small fragments are counted as cells."
+raise = "Debris or fragments are counted, often as positive because dark specks score high."
+lower = "Real small cells are being left out."
+pitfalls = "The automatic threshold is computed before small objects are removed, so debris can still shift it."
+
+["sabetagal.diameter"]
+label = "Cell diameter"
+screen = "sabetagal"
+control = "sabetagal.diameter"
+unit = "px"
+range = [5, 500]
+range_note = "The screen sets only a minimum of 5; the maximum 500 matches the Segmentation screen's diameter range."
+plain = "The typical cell diameter, in pixels, Cellpose uses to outline cells in brightfield images that have no mask yet. Images that already have masks (for example corrected in the editor) keep them, and this value is not used for them."
+when_to_change = "Set it to the width of a typical cell in your brightfield images, measured in Fiji."
+raise = "Single cells are split into pieces."
+lower = "Neighbouring cells are merged into one outline."
+pitfalls = "It applies only to images without a mask; delete or re-segment existing masks to use a new diameter."

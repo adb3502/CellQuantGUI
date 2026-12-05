@@ -5,6 +5,7 @@
 	 */
 	import { onDestroy, untrack } from 'svelte';
 	import { getMeanTrace, type MeanTrace } from '$lib/api/client';
+	import { baseLayout, getChartTheme } from '$lib/components/charts/chart-theme';
 
 	let {
 		sessionId,
@@ -63,10 +64,10 @@
 		const s = data.sem.map((v) => v ?? 0);
 		const upper = m.map((v, i) => v + s[i]);
 		const lower = m.map((v, i) => v - s[i]);
-		const accent = cssVar('--accent', '#6B5B95');
-		const text = cssVar('--text', '#222');
-		const muted = cssVar('--text-muted', '#888');
-		const border = cssVar('--border', '#ddd');
+		const theme = getChartTheme();
+		const base = baseLayout(theme) as any;
+		const accent = cssVar('--cq-chart-1', '#F2C14E');
+		const muted = theme.textMuted;
 
 		const shapes: any[] = [];
 		const annotations: any[] = [];
@@ -89,11 +90,14 @@
 		], {
 			height,
 			margin: { l: 56, r: 16, t: 12, b: 44 },
-			paper_bgcolor: 'rgba(0,0,0,0)',
-			plot_bgcolor: 'rgba(0,0,0,0)',
-			font: { color: text, size: 11 },
-			xaxis: { title: useTime ? 'Time (s)' : 'Frame', gridcolor: border, zeroline: false },
-			yaxis: { title: 'ΔF/F₀', gridcolor: border, zerolinecolor: border },
+			paper_bgcolor: base.paper_bgcolor,
+			plot_bgcolor: base.plot_bgcolor,
+			font: { ...base.font, size: 11 },
+			hoverlabel: base.hoverlabel,
+			xaxis: { ...base.xaxis, showgrid: true, zeroline: false,
+				title: { text: useTime ? 'Time (s)' : 'Frame', font: { size: 11, color: muted } } },
+			yaxis: { ...base.yaxis,
+				title: { text: 'ΔF/F₀', font: { size: 11, color: muted } } },
 			shapes, annotations,
 			showlegend: false
 		}, { displaylogo: false, responsive: true });
@@ -124,34 +128,42 @@
 </div>
 
 <style>
+	/* Studio Panels: dense, token-only chrome. */
 	.controls {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: var(--cq-s4);
 		flex-wrap: wrap;
-		font-size: 12px;
-		margin-bottom: 6px;
+		padding: 0 8px;
+		margin-bottom: var(--cq-s3);
+		font-size: var(--cq-fs-base);
 	}
 	.style-toggle {
 		display: inline-flex;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
 		overflow: hidden;
 	}
 	.style-btn {
-		background: var(--bg-elevated);
+		height: 19px;
+		padding: 0 7px;
 		border: none;
-		padding: 5px 10px;
-		font-size: 12px;
-		color: var(--text-muted);
-		cursor: pointer;
+		background: transparent;
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-xs);
+		cursor: default;
 	}
 	.style-btn.active {
-		background: var(--accent);
-		color: #fff;
+		background: var(--cq-p3);
+		color: var(--cq-ink);
+	}
+	.style-btn:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
 	}
 	.muted {
-		color: var(--text-muted);
-		font-size: 12px;
+		margin: 0;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-base);
 	}
 </style>

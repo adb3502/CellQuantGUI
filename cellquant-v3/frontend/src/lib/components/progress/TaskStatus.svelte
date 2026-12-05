@@ -27,13 +27,15 @@
 
 	let waiting = $derived(status === 'running' && isWaitingForGpu({ stage, message }));
 
-	const statusColors: Record<string, string> = {
-		pending: 'badge-accent',
-		running: 'badge-warning',
-		complete: 'badge-success',
-		error: 'badge-error',
-		cancelled: 'badge-error'
+	// Plain words, like a lab notebook: colour only when something went wrong.
+	const STATUS_WORDS: Record<string, string> = {
+		pending: 'Queued',
+		running: 'Running',
+		complete: 'Complete',
+		error: 'Failed',
+		cancelled: 'Cancelled'
 	};
+	let exception = $derived(status === 'error' || status === 'cancelled');
 
 	function formatTime(seconds: number): string {
 		if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -45,10 +47,9 @@
 
 <div class="task-status">
 	<div class="status-header">
-		{#if taskId}
-			<span class="task-id font-mono">{taskId.slice(0, 8)}</span>
-		{/if}
-		<span class="badge {statusColors[status] || 'badge-accent'}">{status}</span>
+		<span class="state" class:state-error={exception} title={taskId ? `Task ${taskId}` : undefined}
+			>{STATUS_WORDS[status] ?? status}</span
+		>
 		{#if elapsed > 0}
 			<span class="elapsed font-mono">{formatTime(elapsed)}</span>
 		{/if}
@@ -77,49 +78,53 @@
 </div>
 
 <style>
+	/* Studio Panels: rows on the panel surface, no box around them. */
 	.task-status {
-		padding: 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+		padding: var(--cq-s2) 0;
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-ink);
 	}
-
 	.status-header {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		margin-bottom: 8px;
+		gap: var(--cq-s4);
+		min-height: var(--cq-h-kv);
+		margin-bottom: var(--cq-s2);
 	}
-
-	.task-id {
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
 	.elapsed {
-		font-size: 11px;
-		color: var(--text-muted);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-muted);
 		margin-left: auto;
 	}
-
+	.state {
+		color: var(--cq-ink);
+		font-weight: 600;
+	}
+	.state-error {
+		color: var(--cq-bad);
+	}
 	.result-summary {
 		display: flex;
-		gap: 16px;
-		font-size: 13px;
-		color: var(--text);
-		margin-top: 8px;
+		gap: var(--cq-s7);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-muted);
+		margin-top: var(--cq-s3);
 	}
-
 	.result-item strong {
-		color: var(--accent);
+		font-family: var(--cq-font-mono);
+		font-weight: 600;
+		color: var(--cq-ink);
 	}
-
 	.error-msg {
-		font-size: 11px;
-		color: var(--error);
-		margin-top: 8px;
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-bad);
+		margin-top: var(--cq-s4);
 		white-space: pre-wrap;
 		max-height: 120px;
 		overflow-y: auto;
+		user-select: text;
 	}
 </style>

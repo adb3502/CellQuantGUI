@@ -32,6 +32,12 @@ import { quantTaskId } from '$stores/quantification';
 import { channelRoles } from '$stores/experiment';
 import { segParams } from '$stores/segmentation';
 import Page from './+page.svelte';
+import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
+import { runCommand } from '$lib/shell/commands';
+import { getControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -65,9 +71,9 @@ describe('quantification page', () => {
 				? new Response(JSON.stringify({ detail }), { status: 409 })
 				: new Response('{}', { status: 200 })
 		);
-		app = mount(Page, { target });
+		app = mount(WithContextBar, { target, props: { page: Page } });
 		flushSync();
-		const run = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run Quantification'))!;
+		const run = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run quantification'))!;
 		run.click();
 		await tick();
 		flushSync();
@@ -77,26 +83,27 @@ describe('quantification page', () => {
 
 	async function runAndCaptureBody(prepare: () => void): Promise<Record<string, any>> {
 		runMock.mockImplementation(async () => new Response(JSON.stringify({ task_id: 't1' }), { status: 200 }));
-		app = mount(Page, { target });
+		app = mount(WithContextBar, { target, props: { page: Page } });
 		flushSync();
 		prepare();
 		flushSync();
-		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run Quantification'))!.click();
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run quantification'))!.click();
 		await tick();
 		const call = runMock.mock.calls.find(([url]) => String(url).includes('/quantification/run'))!;
 		return JSON.parse(call[1].body);
 	}
 
+	/** Turn on the QC filter switch whose label contains `label`. */
 	function tickBox(label: string) {
-		const row = [...target.querySelectorAll('label')].find((l) => l.textContent?.includes(label))!;
-		(row.querySelector('input[type=checkbox]') as HTMLInputElement).click();
+		const row = [...target.querySelectorAll('.cq-switch-row')].find((l) => l.textContent?.includes(label))!;
+		(row.querySelector('button[role=switch]') as HTMLButtonElement).click();
 	}
+	const switchFor = (label: string) =>
+		[...target.querySelectorAll('.cq-switch-row')].find((l) => l.textContent?.includes(label))!.querySelector('button[role=switch]') as HTMLButtonElement;
 
 	it('a filter ticked without moving its slider is sent as ticked, at the value shown', async () => {
 		const body = await runAndCaptureBody(() => {
-			[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('QC Filters'))!.click();
-			flushSync();
-			tickBox('Eccentricity Filter');
+			tickBox('Eccentricity filter');
 		});
 		expect(body.qc_filters.use_eccentricity).toBe(true);
 		expect(body.qc_filters.max_eccentricity).toBe(0.9);
@@ -111,11 +118,9 @@ describe('quantification page', () => {
 		runMock.mockImplementation(async () =>
 			new Response(JSON.stringify({ status: 'ok', has_dark: true, has_flat: false, warnings: [] }), { status: 200 })
 		);
-		app = mount(Page, { target });
+		app = mount(WithContextBar, { target, props: { page: Page } });
 		flushSync();
-		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Preprocessing'))!.click();
-		flushSync();
-		const darkRow = [...target.querySelectorAll('.pp-row')].find((r) => r.textContent?.includes('Dark Frame'))!;
+		const darkRow = [...target.querySelectorAll('.pp-row')].find((r) => r.textContent?.includes('Dark frame'))!;
 		darkRow.querySelector('button')!.click();
 		await tick();
 		flushSync();
@@ -152,11 +157,98 @@ describe('quantification page', () => {
 
 	it('ticking the Area Filter sends it as ticked with its IQR factor', async () => {
 		const body = await runAndCaptureBody(() => {
-			[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('QC Filters'))!.click();
-			flushSync();
-			tickBox('Area Filter');
+			tickBox('Area filter');
 		});
 		expect(body.qc_filters.use_area_iqr).toBe(true);
 		expect(body.qc_filters.area_iqr_factor).toBe(1.5);
 	});
+
+	it('a QC filter switch disables its slider and keeps its value', () => {
+		runMock.mockImplementation(async () => new Response('{}', { status: 200 }));
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		const anchor = target.querySelector('[data-cq-control="quantification.qc.min_solidity"]')!;
+		const range = anchor.querySelector('input[type=range]') as HTMLInputElement;
+		expect(range.disabled).toBe(true); // off by default
+		tickBox('Solidity filter');
+		flushSync();
+		expect(range.disabled).toBe(false);
+		range.value = '0.6';
+		range.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		switchFor('Solidity filter').click();
+		flushSync();
+		expect(range.disabled).toBe(true);
+		expect(Number(range.value)).toBe(0.6); // the value is kept while the filter is off
+		expect((anchor.querySelector('input[role=spinbutton]') as HTMLInputElement).value).toBe('0.60');
+		// Turning QC off disables every filter switch too.
+		switchFor('Enable QC filtering').click();
+		flushSync();
+		expect(switchFor('Area filter').disabled).toBe(true);
+	});
+
+	it('Ctrl+R starts quantification with the same parameters the button sends', async () => {
+		const viaButton = await runAndCaptureBody(() => tickBox('Area filter'));
+		unmount(app);
+		runMock.mockReset();
+		runMock.mockImplementation(async () => new Response(JSON.stringify({ task_id: 't2' }), { status: 200 }));
+		quantTaskId.set(null);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		tickBox('Area filter');
+		flushSync();
+		expect(await runCommand('run.main')).toBe(true);
+		await tick();
+		const call = runMock.mock.calls.find(([url]) => String(url).includes('/quantification/run'))!;
+		expect(JSON.parse(call[1].body)).toEqual(viaButton);
+	});
+
+	it('without masks the empty state links to Segment', async () => {
+		runMock.mockImplementation(async (url: string) =>
+			new Response(JSON.stringify(String(url).includes('mask') ? { total_masks: 0, expected_total: 2 } : {}), { status: 200 })
+		);
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		await tick();
+		flushSync();
+		const status = target.querySelector('[data-testid=quantify-status]')!;
+		expect(status.textContent).toContain('Segment images first.');
+		expect([...status.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Go to Segment')).toBe(true);
+	});
+
+	it('registers every Quantify control of the knowledge base; a QC proposal applies through the page and is what Run sends', async () => {
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		for (const id of kbControlIds('quantification')) expect(getControl(id), id).toBeDefined();
+		const tickIt = await roundTrip('quantification.qc.use_solidity', true);
+		expect(tickIt).toMatchObject({ result: { state: 'applied' }, from: false, after: true });
+		expect(tickIt.sent.current).toEqual([{ param_id: 'quantification.qc.use_solidity', condition: null, value: false }]);
+		const value = await roundTrip('quantification.qc.min_solidity', 0.85);
+		expect(value).toMatchObject({ result: { state: 'applied' }, from: 0.8, after: 0.85 });
+		flushSync();
+		expect(switchFor('Solidity filter').getAttribute('aria-checked')).toBe('true');
+		runMock.mockImplementation(async () => new Response(JSON.stringify({ task_id: 't2' }), { status: 200 }));
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Run quantification'))!.click();
+		await tick();
+		const call = runMock.mock.calls.find(([url]) => String(url).includes('/quantification/run'))!;
+		const after = JSON.parse(call[1].body);
+		expect(after.qc_filters).toMatchObject({ use_solidity: true, min_solidity: 0.85 });
+	});
+
+	it('a value the control would refuse, or a stale proposal, changes nothing', async () => {
+		app = mount(WithContextBar, { target, props: { page: Page } });
+		flushSync();
+		const bad = await roundTrip('quantification.qc.min_solidity', 1.5);
+		expect(bad.result.state).toBe('failed');
+		expect(bad.after).toBe(0.8);
+		const badMethod = await roundTrip('quantification.background_method', 'magic');
+		expect(badMethod.result.state).toBe('failed');
+		expect(badMethod.after).toBe('auto');
+		const stale = await roundTrip('quantification.outlier_threshold', 5, { refuse: { status: 409, stale: ['quantification.outlier_threshold'] } });
+		expect(stale.result.state).toBe('stale');
+		expect(stale.after).toBe(stale.from);
+		const readOnly = await roundTrip('quantification.outlier_threshold', 5, { refuse: { status: 423 } });
+		expect(readOnly.result).toMatchObject({ state: 'refused', status: 423 });
+		expect(readOnly.after).toBe(readOnly.from);
+	});
+
 });

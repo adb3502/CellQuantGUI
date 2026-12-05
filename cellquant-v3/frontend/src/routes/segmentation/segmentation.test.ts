@@ -46,6 +46,13 @@ import {
 } from '$stores/segmentation';
 import { EditedMasksError } from '$api/client';
 import Page from './+page.svelte';
+import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
+import { runCommand } from '$lib/shell/commands';
+import { getControl } from '$lib/shell/controls';
+import { kbControlIds, roundTrip } from '$lib/ai/roundtrip-test';
+import { conditions } from '$stores/experiment';
+import { conditionOverrides } from '$stores/segmentation';
+import { get } from 'svelte/store';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const WAITING = 'Waiting for GPU — in use by alice';
@@ -55,7 +62,7 @@ describe('segmentation page', () => {
 	let app: ReturnType<typeof mount>;
 
 	const render = () => {
-		app = mount(Page, { target });
+		app = mount(WithContextBar, { target, props: { page: Page } });
 		flushSync();
 	};
 	const buttonByText = (text: string) =>
@@ -144,28 +151,29 @@ describe('segmentation page', () => {
 		expect(target.textContent).not.toContain(WAITING);
 		expect(target.textContent).not.toContain('Cancelled');
 		expect(target.querySelector('.badge-error')).toBeNull();
-		expect(buttonByText('Run Analysis')?.disabled).toBe(false);
+		expect(buttonByText('Run analysis')?.disabled).toBe(false);
 	});
 
 	it('disables the run buttons with a tooltip while the project is read-only', () => {
 		setProjectAccess({ read_only: true, locked_by: 'alice' });
 		render();
-		const run = buttonByText('Run Analysis') ?? buttonByText('Run Segmentation');
+		const run = buttonByText('Run analysis') ?? buttonByText('Run segmentation');
 		expect(run).toBeDefined();
 		expect(run!.disabled).toBe(true);
 		expect(run!.title).toBe('Read-only project');
 	});
 
-	/** Click Run Analysis and confirm; returns the body sent to /segmentation/run. */
+	/** Click Run analysis and confirm; returns the body sent to /segmentation/run. */
 	async function runAndConfirm(): Promise<Record<string, unknown>> {
 		runSegMock.mockReset();
 		runSegMock.mockResolvedValue({ task_id: 'seg-1' });
 		render();
-		buttonByText('Run Analysis')!.click();
+		buttonByText('Run analysis')!.click();
 		await tick();
 		flushSync();
-		const dialog = target.querySelector('.dialog-card')!;
-		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+		// ConfirmDialog renders in a portal on document.body (Studio Panels Task 8).
+		const dialog = document.querySelector('[role="alertdialog"]')!;
+		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run analysis')!.click();
 		await tick();
 		expect(runSegMock).toHaveBeenCalledTimes(1);
 		return runSegMock.mock.calls[0][1];
@@ -174,7 +182,7 @@ describe('segmentation page', () => {
 	it('offers no batch size and sends none, even from old saved settings', async () => {
 		segParams.update((p) => ({ ...p, batch_size: 8 }));
 		const body = await runAndConfirm();
-		expect(target.textContent).not.toContain('Batch Size');
+		expect(target.textContent).not.toContain('Batch size');
 		expect(target.textContent).not.toMatch(/batch \d/);
 		expect(body).not.toHaveProperty('batch_size');
 		segParams.update((p) => ({ ...p, batch_size: 4 }));
@@ -246,23 +254,26 @@ describe('segmentation page', () => {
 				.mockRejectedValueOnce(new EditedMasksError(2, EDITED))
 				.mockResolvedValue({ task_id: 'seg-2' });
 			render();
-			buttonByText('Run Analysis')!.click();
+			buttonByText('Run analysis')!.click();
 			await tick();
 			flushSync();
-			const confirm = target.querySelector('.dialog-card')!;
-			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+			const confirm = document.querySelector('[role="alertdialog"]')!;
+			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run analysis')!.click();
 			await tick();
 			await tick();
 			flushSync();
-			return target.querySelector('.edited-masks') as HTMLElement;
+			await tick();
+			return editedDialog();
 		}
+		// The dialog renders in the top-level dialog layer.
+		const editedDialog = () => document.querySelector('[data-testid="edited-masks"]') as HTMLElement;
 		const inDialog = (d: HTMLElement, text: string) =>
 			[...d.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
 
 		it('segmentation 409 edited_masks opens the confirm with Skip as default', async () => {
 			const dialog = await runIntoEditedPrompt();
 			expect(dialog).not.toBeNull();
-			expect(dialog.textContent).toContain('2 image(s) have masks edited by hand.');
+			expect(dialog.textContent).toContain('2 images have masks edited by hand');
 			expect(dialog.textContent).toContain('c1 / A1');
 			expect(dialog.textContent).toContain('<b>c2</b> / A 2');      // text, not markup
 			expect(dialog.querySelector('b')).toBeNull();
@@ -274,7 +285,7 @@ describe('segmentation page', () => {
 			flushSync();
 			expect(runSegMock).toHaveBeenCalledTimes(2);
 			expect(runSegMock.mock.calls[1][1].edited).toBe('skip');
-			expect(target.querySelector('.edited-masks')).toBeNull();
+			expect(editedDialog()).toBeNull();
 		});
 
 		it('choosing Overwrite resubmits with edited: "overwrite"; Cancel submits nothing', async () => {
@@ -282,9 +293,10 @@ describe('segmentation page', () => {
 			inDialog(dialog, 'Overwrite edits…').click();
 			flushSync();
 			expect(runSegMock).toHaveBeenCalledTimes(1);               // a second, deliberate step
-			expect(dialog.textContent).toContain('Overwrite the hand edits of 2 image(s)?');
+			expect(dialog.textContent).toContain('Overwrite the hand edits of 2 images?');
+			await tick();
 			expect(document.activeElement?.textContent?.trim()).toBe('Back');
-			inDialog(dialog, 'Overwrite 2 edited image(s)').click();
+			inDialog(dialog, 'Overwrite 2 edited images').click();
 			await tick();
 			flushSync();
 			expect(runSegMock).toHaveBeenCalledTimes(2);
@@ -297,23 +309,23 @@ describe('segmentation page', () => {
 			await tick();
 			flushSync();
 			expect(runSegMock).toHaveBeenCalledTimes(1);
-			expect(target.querySelector('.edited-masks')).toBeNull();
+			expect(editedDialog()).toBeNull();
 		});
 
 		it('the choice is not remembered: the next run asks the engine without one', async () => {
 			const dialog = await runIntoEditedPrompt();
 			inDialog(dialog, 'Overwrite edits…').click();
 			flushSync();
-			inDialog(dialog, 'Overwrite 2 edited image(s)').click();
+			inDialog(dialog, 'Overwrite 2 edited images').click();
 			await tick();
 			flushSync();
 			segRunning.set(false);
 			flushSync();
-			buttonByText('Run Analysis')!.click();
+			buttonByText('Run analysis')!.click();
 			await tick();
 			flushSync();
-			const confirm = target.querySelector('.dialog-card')!;
-			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run Analysis')!.click();
+			const confirm = document.querySelector('[role="alertdialog"]')!;
+			[...confirm.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Run analysis')!.click();
 			await tick();
 			expect(runSegMock).toHaveBeenCalledTimes(3);
 			expect(runSegMock.mock.calls[2][1]).not.toHaveProperty('edited');
@@ -322,7 +334,7 @@ describe('segmentation page', () => {
 
 	it('leaves the run button enabled for a writable project', () => {
 		render();
-		const run = buttonByText('Run Analysis') ?? buttonByText('Run Segmentation');
+		const run = buttonByText('Run analysis') ?? buttonByText('Run segmentation');
 		expect(run!.disabled).toBe(false);
 		expect(run!.title).toBe('');
 	});
@@ -372,4 +384,95 @@ describe('segmentation page', () => {
 		nellieMessage.set('');
 		nellieTaskId.set(null);
 	});
+
+	it('Ctrl+R (the run.main command) opens the Run analysis confirmation', async () => {
+		render();
+		expect(await runCommand('run.main')).toBe(true);
+		await tick();
+		flushSync();
+		const dialog = document.querySelector('[role="alertdialog"]')!;
+		expect(dialog).not.toBeNull();
+		expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toContain('Run analysis');
+		[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+		flushSync();
+	});
+
+	it('parameters carry their knowledge-base ids as anchors and registered controls', () => {
+		render();
+		for (const id of ['segmentation.model_type', 'segmentation.diameter', 'segmentation.flow_threshold',
+			'segmentation.cellprob_threshold', 'segmentation.min_size', 'segmentation.use_gpu', 'segmentation.run'])
+			expect(target.querySelector(`[data-cq-control="${id}"]`), id).not.toBeNull();
+		const flow = getControl('segmentation.flow_threshold')!;
+		expect(flow.get!()).toBe(get(segParams).flow_threshold);
+		flow.set!(0.8);
+		expect(get(segParams).flow_threshold).toBe(0.8);
+		flow.set!(0.4);
+	});
+
+	it('a typed flow threshold with a comma is refused and never sent', () => {
+		render();
+		const input = target.querySelector<HTMLInputElement>('[data-cq-control="segmentation.flow_threshold"] input')!;
+		const before = get(segParams).flow_threshold;
+		input.value = '0,6';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+		flushSync();
+		expect(get(segParams).flow_threshold).toBe(before);
+		expect(target.textContent).toContain('Use a dot for decimals');
+	});
+
+	it('without a project the empty state links to Setup', () => {
+		sessionId.set(null);
+		render();
+		const preview = target.querySelector('[data-testid=segment-preview]')!;
+		expect(preview.textContent).toContain('Open an experiment folder in Setup first.');
+		expect([...preview.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Go to Setup')).toBe(true);
+	});
+
+	it('the page renders inside <Workspace id="segment"> with its panels', () => {
+		render();
+		expect(target.querySelector('.cq-workspace[data-workspace=segment]')).not.toBeNull();
+		for (const id of ['segment-parameters', 'segment-preview', 'segment-status'])
+			expect(target.querySelector(`[data-testid=${id}]`), id).not.toBeNull();
+		for (const legacy of ['.section-header', '.panel', '.btn-primary', '.form-grid'])
+			expect(target.querySelector(legacy), legacy).toBeNull();
+	});
+
+	it('registers every Segment control of the knowledge base; a settings proposal applies through the Parameters panel and is what Run sends', async () => {
+		render();
+		for (const id of kbControlIds('segmentation')) expect(getControl(id), id).toBeDefined();
+		const flow = await roundTrip('segmentation.flow_threshold', 0.6);
+		expect(flow).toMatchObject({ result: { state: 'applied' }, from: 0.4, after: 0.6 });
+		expect(flow.sent.current).toEqual([{ param_id: 'segmentation.flow_threshold', condition: null, value: 0.4 }]);
+		flushSync();
+		const input = target.querySelector<HTMLInputElement>('[data-cq-control="segmentation.flow_threshold"] input')!;
+		expect(Number(input.value)).toBe(0.6);
+		unmount(app);
+		const body = await runAndConfirm();
+		expect(body.flow_threshold).toBe(0.6);
+		segParams.update((p) => ({ ...p, flow_threshold: 0.4 }));
+	});
+
+	it("the panel's rules hold for the assistant: out of range, not a model, or stale changes nothing", async () => {
+		render();
+		const before = get(segParams);
+		expect((await roundTrip('segmentation.flow_threshold', 5)).result.state).toBe('failed');
+		expect((await roundTrip('segmentation.model_type', 'no-such-model')).result.state).toBe('failed');
+		expect((await roundTrip('segmentation.min_size', 15.5 as unknown as number, { refuse: { status: 409, stale: ['segmentation.min_size'] } })).result.state).toBe('stale');
+		expect(get(segParams)).toEqual(before);
+	});
+
+	it('a per-condition override round-trips for that condition only', async () => {
+		conditions.set([{ name: 'ctrl', n_image_sets: 1, image_sets: [] } as never]);
+		conditionOverrides.set({});
+		render();
+		const r = await roundTrip('segmentation.override.diameter', 45, { condition: 'ctrl' });
+		expect(r).toMatchObject({ result: { state: 'applied' }, from: null, after: 45 });
+		expect(r.sent.current).toEqual([{ param_id: 'segmentation.override.diameter', condition: 'ctrl', value: null }]);
+		expect(get(conditionOverrides)).toEqual({ ctrl: { diameter: 45 } });
+		expect((await roundTrip('segmentation.override.diameter', 45, { condition: 'nope' })).result.state).toBe('failed');
+		conditionOverrides.set({});
+		conditions.set([]);
+	});
+
 });

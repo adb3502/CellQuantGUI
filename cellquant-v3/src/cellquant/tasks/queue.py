@@ -355,6 +355,37 @@ class TaskQueue:
     def get_task(self, task_id: str) -> Optional[TaskInfo]:
         return self._tasks.get(task_id)
 
+    def list_tasks(self, session_ids: Optional[set] = None) -> List[TaskInfo]:
+        """A snapshot of this engine's tasks (all, or those of ``session_ids``).
+
+        Read-only: taken under the queue lock, with no side effects. The list is a
+        copy; the TaskInfo objects are the live ones (read them, do not change them).
+        """
+        with self._in_flight_guard:
+            tasks = list(self._tasks.values())
+        if session_ids is None:
+            return tasks
+        return [t for t in tasks if t.session_id in session_ids]
+
+    def recent_failures(self, session_id: str, limit: int) -> List[TaskInfo]:
+        """This session's failed tasks, the newest first (read-only, for the assistant)."""
+        with self._in_flight_guard:
+            failed = [t for t in self._tasks.values()
+                      if t.session_id == session_id and t.status == "error"]
+        failed.sort(key=lambda t: t.completed_at or t.started_at or 0.0, reverse=True)
+        return failed[:max(0, limit)]
+
+    def latest_result(self, session_id: str, task_type: str) -> Optional[dict]:
+        """The result of this session's newest complete task of ``task_type`` (read-only,
+        for the assistant); failed, cancelled and running tasks are ignored."""
+        with self._in_flight_guard:
+            done = [t for t in self._tasks.values() if t.session_id == session_id and t.task_type == task_type
+                    and t.status == "complete" and isinstance(t.result, dict)]
+        if not done:
+            return None
+        newest = max(done, key=lambda t: t.completed_at or t.started_at or 0.0)
+        return dict(newest.result)
+
     def cancel_task(self, task_id: str) -> bool:
         """Cancel a queued task, or ask a running one to stop.
 

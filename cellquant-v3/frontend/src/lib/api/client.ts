@@ -3,6 +3,9 @@
  * All endpoints are prefixed with /api/v1.
  */
 
+import { saveExport, suggestedName, FILTERS, type SaveOutcome } from '$lib/shell/export';
+import { projectName } from '$lib/shell/project';
+import { experimentPath, outputPath } from '$stores/experiment';
 import { get } from 'svelte/store';
 import { authToken } from '$stores/auth';
 import { setProjectAccess } from '$stores/experiment';
@@ -22,7 +25,8 @@ import type {
 	QCSummary,
 	MaskStatusResponse,
 	CellInfo,
-	ImageMetadata
+	ImageMetadata,
+	SystemStatus
 } from './types';
 
 
@@ -174,6 +178,13 @@ export async function importDb(
 	path: string
 ): Promise<{ users: number; projects: number; activity: number }> {
 	return request('/auth/import-db', { method: 'POST', body: JSON.stringify({ path }) });
+}
+
+/** Copy the bundled sample experiment into a new sub-folder of `destination`; returns its path. */
+export async function copySampleImages(
+	destination: string
+): Promise<{ path: string; conditions: number; files: number }> {
+	return request('/samples/copy', { method: 'POST', body: JSON.stringify({ destination }) });
 }
 
 /** Release the project's lock. 409 while tasks are still running. */
@@ -845,11 +856,38 @@ export async function updateVideo(sessionId: string): Promise<{ task_id: string 
 	}, QUIET);
 }
 
+/** The Results table's view: engine-side sort, filters and Show flagged (Studio Panels Task 15). */
+export interface ResultsQuery {
+	sort?: string | null;
+	desc?: boolean;
+	hideFlagged?: boolean;
+	conditions?: string[];
+	filters?: { col: string; op: string; value: unknown }[];
+}
+
+/** The page URL's query string; no query at all asks for exactly the old response. */
+export function resultsQueryString(query?: ResultsQuery, perPage?: number): string {
+	const q = new URLSearchParams();
+	if (perPage !== undefined) q.set('per_page', String(perPage));
+	if (query) {
+		if (query.sort) q.set('sort', query.sort);
+		if (query.desc !== undefined) q.set('desc', String(query.desc));
+		if (query.hideFlagged !== undefined) q.set('hide_flagged', String(query.hideFlagged));
+		for (const c of query.conditions ?? []) q.append('conditions', c);
+		if (query.filters && query.filters.length) q.set('filters', JSON.stringify(query.filters));
+	}
+	const s = q.toString();
+	return s ? `?${s}` : '';
+}
+
 export async function getResultsPage(
 	sessionId: string,
-	page: number
+	page: number,
+	query?: ResultsQuery,
+	perPage?: number,
+	signal?: AbortSignal
 ): Promise<ResultsPage> {
-	return request(`/quantification/results/${sessionId}/page/${page}`);
+	return request(`/quantification/results/${sessionId}/page/${page}${resultsQueryString(query, perPage)}`, { signal });
 }
 
 export async function getChartData(sessionId: string): Promise<{
@@ -939,35 +977,43 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 
 // ── Export ────────────────────────────────────────────────
 
-async function downloadFile(path: string, filename: string): Promise<void> {
-	const res = await engineFetch(path, { method: 'POST' });
+/** An export's bytes from the engine (the engine also keeps its own copy in the output folder). */
+export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST'): Promise<ArrayBuffer> {
+	const res = await engineFetch(path, { method });
 	if (!res.ok) throw new ApiError(res.status, await res.text());
-	const blob = await res.blob();
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement('a');
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
+	return res.arrayBuffer();
 }
 
-export async function exportCsv(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.csv');
+function exportProject(): string | null {
+	return projectName(get(experimentPath));
 }
 
-export async function exportExcel(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.xlsx');
+/** Save as, then the engine's CSV export, byte for byte. */
+export async function exportCsv(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('csv', { project: exportProject() }),
+		filters: FILTERS.csv,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`)
+	});
 }
 
-export async function exportRois(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<void> {
-	await downloadFile(
-		`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`,
-		`${baseName}_rois.zip`
-	);
+export async function exportExcel(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('xlsx', { project: exportProject() }),
+		filters: FILTERS.xlsx,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`)
+	});
+}
+
+export async function exportRois(sessionId: string, condition: string, baseName: string): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('rois', { project: exportProject(), base: baseName }),
+		filters: FILTERS.zip,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`)
+	});
 }
 
 // ── Napari ───────────────────────────────────────────────
@@ -1049,6 +1095,11 @@ export async function listCustomModels(): Promise<{
 }
 
 // ── Health ───────────────────────────────────────────────
+
+/** This engine's jobs, the GPU name and who holds the GPU (the status bar). */
+export async function getSystemStatus(): Promise<SystemStatus> {
+	return request<SystemStatus>('/system/status');
+}
 
 export async function healthCheck(): Promise<{ status: string; version: string }> {
 	const res = await fetch(healthUrl());

@@ -1,10 +1,32 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { Play, Pause, ChevronLeft, ChevronRight, Film, Activity, FlaskConical } from 'lucide-svelte';
+	import { Play, Pause, ChevronLeft, ChevronRight, Film, FlaskConical, X } from 'lucide-svelte';
+	import { goto } from '$app/navigation';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue, numberValue, requiredNumber } from '$lib/shell/control-values';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import NumberField from '$lib/ui/NumberField.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Slider from '$lib/ui/Slider.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import VirtualTable, { type Column } from '$lib/ui/VirtualTable.svelte';
+	import { arraySource, type Row } from '$lib/ui/sources';
+	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
+	import ParamRow from '$lib/components/workspace/ParamRow.svelte';
+	import JobProgress from '$lib/components/workspace/JobProgress.svelte';
 	import { ProgressSocket } from '$lib/api/websocket';
 	import { isDesktop, launchHeaders } from '$lib/api/base';
-	import { goto } from '$app/navigation';
 	import { editorHref } from '$lib/editor/kinds';
+	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
 	import {
 		runVideo, getVideoSummary, parseDoses, getSegmentationStatus,
 		getVideoTraceMatrix, getVideoInfo, videoOverlayUrl, videoFrameUrl, getActivityRange,
@@ -13,13 +35,13 @@
 	} from '$lib/api/client';
 	import ResponseStatsTable from '$lib/components/video/ResponseStatsTable.svelte';
 	import MeanTraceChart from '$lib/components/video/MeanTraceChart.svelte';
+	import { baseLayout, getChartTheme } from '$lib/components/charts/chart-theme';
 	import VideoExportButtons from '$lib/components/video/VideoExportButtons.svelte';
 	import { sessionId } from '$lib/stores/session';
 	import { conditions, projectAccess } from '$lib/stores/experiment';
 	import GpuWait from '$lib/components/progress/GpuWait.svelte';
 	import { isWaitingForGpu } from '$lib/stage';
 	import { videoTaskId, videoMode, videoSummary, frameIntervalS, doseTable, videoFocus } from '$lib/stores/video';
-	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
 
 	// ── Parameters ─────────────────────────────────────────────
 	let projection = $state<'max' | 'percentile' | 'std' | 'mean'>('max');
@@ -257,6 +279,10 @@
 	function onKey(e: KeyboardEvent) {
 		const t = e.target as HTMLElement | null;
 		if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+		// Tables, lists, tabs, menus and dialogs use the arrows (and space) themselves.
+		if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+		if (t?.closest?.('[role=grid],[role=listbox],[role=tablist],[role=menu],[role=dialog],[role=alertdialog],[role=separator]')) return;
+		if (e.key === ' ' && t?.closest?.('button,a')) return;
 		if (viewMode !== 'frames' || nFrames < 2) return;
 		if (e.key === ' ') { e.preventDefault(); togglePlay(); }
 		else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
@@ -307,7 +333,7 @@
 		const x = xs[Math.min(frame, xs.length - 1)] ?? 0;
 		return [{
 			type: 'line', x0: x, x1: x, yref: 'paper', y0: 0, y1: 1,
-			line: { color: cssVar('--accent', '#6B5B95'), width: 1.5, dash: 'dot' }
+			line: { color: cssVar('--cq-accent', '#F2C14E'), width: 1.5, dash: 'dot' }
 		}];
 	}
 
@@ -354,16 +380,20 @@
 		if (!plotly) plotly = await import('plotly.js-dist-min');
 		const m = matrix;
 		const xs = xValues(m);
-		const muted = cssVar('--text-faint', '#A8A29E');
-		const text = cssVar('--text', '#333');
-		const accent = cssVar('--accent', '#6B5B95');
+		const theme = getChartTheme();
+		const studio = baseLayout(theme) as any;
+		const muted = theme.textMuted;
+		const text = theme.textMuted;
+		const accent = cssVar('--cq-chart-1', '#F2C14E');
 		const xTitle = hasTime(m) ? 'Time (s)' : 'Frame';
 		const base = {
-			paper_bgcolor: 'transparent',
-			plot_bgcolor: 'transparent',
-			font: { color: text, size: 11 },
+			paper_bgcolor: studio.paper_bgcolor,
+			plot_bgcolor: studio.plot_bgcolor,
+			font: { ...studio.font, size: 11 },
+			hoverlabel: studio.hoverlabel,
 			margin: { t: 10, r: 10, b: 45, l: 55 }
 		};
+		const axis = { color: text, gridcolor: theme.grid, linecolor: theme.border };
 		const config = { displaylogo: false, responsive: true };
 		const el = chartEl as any;
 
@@ -390,15 +420,15 @@
 			if (sel) {
 				traces.push({
 					x: xs, y: sel.dff, type: 'scatter', mode: 'lines', name: `cell ${sel.cell_id}`,
-					line: { color: '#e0563e', width: 2 }
+					line: { color: cssVar('--cq-chart-4', '#FF7A84'), width: 2 }
 				});
 			}
 			await plotly.react(chartEl, traces, {
 				...base,
-				xaxis: { title: xTitle, color: text, zeroline: false },
-				yaxis: { title: 'ΔF/F₀', color: text, zeroline: true, zerolinecolor: muted },
+				xaxis: { ...axis, title: xTitle, zeroline: false },
+				yaxis: { ...axis, title: 'ΔF/F₀', zeroline: true, zerolinecolor: muted },
 				shapes: frameMarker(m),
-				legend: { orientation: 'h', y: 1.08, x: 0 },
+				legend: { orientation: 'h', y: 1.08, x: 0, font: { size: 11, color: theme.textMuted }, bgcolor: 'rgba(0,0,0,0)' },
 				hovermode: 'x'
 			}, config);
 		} else {
@@ -417,8 +447,8 @@
 					colorbar: { title: 'ΔF/F₀', thickness: 12 }
 				}], {
 					...base,
-					xaxis: { title: xTitle, color: text },
-					yaxis: { title: sortLabel, color: text, autorange: 'reversed', showticklabels: false },
+					xaxis: { ...axis, title: xTitle },
+					yaxis: { ...axis, title: sortLabel, autorange: 'reversed', showticklabels: false },
 					shapes: frameMarker(m)
 				}, config);
 			} else {
@@ -646,100 +676,234 @@
 	let tUnit = $derived(currentSummary.some((r) => r.latency_s !== null && r.latency_s !== undefined) ? 's' : 'frames');
 	const num = (v: any, d: number) => (v === null || v === undefined || Number.isNaN(v) ? '–' : Number(v).toFixed(d));
 	let timeLabel = $derived(intervalS ? `${(frame * intervalS).toFixed(2)} s` : '');
+
+	// ── Studio Panels ─────────────────────────────────────────────
+	const canRun = $derived(!running && !!$sessionId && !$projectAccess.readOnly);
+
+	onMount(() =>
+		registerCommands([
+			{ id: 'run.main', title: 'Run video analysis', group: 'Analyze', run: start, enabled: () => canRun }
+			// video.edit-rois ("Edit ROIs", the ROI editor deep link with kind=video) is registered by
+			// the desktop/editor branch together with its button: see the marked slot in the context bar.
+		])
+	);
+
+	const projectionOptions = [
+		{ value: 'max', label: 'Max projection' },
+		{ value: 'percentile', label: 'Percentile projection' },
+		{ value: 'std', label: 'Std-dev projection' },
+		{ value: 'mean', label: 'Mean projection' }
+	];
+	const baselineOptions = [
+		{ value: 'fraction', label: 'First fraction of frames' },
+		{ value: 'stim_frame', label: 'Frames before stimulus' },
+		{ value: 'auto', label: 'Auto-detect onset' }
+	];
+	const modeOptions = [
+		{ value: 'static_roi', label: 'Per-cell (segment once, fixed ROIs)' },
+		{ value: 'whole_field', label: 'Whole field (no segmentation)' }
+	];
+
+	// The assistant's handles: this page's own state with each control's own rules.
+	const values = <T,>(o: { value: string }[]) => o.map((x) => x.value as T);
+	useControls({
+		'video.mode': {
+			get: () => $videoMode,
+			set: (x) => videoMode.set(choiceValue(x, values<typeof $videoMode>(modeOptions)))
+		},
+		'video.projection': {
+			get: () => projection,
+			set: (x) => (projection = choiceValue(x, values<typeof projection>(projectionOptions)))
+		},
+		'video.projection_percentile': {
+			get: () => projectionPercentile,
+			set: (x) => (projectionPercentile = requiredNumber(x, { min: 90, max: 99.9 }))
+		},
+		'video.diameter': { get: () => diameter, set: (x) => (diameter = requiredNumber(x, { min: 5, max: 300 })) },
+		'video.baseline_mode': {
+			get: () => baselineMode,
+			set: (x) => (baselineMode = choiceValue(x, values<typeof baselineMode>(baselineOptions)))
+		},
+		'video.baseline_fraction': {
+			get: () => baselineFraction,
+			set: (x) => (baselineFraction = requiredNumber(x, { min: 0.02, max: 0.5 }))
+		},
+		'video.stim_frame': { get: () => stimFrame, set: (x) => (stimFrame = numberValue(x, { min: 1, integer: true, allowEmpty: true })) },
+		'video.interval_s': { get: () => intervalS, set: (x) => (intervalS = numberValue(x, { min: 0, allowEmpty: true })) },
+		'video.event_threshold_sigma': {
+			get: () => thresholdSigma,
+			set: (x) => (thresholdSigma = requiredNumber(x, { min: 1, max: 8 }))
+		}
+	});
+
+	const cellColumns = $derived<Column[]>([
+		{ id: 'CellID', label: 'Cell', width: 52, align: 'right', mono: true },
+		{ id: 'is_responder', label: 'Responds', width: 70, format: (v) => (v ? 'Yes' : v === false ? '–' : '') },
+		{ id: 'latency', label: `Response time (${tUnit})`, width: 120, align: 'right', mono: true, format: (_v, r) => num(tUnit === 's' ? r.latency_s : r.latency_frames, 1) },
+		{ id: 'amplitude', label: 'Amplitude', width: 84, align: 'right', mono: true, format: (_v, r) => num(r.amplitude_dF_F0 ?? r.peak_dF_F0, 3) },
+		{ id: 'duration', label: `Duration (${tUnit})`, width: 100, align: 'right', mono: true, format: (_v, r) => `${num(tUnit === 's' ? r.fwhm_s : r.fwhm_frames, 1)}${r.duration_truncated ? '+' : ''}` },
+		{ id: 'n_oscillations', label: 'Oscillations', width: 84, align: 'right', mono: true, format: (v, r) => (r.is_responder ? String(v ?? '') : '–') },
+		{ id: 'peak_frame', label: 'Peak frame', width: 76, align: 'right', mono: true, format: (v) => (v ?? '–') as string },
+		{ id: 'auc', label: 'AUC', width: 64, align: 'right', mono: true, format: (v) => num(v, 2) },
+		{ id: 'snr', label: 'SNR', width: 56, align: 'right', mono: true, format: (v) => num(v, 1) }
+	]);
+	const cellSource = $derived(arraySource(sortedSummary as Row[], { keyOf: (r) => r.CellID as number }));
+	const cellSelection = $derived(new Set(sortedSummary.flatMap((r, i) => (r.CellID === selectedCell ? [i] : []))));
+
+	const doseColumns: Column[] = [
+		{ id: 'source', label: 'Source', width: 160 },
+		{ id: 'parsed', label: 'Parsed', width: 56, tag: (v) => (v ? null : { tone: 'bad', text: 'No' }) },
+		{ id: 'molar', label: 'Molar', width: 80, align: 'right', mono: true, format: (v) => (v ?? '–') as string },
+		{ id: 'volume_ul', label: 'Volume (µL)', width: 80, align: 'right', mono: true, format: (v) => (v ?? '–') as string },
+		{ id: 'group_key', label: 'Group', width: 100, mono: true },
+		{ id: 'note', label: 'Note', width: 160 }
+	];
+	const doseSource = $derived(arraySource($doseTable as Row[]));
+
+	const videoOptions = $derived(filtered.map((v, i) => ({ value: String(i), label: v.baseName })));
+
+	useContextBar(contextBar);
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<div class="page-video">
-	<!-- ROIs edited since the traces were computed: one button recomputes just those videos. -->
-	<StaleBanner kind="video" sessionId={$sessionId} onupdated={() => { runStamp = String(Date.now()); loadSummary(); }} />
+{#snippet seg(options: { value: string; label: string; disabled?: boolean; title?: string }[], value: string, onpick: (v: string) => void, label: string)}
+	<span class="seg" role="group" aria-label={label}>
+		{#each options as o (o.value)}
+			<button type="button" aria-pressed={value === o.value} disabled={o.disabled} title={o.title} onclick={() => onpick(o.value)}>{o.label}</button>
+		{/each}
+	</span>
+{/snippet}
+
+{#snippet contextBar()}
+	<CtxItem label="Condition">
+		<Select label="Condition" value={activeCondition} options={conditionNames.map((c) => ({ value: c, label: c }))} onchange={(v) => { activeCondition = v; videoIndex = 0; }} data-testid="video-condition" />
+	</CtxItem>
+	<CtxItem label="Video">
+		<IconButton label="Previous recording" icon={ChevronLeft} onclick={prevVideo} disabled={videoIndex === 0} />
+		<Select label="Recording" value={String(videoIndex)} options={videoOptions} onchange={(v) => (videoIndex = Number(v))} data-testid="video-recording" />
+		<IconButton label="Next recording" icon={ChevronRight} onclick={nextVideo} disabled={videoIndex >= filtered.length - 1} />
+		<span class="ctx-count">{filtered.length ? videoIndex + 1 : 0}/{filtered.length}</span>
+	</CtxItem>
+	<CtxItem fold>
+		{@render seg(
+			[
+				{ value: 'frames', label: 'Video' },
+				{ value: 'rois', label: 'ROIs', disabled: !hasRois, title: hasRois ? 'The projection the cells were segmented on' : 'Run video analysis to segment cells' }
+			],
+			viewMode,
+			(v) => { viewMode = v as 'frames' | 'rois'; if (v === 'rois') playing = false; },
+			'View'
+		)}
+	</CtxItem>
+	{#if viewMode === 'frames' && hasRois}
+		<CtxItem label="Heat" fold>
+			{@render seg(
+				[
+					{ value: 'none', label: 'Off' },
+					{ value: 'cell', label: 'Cell', disabled: !matrix, title: 'Each cell filled with its measured ΔF/F₀ at this frame - the numbers in the table' },
+					{ value: 'pixel', label: 'Pixel', title: 'Each pixel inside the cells coloured by its own ΔF/F₀ - shows where in a cell the signal rises' }
+				],
+				heat,
+				(v) => (heat = v as VideoHeat),
+				'Colour by ΔF/F₀'
+			)}
+		</CtxItem>
+	{/if}
+	{#if viewMode === 'frames' && nFrames > 1}
+		<CtxItem data-testid="video-playback">
+			<IconButton label={playing ? 'Pause (space)' : 'Play (space)'} icon={playing ? Pause : Play} pressed={playing} onclick={togglePlay} />
+		</CtxItem>
+		<CtxItem label="Speed" fold>
+			{@render seg(SPEEDS.map((sp) => ({ value: String(sp), label: `${sp}×` })), String(speed), (v) => (speed = Number(v)), 'Playback speed')}
+		</CtxItem>
+	{/if}
+	<span class="ctx-spacer"></span>
+	<!-- Edit ROIs: this video's ROIs in the editor (kind video), on the projection. -->
+	{#if isDesktop() && hasRois && current}
+		<CtxItem fold>
+			<Button
+				data-testid="edit-rois"
+				title="Open these ROIs in the editor, on the projection. An edit applies to the whole video."
+				onclick={() => current && goto(editorHref(current.condition, current.baseName, 'video'))}
+			>
+				Edit ROIs
+			</Button>
+		</CtxItem>
+	{/if}
+	<CtxItem fold><Button icon={FlaskConical} onclick={loadDoses} disabled={!$sessionId}>Parse doses</Button></CtxItem>
+	<Button
+		variant="primary"
+		icon={Play}
+		keys="Ctrl+R"
+		onclick={start}
+		disabled={!canRun}
+		title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		data-testid="video-run"
+	>{running ? 'Running…' : 'Run video analysis'}</Button>
+{/snippet}
+
+<Workspace id="video">
 	{#if $conditions.length === 0}
-		<section class="panel">
-			<h2 class="section-header">Video Analytics</h2>
-			<p class="font-ui muted">
-				No experiment loaded. Scan a folder on the <a href="/experiment">Experiment</a> page first.
-			</p>
-		</section>
+		<div class="whole">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No experiment open', body: 'Scan a folder of recordings in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
+		</div>
 	{:else}
-		<div class="two-col">
-			<!-- ── Parameters ─────────────────────────────────── -->
-			<section class="panel">
-				<h2 class="section-header">Video Parameters</h2>
-
-				<div class="form-grid">
-					<div class="form-field">
-						<label class="field-label font-ui" for="v-mode">Mode</label>
-						<select id="v-mode" class="field-input font-ui" bind:value={$videoMode}>
-							<option value="static_roi">Per-cell (segment once, fixed ROIs)</option>
-							<option value="whole_field">Whole field (no segmentation)</option>
-						</select>
-						<span class="field-hint font-ui">Fixed ROIs assume cells do not move during the recording.</span>
-					</div>
-
-					{#if $videoMode === 'static_roi'}
-						<div class="form-field">
-							<label class="field-label font-ui" for="v-proj">Segment on</label>
-							<select id="v-proj" class="field-input font-ui" bind:value={projection}>
-								<option value="max">Max projection</option>
-								<option value="percentile">Percentile projection</option>
-								<option value="std">Std-dev projection</option>
-								<option value="mean">Mean projection</option>
-							</select>
-							<span class="field-hint font-ui">{projectionHelp[projection]}</span>
-						</div>
-
-						{#if projection === 'percentile'}
-							<div class="form-field">
-								<label class="field-label font-ui" for="v-pct">Percentile</label>
-								<div class="range-row">
-									<input id="v-pct" type="range" class="field-range" bind:value={projectionPercentile}
-										min="90" max="99.9" step="0.1" />
-									<span class="field-value font-mono">{projectionPercentile.toFixed(1)}</span>
-								</div>
-							</div>
+		<WorkspaceDock id="video" sides={['params', 'stats']}>
+			<DockColumn id="params" size={300} min={250} max={440} collapsible label="Parameters">
+				<Panel id="params" title="Parameters" data-testid="video-params">
+					<div class="scroll">
+						<KeyValue>
+							<ParamRow key="Mode" control="video.mode" value={$videoMode}>
+								<Select id="v-mode" label="Mode" value={$videoMode} options={modeOptions} onchange={(v) => videoMode.set(v as typeof $videoMode)} />
+							</ParamRow>
+						</KeyValue>
+						<p class="hint">Fixed ROIs assume cells do not move during the recording.</p>
+						{#if $videoMode === 'static_roi'}
+							<KeyValue>
+								<ParamRow key="Segment on" control="video.projection" value={projection}>
+									<Select id="v-proj" label="Segment on" value={projection} options={projectionOptions} onchange={(v) => (projection = v as typeof projection)} />
+								</ParamRow>
+							</KeyValue>
+							<p class="hint">{projectionHelp[projection]}</p>
+							<KeyValue>
+								{#if projection === 'percentile'}
+									<ParamRow key="Percentile" control="video.projection_percentile" value={projectionPercentile}>
+										<Slider label="Percentile" value={projectionPercentile} min={90} max={99.9} step={0.1} decimals={1} withNumber onchange={(v) => (projectionPercentile = v)} />
+									</ParamRow>
+								{/if}
+								<ParamRow key="Cell diameter" control="video.diameter" value={diameter}>
+									<NumberField id="v-diam" label="Cell diameter (px)" value={diameter} min={5} max={300} unit="px" onchange={(v) => (diameter = v ?? diameter)} />
+								</ParamRow>
+							</KeyValue>
 						{/if}
-
-						<div class="form-field">
-							<label class="field-label font-ui" for="v-diam">Cell diameter (px)</label>
-							<input id="v-diam" type="number" class="field-input font-mono" bind:value={diameter} min="5" max="300" />
-						</div>
-					{/if}
-
-					<div class="form-field">
-						<label class="field-label font-ui" for="v-base">Baseline (F₀)</label>
-						<select id="v-base" class="field-input font-ui" bind:value={baselineMode}>
-							<option value="fraction">First fraction of frames</option>
-							<option value="stim_frame">Frames before stimulus</option>
-							<option value="auto">Auto-detect onset</option>
-						</select>
-					</div>
-
-					{#if baselineMode === 'fraction'}
-						<div class="form-field">
-							<label class="field-label font-ui" for="v-bf">Baseline fraction</label>
-							<div class="range-row">
-								<input id="v-bf" type="range" class="field-range" bind:value={baselineFraction}
-									min="0.02" max="0.5" step="0.01" />
-								<span class="field-value font-mono">{(baselineFraction * 100).toFixed(0)}%</span>
-							</div>
-							{#if nFrames}
-								<span class="field-hint font-ui">
-									= first {Math.max(1, Math.round(baselineFraction * nFrames))} of {nFrames} frames
-								</span>
+						<KeyValue>
+							<ParamRow key="Baseline (F₀)" control="video.baseline_mode" value={baselineMode}>
+								<Select id="v-base" label="Baseline (F₀)" value={baselineMode} options={baselineOptions} onchange={(v) => (baselineMode = v as typeof baselineMode)} />
+							</ParamRow>
+							{#if baselineMode === 'fraction'}
+								<ParamRow key="Baseline fraction" control="video.baseline_fraction" value={baselineFraction}>
+									<Slider label="Baseline fraction" value={baselineFraction} min={0.02} max={0.5} step={0.01} decimals={2} withNumber onchange={(v) => (baselineFraction = v)} />
+								</ParamRow>
 							{/if}
+						</KeyValue>
+						{#if baselineMode === 'fraction' && nFrames}
+							<p class="hint">= first {Math.max(1, Math.round(baselineFraction * nFrames))} of {nFrames} frames ({(baselineFraction * 100).toFixed(0)}%)</p>
+						{/if}
+						<KeyValue>
+							<ParamRow key="Stimulus frame" control="video.stim_frame" value={stimFrame}>
+								<NumberField id="v-stim" label="Stimulus frame{baselineMode === 'stim_frame' ? '' : ' (optional)'}" value={stimFrame} min={1} allowEmpty placeholder="Not set" onchange={(v) => (stimFrame = v)} />
+							</ParamRow>
+						</KeyValue>
+						<div class="inline-action">
+							<Button variant="ghost" onclick={() => (stimFrame = frame)}>Use frame shown in preview ({frame})</Button>
 						</div>
-					{/if}
-
-					<div class="form-field">
-						<label class="field-label font-ui" for="v-stim">
-							Stimulus frame{baselineMode === 'stim_frame' ? '' : ' (optional)'}
-						</label>
-						<input id="v-stim" type="number" class="field-input font-mono" bind:value={stimFrame} min="1"
-							placeholder="Not set" />
-						<button class="btn-link font-ui" type="button" onclick={() => (stimFrame = frame)}>
-							Use frame shown in preview ({frame})
-						</button>
-						<span class="field-hint font-ui" class:warn={stimFrame === null && baselineMode !== 'fraction'}>
+						<p class="hint" class:warn={stimFrame === null && baselineMode !== 'fraction'}>
 							{#if stimFrame !== null}
 								When the agonist / stimulus was added. Response time is measured from here; activity
 								before it is spontaneous and doesn't count as a response.
@@ -749,895 +913,342 @@
 								Not set: the end of the baseline window is treated as the stimulus. Scrub the preview
 								to the frame where the agonist went in and set it here.
 							{/if}
-						</span>
-					</div>
-
-					<div class="form-field">
-						<label class="field-label font-ui" for="v-int">Frame interval (s)</label>
-						<input id="v-int" type="number" class="field-input font-mono" step="0.01" min="0"
-							bind:value={intervalS} placeholder="Not set" />
-						{#if !intervalS}
-							<span class="field-hint warn font-ui">Not set: time metrics will be in frames, not seconds.</span>
-						{/if}
-					</div>
-
-					<div class="form-field">
-						<label class="field-label font-ui" for="v-sig">Response threshold</label>
-						<div class="range-row">
-							<input id="v-sig" type="range" class="field-range" bind:value={thresholdSigma} min="1" max="8" step="0.5" />
-							<span class="field-value font-mono">{thresholdSigma.toFixed(1)}σ</span>
-						</div>
-						<span class="field-hint font-ui">
-							A cell responds when ΔF/F₀ stays above this many noise SDs for 3+ frames after the stimulus.
-						</span>
-					</div>
-				</div>
-
-				<div class="action-row">
-					<button
-						class="btn btn-primary font-ui"
-						onclick={start}
-						disabled={running || !$sessionId || $projectAccess.readOnly}
-						title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-					>
-						<Play size={16} />
-						{running ? 'Running…' : 'Run Video Analysis'}
-					</button>
-					<button class="btn btn-secondary font-ui" onclick={loadDoses} disabled={!$sessionId}>
-						<FlaskConical size={16} />
-						Parse doses
-					</button>
-				</div>
-
-				{#if waiting}
-					<div class="progress-block">
-						<GpuWait taskId={$videoTaskId} message={wsMessage} oncancelled={handleCancelledWaiting} />
-					</div>
-				{:else if running || wsStatus === 'complete'}
-					<div class="progress-block">
-						<div class="progress-track"><div class="progress-fill" style="width: {wsProgress}%"></div></div>
-						<span class="progress-text font-mono">{wsProgress.toFixed(0)}% {wsMessage}</span>
-					</div>
-				{/if}
-				{#if errorText}
-					<pre class="error-box font-mono">{errorText}</pre>
-				{/if}
-			</section>
-
-			<!-- ── Viewer ─────────────────────────────────────── -->
-			<section class="panel preview-panel">
-				<h2 class="section-header">Video Preview</h2>
-
-				<div class="seg-preview">
-					<h3 class="seg-preview-header font-ui">
-						{#if current}
-							<span class="font-mono seg-preview-count">
-								{nFrames} frames{hasRois ? ` · ${nCells} cells` : ''}
-							</span>
-						{/if}
-						<span class="style-toggle">
-							<button class="style-btn font-ui" class:active={viewMode === 'frames'} onclick={() => (viewMode = 'frames')}>
-								<Film size={12} /> Video
-							</button>
-							<button class="style-btn font-ui" class:active={viewMode === 'rois'} disabled={!hasRois}
-								title={hasRois ? 'The projection the cells were segmented on' : 'Run video analysis to segment cells'}
-								onclick={() => { viewMode = 'rois'; playing = false; }}>
-								ROIs (projection)
-							</button>
-						</span>
-						{#if isDesktop() && hasRois && current}
-							<button class="style-btn font-ui" data-testid="edit-rois"
-								title="Open these ROIs in the editor, on the projection. An edit applies to the whole video."
-								onclick={() => current && goto(editorHref(current.condition, current.baseName, 'video'))}>
-								Edit ROIs
-							</button>
-						{/if}
-						{#if viewMode === 'rois'}
-							<span class="style-toggle">
-								<button class="style-btn font-ui" class:active={overlayStyle === 'filled'}
-									onclick={() => (overlayStyle = 'filled')}>Filled</button>
-								<button class="style-btn font-ui" class:active={overlayStyle === 'outline'}
-									onclick={() => (overlayStyle = 'outline')}>Outline</button>
-							</span>
-						{/if}
-					</h3>
-
-					{#if viewMode === 'frames' && hasRois}
-						<div class="overlay-row font-ui">
-							<span class="overlay-label">Colour by ΔF/F₀</span>
-							<span class="style-toggle">
-								<button class="style-btn font-ui" class:active={heat === 'none'} onclick={() => (heat = 'none')}>Off</button>
-								<button class="style-btn font-ui" class:active={heat === 'cell'} disabled={!matrix}
-									title="Each cell filled with its measured ΔF/F₀ at this frame - the numbers in the table"
-									onclick={() => (heat = 'cell')}>Per cell</button>
-								<button class="style-btn font-ui" class:active={heat === 'pixel'}
-									title="Each pixel inside the cells coloured by its own ΔF/F₀ - shows where in a cell the signal rises"
-									onclick={() => (heat = 'pixel')}>Per pixel</button>
-							</span>
-							<span class="style-toggle">
-								<button class="style-btn font-ui" class:active={showRoisOnFrames}
-									onclick={() => (showRoisOnFrames = !showRoisOnFrames)}>
-									Outlines {showRoisOnFrames ? 'on' : 'off'}
-								</button>
-							</span>
-						</div>
-					{/if}
-
-					{#if conditionNames.length > 1}
-						<div class="preview-tabs">
-							{#each conditionNames as cName}
-								<button class="preview-tab font-ui" class:active={activeCondition === cName}
-									onclick={() => { activeCondition = cName; videoIndex = 0; }}>
-									{cName}
-								</button>
-							{/each}
-						</div>
-					{/if}
-
-					<div class="preview-frame">
-						{#if imgSrc}
-							<img src={imgSrc} alt="{current?.condition}/{current?.baseName}" class="preview-img" />
-						{:else if viewMode === 'rois'}
-							<p class="muted font-ui">No ROIs yet. Run video analysis to segment this recording.</p>
-						{/if}
-					</div>
-
-					{#if viewMode === 'frames' && effectiveHeat !== 'none'}
-						<div class="colourbar font-mono">
-							<span>{heatRange ? heatRange.lo.toFixed(2) : '…'}</span>
-							<div class="colourbar-ramp" style="background: {turboGradient}"></div>
-							<span>{heatRange ? heatRange.hi.toFixed(2) : '…'}</span>
-							<span class="colourbar-label font-ui">
-								ΔF/F₀ {effectiveHeat === 'cell' ? 'per cell' : 'per pixel'} · same scale for every frame
-							</span>
-						</div>
-					{/if}
-
-					{#if viewMode === 'rois' && hasRois}
-						<p class="caption font-ui">
-							Cells were found once on the projection, and these same outlines are measured in every frame.
 						</p>
-					{/if}
-
-					{#if viewMode === 'frames' && nFrames > 1}
-						<div class="scrubber">
-							<button class="icon-btn" onclick={() => step(-1)} title="Previous frame (←)">
-								<ChevronLeft size={16} />
-							</button>
-							<button class="icon-btn" onclick={togglePlay} title={playing ? 'Pause (space)' : 'Play (space)'}>
-								{#if playing}<Pause size={16} />{:else}<Play size={16} />{/if}
-							</button>
-							<button class="icon-btn" onclick={() => step(1)} title="Next frame (→)">
-								<ChevronRight size={16} />
-							</button>
-							<div class="scrub-track">
-								<div class="buffer-bar" style="width: {nFrames ? (buffered / nFrames) * 100 : 0}%"></div>
-								<input type="range" class="field-range" min="0" max={nFrames - 1} step="1"
-									bind:value={frame} oninput={() => (playing = false)} />
-							</div>
-							<span class="font-mono frame-label">
-								{frame + 1}/{nFrames}{timeLabel ? ` · ${timeLabel}` : ''}
-							</span>
+						<KeyValue>
+							<ParamRow key="Frame interval" control="video.interval_s" value={intervalS}>
+								<NumberField id="v-int" label="Frame interval (s)" value={intervalS} min={0} step={0.01} allowEmpty unit="s" placeholder="Not set" onchange={(v) => (intervalS = v)} />
+							</ParamRow>
+							<ParamRow key="Response threshold" control="video.event_threshold_sigma" value={thresholdSigma}>
+								<Slider label="Response threshold (σ)" value={thresholdSigma} min={1} max={8} step={0.5} decimals={1} withNumber onchange={(v) => (thresholdSigma = v)} />
+							</ParamRow>
+						</KeyValue>
+						{#if !intervalS}<p class="hint warn">Frame interval not set: time metrics will be in frames, not seconds.</p>{/if}
+						<p class="hint">A cell responds when ΔF/F₀ stays above this many noise SDs for 3+ frames after the stimulus.</p>
+						<div class="run-status">
+							{#if waiting}
+								<GpuWait taskId={$videoTaskId} message={wsMessage} oncancelled={handleCancelledWaiting} />
+							{:else if running || wsStatus === 'complete'}
+								<JobProgress progress={wsProgress} message={wsMessage} label="Video analysis progress" />
+							{/if}
+							{#if errorText}<pre class="error-box" role="alert">{errorText}</pre>{/if}
 						</div>
-						<div class="speed-row font-ui">
-							<span class="overlay-label">Speed</span>
-							<span class="style-toggle">
-								{#each SPEEDS as sp}
-									<button class="style-btn font-mono" class:active={speed === sp} onclick={() => (speed = sp)}>
-										{sp}×
-									</button>
-								{/each}
-							</span>
-							<span class="font-mono muted speed-fps">
-								{fps.toFixed(fps < 10 ? 1 : 0)} fps{intervalS ? '' : ' (set a frame interval for real time)'}
-							</span>
-							{#if buffered < nFrames}
-								<span class="font-mono muted">loading {buffered}/{nFrames}</span>
+					</div>
+				</Panel>
+			</DockColumn>
+			<DockColumn id="centre" fill label="Preview and traces">
+				<!-- ROIs edited since the traces were computed: one button recomputes just those videos. -->
+				<StaleBanner kind="video" sessionId={$sessionId} onupdated={() => { runStamp = String(Date.now()); loadSummary(); }} />
+				<DockStack id="centre">
+					<Panel
+						id="preview"
+						title="Preview"
+						meta={current ? `${current.condition} / ${current.baseName} · ${nFrames} frames${hasRois ? ` · ${nCells} cells` : ''}` : undefined}
+						fill
+						data-testid="video-preview"
+					>
+						{#snippet actions()}
+							{#if viewMode === 'rois'}
+								{@render seg([{ value: 'filled', label: 'Filled' }, { value: 'outline', label: 'Outline' }], overlayStyle, (v) => (overlayStyle = v as 'filled' | 'outline'), 'Overlay style')}
+							{:else if hasRois}
+								<button type="button" class="chip" aria-pressed={showRoisOnFrames} onclick={() => (showRoisOnFrames = !showRoisOnFrames)}>Outlines {showRoisOnFrames ? 'on' : 'off'}</button>
+							{/if}
+						{/snippet}
+						<div class="preview-frame">
+							{#if imgSrc}
+								<img src={imgSrc} alt="{current?.condition}/{current?.baseName}" class="preview-img" />
+							{:else if viewMode === 'rois'}
+								<p class="hint">No ROIs yet. Run video analysis to segment this recording.</p>
+							{:else if !current}
+								<p class="hint">This condition has no recordings.</p>
 							{/if}
 						</div>
-						{#if frameError}
-							<p class="field-hint warn font-ui">{frameError}</p>
+						{#if viewMode === 'frames' && effectiveHeat !== 'none'}
+							<div class="colourbar">
+								<span>{heatRange ? heatRange.lo.toFixed(2) : '…'}</span>
+								<div class="colourbar-ramp" style:background={turboGradient}></div>
+								<span>{heatRange ? heatRange.hi.toFixed(2) : '…'}</span>
+								<span class="colourbar-label">ΔF/F₀ {effectiveHeat === 'cell' ? 'per cell' : 'per pixel'} · same scale for every frame</span>
+							</div>
 						{/if}
+						{#if viewMode === 'rois' && hasRois}
+							<p class="hint">Cells were found once on the projection, and these same outlines are measured in every frame.</p>
+						{/if}
+						{#if viewMode === 'frames' && nFrames > 1}
+							<div class="scrubber">
+								<IconButton label="Previous frame (←)" icon={ChevronLeft} onclick={() => step(-1)} />
+								<IconButton label={playing ? 'Pause (space)' : 'Play (space)'} icon={playing ? Pause : Play} pressed={playing} onclick={togglePlay} />
+								<IconButton label="Next frame (→)" icon={ChevronRight} onclick={() => step(1)} />
+								<div class="scrub-track">
+									<div class="buffer-bar" style:width="{nFrames ? (buffered / nFrames) * 100 : 0}%"></div>
+									<input type="range" class="range" aria-label="Frame" min="0" max={nFrames - 1} step="1" bind:value={frame} oninput={() => (playing = false)} />
+								</div>
+								<span class="frame-label">{frame + 1}/{nFrames}{timeLabel ? ` · ${timeLabel}` : ''}</span>
+								<span class="frame-label muted">{fps.toFixed(fps < 10 ? 1 : 0)} fps{intervalS ? '' : ' (set a frame interval for real time)'}</span>
+								{#if buffered < nFrames}<span class="frame-label muted">loading {buffered}/{nFrames}</span>{/if}
+							</div>
+							{#if frameError}<p class="hint warn">{frameError}</p>{/if}
+						{/if}
+					</Panel>
+					<Panel id="traces" title="Traces" meta={matrix ? `${matrix.cells.length} cells` : undefined} size={280} min={120} collapsible data-testid="video-traces">
+						{#snippet actions()}
+							{#if matrix}
+								{@render seg([{ value: 'lines', label: 'Lines' }, { value: 'heatmap', label: 'Heatmap' }, { value: 'surface', label: '3D surface' }], chartView, (v) => (chartView = v as typeof chartView), 'Trace view')}
+								{#if chartView !== 'lines'}
+									{@render seg([{ value: 'peak_time', label: 'Peak time' }, { value: 'peak', label: 'Peak size' }, { value: 'cell', label: 'Cell ID' }], heatSort, (v) => (heatSort = v as typeof heatSort), 'Sort rows by')}
+								{:else if selectedCell !== null}
+									<button type="button" class="chip" aria-pressed="true" onclick={() => (selectedCell = null)}>Cell {selectedCell} <X size={10} aria-hidden="true" /></button>
+								{/if}
+							{/if}
+						{/snippet}
+						{#if matrix}
+							<p class="hint caption">
+								{#if chartView === 'lines'}
+									Grey: each cell. Bold: mean of {matrix.cells.length} cells. Dotted line: the frame in the
+									preview. Click the chart to jump to a frame; select a cell in Per-cell results to highlight it.
+								{:else if chartView === 'heatmap'}
+									One row per cell ({matrix.cells.length}), one column per frame, colour = ΔF/F₀. Colour range
+									clipped to the 2nd–98th percentile so a few very bright cells don't wash out the rest.
+								{:else}
+									Same data as the heatmap, drawn as a surface. Drag to rotate, scroll to zoom.
+								{/if}
+							</p>
+							<div class="chart" bind:this={chartEl}></div>
+						{:else}
+							<p class="hint">No traces for this recording yet. Run video analysis.</p>
+						{/if}
+					</Panel>
+				</DockStack>
+			</DockColumn>
+			<DockColumn id="stats" size={340} min={260} max={620} collapsible label="Response stats">
+				<DockStack id="stats">
+					<Panel id="response" title="Response stats" size={300} min={80} collapsible data-testid="video-response">
+						{#snippet actions()}<a class="link" href="/results">All in Results</a>{/snippet}
+						<div class="scroll">
+							{#if current && responseRows.length > 0}
+								<div class="exports"><VideoExportButtons sessionId={$sessionId!} /></div>
+								<ResponseStatsTable rows={responseRows} />
+								<h3 class="sub-title">Mean response</h3>
+								<MeanTraceChart sessionId={$sessionId!} condition={current.condition} baseName={current.baseName} refresh={runStamp} />
+							{:else}
+								<p class="hint">Response statistics appear after video analysis.</p>
+							{/if}
+						</div>
+					</Panel>
+					<Panel id="cells" title="Per-cell results" meta={currentSummary.length ? `${currentSummary.length} cells · ${responders} responding` : undefined} fill collapsible data-testid="video-cells">
+						{#snippet actions()}
+							{#if currentSummary.length}
+								{@render seg([{ value: 'peak', label: 'Peak' }, { value: 'cell', label: 'Cell' }], summarySort, (v) => (summarySort = v as 'peak' | 'cell'), 'Sort cells by')}
+							{/if}
+						{/snippet}
+						<PanelState state={currentSummary.length ? 'ready' : 'empty'} empty={{ title: 'No per-cell results', body: 'Run video analysis on this recording.' }}>
+							<VirtualTable
+								id="video.cells"
+								label="Per-cell results"
+								columns={cellColumns}
+								source={cellSource}
+								selection={cellSelection}
+								onselect={(_s, active) => {
+									const r = sortedSummary[active];
+									if (r) { selectedCell = r.CellID; chartView = 'lines'; }
+								}}
+								onactivate={(i) => {
+									const r = sortedSummary[i];
+									if (r) { frame = r.peak_frame ?? 0; playing = false; viewMode = 'frames'; }
+								}}
+								data-testid="video-cells-table"
+							/>
+						</PanelState>
+					</Panel>
+					{#if $doseTable.length > 0}
+						<Panel id="doses" title="Parsed doses" meta="confirm before fitting" size={180} min={80} collapsible data-testid="video-doses">
+							<VirtualTable id="video.doses" label="Parsed doses" columns={doseColumns} source={doseSource} />
+						</Panel>
 					{/if}
-
-					<div class="preview-nav">
-						<button class="icon-btn" onclick={prevVideo} disabled={videoIndex === 0}>
-							<ChevronLeft size={18} />
-						</button>
-						<span class="preview-label font-ui">
-							{current?.condition} / {current?.baseName}
-							<span class="preview-count font-mono">({videoIndex + 1}/{filtered.length})</span>
-						</span>
-						<button class="icon-btn" onclick={nextVideo} disabled={videoIndex >= filtered.length - 1}>
-							<ChevronRight size={18} />
-						</button>
-					</div>
-				</div>
-			</section>
-		</div>
-
-		<!-- ── Traces ─────────────────────────────────────────── -->
-		<section class="panel traces-panel">
-			<h2 class="section-header">
-				<Activity size={14} /> Traces
-				{#if current}<span class="muted font-ui header-sub">{current.condition} / {current.baseName}</span>{/if}
-			</h2>
-			{#if matrix}
-				<div class="chart-controls">
-					<span class="style-toggle">
-						<button class="style-btn font-ui" class:active={chartView === 'lines'} onclick={() => (chartView = 'lines')}>Lines</button>
-						<button class="style-btn font-ui" class:active={chartView === 'heatmap'} onclick={() => (chartView = 'heatmap')}>Heatmap</button>
-						<button class="style-btn font-ui" class:active={chartView === 'surface'} onclick={() => (chartView = 'surface')}>3D surface</button>
-					</span>
-					{#if chartView !== 'lines'}
-						<span class="style-toggle">
-							<button class="style-btn font-ui" class:active={heatSort === 'peak_time'} onclick={() => (heatSort = 'peak_time')}>Sort: peak time</button>
-							<button class="style-btn font-ui" class:active={heatSort === 'peak'} onclick={() => (heatSort = 'peak')}>Sort: peak size</button>
-							<button class="style-btn font-ui" class:active={heatSort === 'cell'} onclick={() => (heatSort = 'cell')}>Sort: cell ID</button>
-						</span>
-					{:else if selectedCell !== null}
-						<span class="style-toggle">
-							<button class="style-btn font-ui active" onclick={() => (selectedCell = null)}>Cell {selectedCell} ✕</button>
-						</span>
-					{/if}
-				</div>
-				<p class="caption font-ui">
-					{#if chartView === 'lines'}
-						Grey: each cell. Bold: mean of {matrix.cells.length} cells. Dotted line: the frame in the
-						preview. Click the chart to jump to a frame; click a cell in the table below to highlight it.
-					{:else if chartView === 'heatmap'}
-						One row per cell ({matrix.cells.length}), one column per frame, colour = ΔF/F₀. Colour range
-						clipped to the 2nd–98th percentile so a few very bright cells don't wash out the rest.
-					{:else}
-						Same data as the heatmap, drawn as a surface. Drag to rotate, scroll to zoom.
-					{/if}
-				</p>
-				<div class="chart" class:chart-tall={chartView !== 'lines'} bind:this={chartEl}></div>
-			{:else}
-				<p class="muted font-ui">No traces for this recording yet. Run video analysis.</p>
-			{/if}
-		</section>
-
-		<!-- ── Population response ───────────────────────────── -->
-		{#if current && responseRows.length > 0}
-			<section class="panel">
-				<h2 class="section-header">
-					Response summary
-					<span class="muted font-ui header-sub">
-						<a href="/results">all conditions in Results</a>
-					</span>
-				</h2>
-				<div class="export-row"><VideoExportButtons sessionId={$sessionId!} /></div>
-				<ResponseStatsTable rows={responseRows} />
-				<h3 class="sub-header font-ui">Mean response</h3>
-				<MeanTraceChart sessionId={$sessionId!} condition={current.condition} baseName={current.baseName} refresh={runStamp} />
-			</section>
-		{/if}
-
-		<!-- ── Per-cell results ───────────────────────────────── -->
-		{#if currentSummary.length > 0}
-			<section class="panel">
-				<h2 class="section-header">
-					Per-cell results
-					<span class="muted font-ui header-sub">
-						{currentSummary.length} cells · {responders} responding ·
-						<a href="/results">all videos in Results</a>
-					</span>
-				</h2>
-				<div class="style-toggle sort-toggle">
-					<button class="style-btn font-ui" class:active={summarySort === 'peak'}
-						onclick={() => (summarySort = 'peak')}>Sort by peak</button>
-					<button class="style-btn font-ui" class:active={summarySort === 'cell'}
-						onclick={() => (summarySort = 'cell')}>Sort by cell</button>
-				</div>
-				<div class="table-wrap">
-					<table class="data-table font-ui">
-						<thead>
-							<tr>
-								<th>Cell</th><th>Responds</th>
-								<th class="r" title="Stimulus to response onset">Response time ({tUnit})</th>
-								<th class="r" title="Peak ΔF/F₀ after the stimulus">Amplitude</th>
-								<th class="r" title="Width of the main peak at half height">Duration ({tUnit})</th>
-								<th class="r" title="Separate peaks after the stimulus">Oscillations</th>
-								<th class="r">Peak frame</th>
-								<th class="r">AUC</th><th class="r">SNR</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each sortedSummary.slice(0, 300) as r}
-								<tr>
-									<td class="font-mono">
-									<button class="btn-link font-mono" title="Highlight this cell's trace"
-										onclick={() => { selectedCell = r.CellID; chartView = 'lines'; }}>
-										{r.CellID}
-									</button>
-								</td>
-									<td>{r.is_responder ? 'Yes' : r.is_responder === false ? '–' : ''}</td>
-									<td class="r font-mono">{num(tUnit === 's' ? r.latency_s : r.latency_frames, 1)}</td>
-									<td class="r font-mono">{num(r.amplitude_dF_F0 ?? r.peak_dF_F0, 3)}</td>
-									<td class="r font-mono" title={r.duration_truncated ? 'Still above half-height at the end of the recording: a lower bound' : ''}>
-										{num(tUnit === 's' ? r.fwhm_s : r.fwhm_frames, 1)}{r.duration_truncated ? '+' : ''}
-									</td>
-									<td class="r font-mono">{r.is_responder ? r.n_oscillations : '–'}</td>
-									<td class="r font-mono">
-										<button class="btn-link font-mono" title="Show this frame"
-											onclick={() => { frame = r.peak_frame ?? 0; playing = false; viewMode = 'frames'; }}>
-											{r.peak_frame ?? '–'}
-										</button>
-									</td>
-									<td class="r font-mono">{num(r.auc, 2)}</td>
-									<td class="r font-mono">{num(r.snr, 1)}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			</section>
-		{/if}
-
-		{#if $doseTable.length > 0}
-			<section class="panel">
-				<h2 class="section-header">
-					Parsed doses <span class="muted font-ui header-sub">confirm before fitting</span>
-				</h2>
-				<div class="table-wrap">
-					<table class="data-table font-ui">
-						<thead>
-							<tr>
-								<th>Source</th><th>Parsed</th><th class="r">Molar</th>
-								<th class="r">Volume (µL)</th><th>Group</th><th>Note</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each $doseTable as d}
-								<tr class:warn-row={!d.parsed || d.ambiguous}>
-									<td>{d.source}</td>
-									<td>{d.parsed ? 'yes' : 'NO'}</td>
-									<td class="r font-mono">{d.molar ?? '–'}</td>
-									<td class="r font-mono">{d.volume_ul ?? '–'}</td>
-									<td class="font-mono">{d.group_key}</td>
-									<td>{d.note}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			</section>
-		{/if}
+				</DockStack>
+			</DockColumn>
+		</WorkspaceDock>
 	{/if}
-</div>
+</Workspace>
 
 <style>
-	.page-video {
-		max-width: 1200px;
+	.whole {
 		display: flex;
 		flex-direction: column;
-		gap: 24px;
+		height: 100%;
+		background: var(--cq-p1);
 	}
-
-	/* Shared with the Segmentation page so both pages look the same. */
-	.two-col {
-		display: grid;
-		grid-template-columns: 380px 1fr;
-		gap: 24px;
-		align-items: start;
+	.ctx-count,
+	.frame-label {
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		white-space: nowrap;
 	}
-
-.form-grid {
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
+	.frame-label {
+		color: var(--cq-ink);
 	}
-
-.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
+	.frame-label.muted {
+		color: var(--cq-faint-aa);
 	}
-
-.field-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--text);
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-:global(.dark) .field-label {
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		font-size: 11px;
-	}
-
-.field-input {
-		padding: 10px 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 13px;
-	}
-
-.field-input:focus {
-		border-color: var(--accent);
-		outline: none;
-		box-shadow: 0 0 0 3px var(--accent-soft);
-	}
-
-.range-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-
-.field-range {
+	.ctx-spacer {
 		flex: 1;
-		accent-color: var(--accent);
 	}
-
-.field-value {
-		font-size: 12px;
-		color: var(--accent);
-		min-width: 36px;
-		text-align: right;
+	.seg {
+		display: inline-flex;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
+		overflow: hidden;
+		flex: none;
 	}
-
-.field-hint {
-		font-size: 11px;
-		color: var(--text-faint);
+	.seg button,
+	.chip {
+		height: 19px;
+		padding: 0 7px;
+		border: 0;
+		background: transparent;
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-xs);
+		cursor: default;
+		white-space: nowrap;
 	}
-
-.action-row {
-		display: flex;
-		gap: 10px;
-		margin-top: 24px;
-	}
-
-.btn {
+	.chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		padding: 10px 20px;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		border: none;
+		gap: 3px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
 	}
-
-.btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
+	.seg button[aria-pressed='true'],
+	.chip[aria-pressed='true'] {
+		background: var(--cq-p3);
+		color: var(--cq-ink);
 	}
-
-.btn-primary {
-		background: var(--accent);
-		color: white;
+	.seg button:disabled {
+		color: var(--cq-faint);
 	}
-
-:global(.dark) .btn-primary {
-		color: #000;
+	.seg button:focus-visible,
+	.chip:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
 	}
-
-.btn-primary:hover:not(:disabled) {
-		filter: brightness(1.1);
-		transform: translateY(-1px);
-	}
-
-.btn-secondary {
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-
-.btn-secondary:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-.preview-panel {
-		min-height: 400px;
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-	}
-
-/* ── Segmentation preview ──────────────────────────── */
-
-	.seg-preview {
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		padding: 12px;
-	}
-
-.seg-preview-header {
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0 0 10px;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-.seg-preview-count {
-		font-weight: 400;
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
-.style-toggle {
-		margin-left: auto;
-		display: flex;
-		gap: 1px;
-		background: var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-
-.style-btn {
-		background: var(--bg-elevated);
-		border: none;
-		padding: 3px 10px;
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all var(--transition-fast);
-	}
-
-.style-btn:hover {
-		color: var(--text);
-	}
-
-.style-btn.active {
-		background: var(--accent);
-		color: white;
-	}
-
-:global(.dark) .style-btn.active {
-		color: #000;
-	}
-
-.preview-tabs {
-		display: flex;
-		gap: 1px;
-		margin-bottom: 8px;
-		border-bottom: 1px solid var(--border);
-	}
-
-.preview-tab {
-		background: none;
-		border: none;
-		padding: 5px 12px;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text-muted);
-		cursor: pointer;
-		border-bottom: 2px solid transparent;
-		transition: all var(--transition-fast);
-	}
-
-.preview-tab:hover {
-		color: var(--text);
-	}
-
-.preview-tab.active {
-		color: var(--accent);
-		border-bottom-color: var(--accent);
-	}
-
-.preview-frame {
-		background: #000;
-		border-radius: var(--radius-md);
-		overflow: hidden;
-		position: relative;
-		aspect-ratio: 4 / 3;
-	}
-
-.preview-img {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-	}
-
-.preview-nav {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 10px;
-		margin-top: 8px;
-	}
-
-.preview-label {
-		font-size: 12px;
-		color: var(--text);
-		text-align: center;
-	}
-
-.preview-count {
-		color: var(--text-muted);
-		font-size: 11px;
-	}
-
-.icon-btn {
-		background: none;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		padding: 4px;
-		display: inline-flex;
-		align-items: center;
-		border-radius: var(--radius-sm);
-	}
-
-.icon-btn:hover:not(:disabled) {
-		color: var(--accent);
-		background: var(--accent-soft);
-	}
-
-.icon-btn:disabled {
-		opacity: 0.3;
-		cursor: not-allowed;
-	}
-
-/* ── Log panel ──────────────────────────────────────── */
-
-	.log-panel {
-		margin-top: 16px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		overflow: hidden;
-	}
-
-.log-summary {
-		padding: 10px 14px;
-		cursor: pointer;
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text);
-		user-select: none;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-.log-summary:hover {
-		color: var(--accent);
-	}
-
-.log-count {
-		font-weight: 400;
-		font-size: 11px;
-		color: var(--text-faint);
-	}
-
-.log-output {
-		max-height: 320px;
-		overflow-y: auto;
-		padding: 12px 14px;
-		margin: 0;
-		font-size: 12px;
-		line-height: 1.5;
-		color: #d4d4d4;
-		background: #1e1e1e;
-		border-top: 1px solid var(--border);
-		white-space: pre-wrap;
-		word-break: break-all;
-	}
-
-.per-condition-channels .field-label {
-		margin-bottom: 4px;
-	}
-
-	.muted {
-		color: var(--text-muted);
-	}
-	.header-sub {
-		font-size: 12px;
-		font-weight: 400;
-		margin-left: 8px;
-		text-transform: none;
-		letter-spacing: 0;
-	}
-	.header-sub a,
-	.muted a {
-		color: var(--accent);
-	}
-	.field-hint.warn {
-		color: #c98a2b;
-	}
-	.export-row {
-		margin-bottom: 12px;
-	}
-	.sub-header {
-		font-size: 13px;
-		font-weight: 600;
-		margin: 20px 0 8px;
-	}
-	.caption {
-		font-size: 12px;
-		color: var(--text-muted);
-		margin: 0;
-	}
-
-	.btn-link {
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		color: var(--accent);
-		font-size: 12px;
-		text-align: left;
-	}
-	.btn-link:hover {
-		text-decoration: underline;
-	}
-
-	.progress-block {
-		margin-top: 16px;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-	.progress-track {
-		height: 6px;
-		background: var(--bg-sunken);
-		border-radius: 3px;
-		overflow: hidden;
-	}
-	.progress-fill {
-		height: 100%;
-		background: var(--accent);
-		transition: width 0.3s ease;
-	}
-	.progress-text {
-		font-size: 11px;
-		color: var(--text-muted);
-	}
-
-	.error-box {
-		margin-top: 12px;
-		padding: 10px 12px;
-		max-height: 220px;
+	.scroll {
+		flex: 1;
+		min-height: 0;
 		overflow: auto;
-		font-size: 11px;
+	}
+	.hint {
+		margin: 0;
+		padding: var(--cq-s3) 8px;
+		color: var(--cq-faint-aa);
+		line-height: 1.4;
+	}
+	.hint.warn {
+		color: var(--cq-warn);
+	}
+	.inline-action {
+		padding: var(--cq-s2) 4px 0;
+	}
+	.run-status {
+		padding: var(--cq-s4) 0;
+	}
+	.error-box {
+		margin: var(--cq-s4) 8px 0;
+		padding: var(--cq-s4);
+		background: var(--cq-bad-soft);
+		color: var(--cq-bad);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
 		white-space: pre-wrap;
-		background: rgba(200, 60, 60, 0.08);
-		border: 1px solid rgba(200, 60, 60, 0.4);
-		border-radius: var(--radius-md);
-		color: var(--text);
+		user-select: text;
 	}
-
-	.scrubber {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.scrub-track {
-		position: relative;
+	.preview-frame {
 		flex: 1;
-		display: flex;
-		align-items: center;
+		min-height: 0;
+		display: grid;
+		place-items: center;
+		background: var(--cq-canvas);
+		overflow: hidden;
 	}
-	.scrub-track .field-range {
-		width: 100%;
-		position: relative;
-	}
-	/* How many frames are in memory, drawn under the slider like a video
-	   player's buffer bar. */
-	.buffer-bar {
-		position: absolute;
-		left: 0;
-		top: 50%;
-		height: 4px;
-		transform: translateY(-50%);
-		background: var(--accent-soft);
-		border-radius: 2px;
-		pointer-events: none;
-		transition: width 0.2s ease;
-	}
-	.speed-row,
-	.overlay-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		flex-wrap: wrap;
-		font-size: 12px;
-	}
-	.overlay-label {
-		color: var(--text-muted);
-		font-size: 12px;
-	}
-	.speed-fps {
-		font-size: 11px;
+	.preview-img {
+		max-width: 100%;
+		max-height: 100%;
+		object-fit: contain;
 	}
 	.colourbar {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		font-size: 11px;
-		color: var(--text-muted);
+		gap: var(--cq-s4);
+		padding: var(--cq-s3) 8px;
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-muted);
 	}
 	.colourbar-ramp {
-		flex: 0 0 200px;
-		height: 10px;
-		border-radius: 2px;
-		border: 1px solid var(--border);
+		width: 140px;
+		height: 8px;
+		border-radius: var(--cq-r);
 	}
 	.colourbar-label {
-		margin-left: 6px;
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-xs);
+		color: var(--cq-faint-aa);
 	}
-	.frame-label {
-		font-size: 12px;
-		color: var(--text-muted);
-		min-width: 92px;
-		text-align: right;
-	}
-
-	.traces-panel .chart {
-		width: 100%;
-		min-height: 320px;
-	}
-	.traces-panel .chart.chart-tall {
-		min-height: 480px;
-	}
-	.chart-controls {
+	.scrubber {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 10px;
-		margin-bottom: 8px;
+		align-items: center;
+		gap: var(--cq-s3);
+		padding: var(--cq-s3) 8px;
+		border-top: 1px solid var(--cq-line-2);
+		flex: none;
+		min-width: 0;
 	}
-
-	.sort-toggle {
-		margin-bottom: 10px;
-		display: inline-flex;
+	.scrub-track {
+		position: relative;
+		flex: 1;
+		min-width: 80px;
+		display: flex;
+		align-items: center;
 	}
-	.table-wrap {
-		max-height: 420px;
-		overflow: auto;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
+	.buffer-bar {
+		position: absolute;
+		left: 0;
+		top: 50%;
+		height: 3px;
+		margin-top: -1.5px;
+		background: var(--cq-p3);
+		border-radius: var(--cq-r);
+		pointer-events: none;
 	}
-	.data-table {
+	.range {
+		position: relative;
 		width: 100%;
-		border-collapse: collapse;
-		font-size: 12px;
+		accent-color: var(--cq-accent);
+		background: transparent;
 	}
-	.data-table th {
-		position: sticky;
-		top: 0;
-		background: var(--bg-elevated);
-		text-align: left;
+	.caption {
+		padding-bottom: 0;
+	}
+	.chart {
+		flex: 1;
+		min-height: 0;
+		min-width: 0;
+	}
+	.exports {
+		padding: var(--cq-s4) 8px;
+	}
+	.sub-title {
+		margin: 0;
+		padding: var(--cq-s4) 8px var(--cq-s2);
+		font-size: var(--cq-fs-base);
 		font-weight: 600;
-		padding: 8px 10px;
-		border-bottom: 1px solid var(--border);
-		color: var(--text-muted);
+		color: var(--cq-ink);
 	}
-	.data-table td {
-		padding: 6px 10px;
-		border-bottom: 1px solid var(--border);
+	.link {
+		color: var(--cq-sel);
+		font-size: var(--cq-fs-xs);
+		text-decoration: none;
 	}
-	.data-table .r {
-		text-align: right;
-	}
-	.data-table tr:hover td {
-		background: var(--bg-hover);
-	}
-	.warn-row td {
-		background: rgba(224, 163, 62, 0.12);
-	}
-
-	@media (max-width: 900px) {
-		.two-col {
-			grid-template-columns: 1fr;
-		}
+	.link:hover {
+		text-decoration: underline;
 	}
 </style>

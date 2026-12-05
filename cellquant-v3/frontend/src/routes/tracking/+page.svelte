@@ -1,10 +1,27 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { Route, Play, Pause, SkipBack, SkipForward, RotateCcw } from 'lucide-svelte';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import { choiceValue } from '$lib/shell/control-values';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import KeyValue from '$lib/ui/KeyValue.svelte';
+	import KVRow from '$lib/ui/KVRow.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import CtxItem from '$lib/components/workspace/CtxItem.svelte';
+	import ParamRow from '$lib/components/workspace/ParamRow.svelte';
+	import { runTracking, getTrackingSummary } from '$api/client';
 	import { isDesktop } from '$api/base';
 	import { editorHref } from '$lib/editor/kinds';
-	import { Route, Play, Pause, SkipBack, SkipForward, Square, RotateCcw } from 'lucide-svelte';
-	import { runTracking, getTrackingSummary } from '$api/client';
 	import { ProgressSocket } from '$api/websocket';
 	import type { ProgressMessage } from '$api/types';
 	import { sessionId } from '$stores/session';
@@ -150,426 +167,321 @@
 		disconnectWebSocket();
 		if (playInterval) clearInterval(playInterval);
 	});
+
+	// ── Studio Panels ─────────────────────────────────────────────
+	const canTrack = $derived(!running && !!$sessionId && !!$selectedCondition && !$projectAccess.readOnly);
+
+	onMount(() =>
+		registerCommands([
+			{ id: 'run.main', title: 'Run tracking', group: 'Analyze', run: handleTrack, enabled: () => canTrack }
+			// tracking.view-masks ("View masks", opens the editor's view-only tracked kind) is
+			// registered by the desktop/editor branch together with its button: see the marked
+			// slot in the context bar.
+		])
+	);
+
+	const conditionOptions = $derived([
+		{ value: '', label: 'Select condition…' },
+		...$conditions.map((c) => ({ value: c.name, label: `${c.name} (${c.n_image_sets} images)` }))
+	]);
+	const MODES = [
+		{ value: 'greedy', label: 'Greedy (fast, with divisions)' },
+		{ value: 'greedy_nodiv', label: 'Greedy (no divisions)' },
+		{ value: 'ilp', label: 'ILP (optimal, requires ilpy)' }
+	];
+
+	// The assistant's handles: the tracking stores with the page's own choices.
+	useControls({
+		'tracking.model': {
+			get: () => $trackingModel,
+			set: (x) => trackingModel.set(choiceValue(x, ['general_2d']))
+		},
+		'tracking.mode': {
+			get: () => $trackingMode,
+			set: (x) => trackingMode.set(choiceValue(x, MODES.map((m) => m.value)) as typeof $trackingMode),
+			focus: () =>
+				(
+					document.querySelector<HTMLElement>('[data-cq-control="tracking.mode"] input:checked') ??
+					document.querySelector<HTMLElement>('[data-cq-control="tracking.mode"] input')
+				)?.focus()
+		}
+	});
+
+	useContextBar(contextBar);
 </script>
 
-<div class="page-tracking">
-	<div class="two-col">
-		<!-- Controls Panel -->
-		<section class="panel">
-			<h2 class="section-header">Trackastra Cell Tracking</h2>
+{#snippet contextBar()}
+	<CtxItem label="Condition">
+		<Select
+			label="Condition"
+			value={$selectedCondition ?? ''}
+			options={conditionOptions}
+			onchange={(v) => ($selectedCondition = v || null)}
+			data-testid="tracking-condition"
+		/>
+	</CtxItem>
+	<CtxItem label="Frame" data-testid="tracking-playback">
+		<IconButton label="Previous frame" icon={SkipBack} onclick={() => stepFrame(-1)} disabled={$totalFrames === 0} />
+		<IconButton label={$isPlaying ? 'Pause' : 'Play'} icon={$isPlaying ? Pause : Play} pressed={$isPlaying} onclick={togglePlayback} disabled={$totalFrames === 0} />
+		<IconButton label="Next frame" icon={SkipForward} onclick={() => stepFrame(1)} disabled={$totalFrames === 0} />
+		<input
+			type="range"
+			class="frame-slider"
+			aria-label="Frame"
+			min="0"
+			max={Math.max(0, $totalFrames - 1)}
+			bind:value={$currentFrame}
+			disabled={$totalFrames === 0}
+		/>
+		<span class="ctx-count">{$totalFrames > 0 ? `${$currentFrame + 1}/${$totalFrames}` : '--/--'}</span>
+	</CtxItem>
+	<span class="ctx-spacer"></span>
+	<!-- ═══ SLOT: "View masks" (tracking.view-masks) from the desktop/editor branch goes here.
+	     It opens the ROI editor's view-only tracked kind; the editor route is not in this tree. ═══ -->
+	<span class="slot" data-slot="tracking-view-masks" hidden></span>
+	{#if !running && wsStatus !== 'pending'}
+		<CtxItem fold><Button icon={RotateCcw} onclick={handleReset}>Reset</Button></CtxItem>
+	{/if}
+	<Button
+		variant="primary"
+		icon={Route}
+		keys="Ctrl+R"
+		onclick={handleTrack}
+		disabled={!canTrack}
+		title={$projectAccess.readOnly ? 'Read-only project' : undefined}
+		data-testid="tracking-run"
+	>Run tracking</Button>
+{/snippet}
 
-			<div class="form-grid">
-				<div class="form-field">
-					<label class="field-label font-ui">Condition</label>
-					<select class="field-input font-ui" bind:value={$selectedCondition}>
-						<option value={null}>Select condition...</option>
-						{#each $conditions as cond}
-							<option value={cond.name}>{cond.name} ({cond.n_image_sets} images)</option>
-						{/each}
-					</select>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Pretrained Model</label>
-					<select class="field-input font-ui" bind:value={$trackingModel}>
-						<option value="general_2d">General 2D</option>
-					</select>
-				</div>
-
-				<div class="form-field">
-					<label class="field-label font-ui">Linking Mode</label>
-					<div class="radio-group">
-						<label class="radio-label font-ui">
-							<input type="radio" bind:group={$trackingMode} value="greedy" />
-							Greedy (fast, with divisions)
-						</label>
-						<label class="radio-label font-ui">
-							<input type="radio" bind:group={$trackingMode} value="greedy_nodiv" />
-							Greedy (no divisions)
-						</label>
-						<label class="radio-label font-ui">
-							<input type="radio" bind:group={$trackingMode} value="ilp" />
-							ILP (optimal, requires ilpy)
-						</label>
-					</div>
-				</div>
-			</div>
-
-			<div class="action-row">
-				<button
-					class="btn btn-primary font-ui"
-					onclick={handleTrack}
-					disabled={running || !$sessionId || !$selectedCondition || $projectAccess.readOnly}
-					title={$projectAccess.readOnly ? 'Read-only project' : undefined}
-				>
-					<Route size={16} />
-					Run Tracking
-				</button>
-				{#if !running && wsStatus !== 'pending'}
-					<button class="btn btn-secondary font-ui" onclick={handleReset}>
-						<RotateCcw size={16} />
-						Reset
-					</button>
-				{/if}
-			</div>
-
-			{#if $trackTaskId}
-				<div class="task-section">
-					<TaskStatus
-						taskId={$trackTaskId}
-						status={wsStatus}
-						progress={wsProgress}
-						message={wsMessage}
-						stage={wsStage}
-						elapsed={wsElapsed}
-						result={wsResult}
-						oncancelled={handleCancelledWaiting}
-					/>
-				</div>
-			{/if}
-
-			<!-- Tracking Summary -->
-			{#if $trackingSummary}
-				<div class="summary-section">
-					<h3 class="subsection-header font-ui">Results</h3>
-					<div class="summary-stats">
-						<div class="stat-item">
-							<span class="stat-value font-mono">{$trackingSummary.n_tracks}</span>
-							<span class="stat-label font-ui">tracks</span>
+<Workspace id="tracking">
+	{#if !$sessionId}
+		<div class="whole">
+			<PanelState
+				state="empty"
+				empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => goto('/experiment') } }}
+			>
+				{#snippet children()}{/snippet}
+			</PanelState>
+		</div>
+	{:else}
+		<WorkspaceDock id="tracking" sides={['params', 'frames']}>
+			<DockColumn id="params" size={280} min={240} max={420} collapsible label="Trackastra">
+				<DockStack id="params">
+					<Panel id="params" title="Trackastra" fill data-testid="tracking-params">
+						<div class="scroll">
+							<KeyValue>
+								<ParamRow key="Model" control="tracking.model" value={$trackingModel}>
+									<Select label="Pretrained model" value={$trackingModel} options={[{ value: 'general_2d', label: 'General 2D' }]} onchange={(v) => ($trackingModel = v)} />
+								</ParamRow>
+							</KeyValue>
+							<fieldset class="modes" data-cq-control="tracking.mode">
+								<legend>Linking mode</legend>
+								{#each MODES as m (m.value)}
+									<label class="mode"><input type="radio" bind:group={$trackingMode} value={m.value} /> {m.label}</label>
+								{/each}
+							</fieldset>
+							{#if $trackTaskId}
+								<div class="task">
+									<TaskStatus
+										taskId={$trackTaskId}
+										status={wsStatus}
+										progress={wsProgress}
+										message={wsMessage}
+										stage={wsStage}
+										elapsed={wsElapsed}
+										result={wsResult}
+										oncancelled={handleCancelledWaiting}
+									/>
+								</div>
+							{/if}
 						</div>
-						<div class="stat-item">
-							<span class="stat-value font-mono">{$trackingSummary.n_frames}</span>
-							<span class="stat-label font-ui">frames</span>
-						</div>
+					</Panel>
+					<Panel id="results" title="Results" size={92} min={48} collapsible data-testid="tracking-results">
+						{#if $trackingSummary}
+							<KeyValue>
+								<KVRow key="Tracks" mono>{$trackingSummary.n_tracks}</KVRow>
+								<KVRow key="Frames" mono>{$trackingSummary.n_frames}</KVRow>
+								<KVRow key="Condition">{$trackingSummary.condition}</KVRow>
+							</KeyValue>
+						{:else}
+							<p class="hint">Results appear after tracking.</p>
+						{/if}
+					</Panel>
+				</DockStack>
+			</DockColumn>
+			<DockColumn id="centre" fill label="Timelapse viewer">
+				<Panel id="viewer" title="Timelapse viewer" meta={$trackingSummary ? `${$trackingSummary.n_frames} frames` : undefined} data-testid="tracking-viewer">
+					{#snippet actions()}
+						{#if isDesktop() && $selectedCondition && $trackingSummary?.frame_names[$currentFrame]}
+							<Button
+								data-testid="view-masks"
+								title="Open this frame's tracked masks in the editor (view only)"
+								onclick={() => goto(editorHref($selectedCondition!, $trackingSummary!.frame_names[$currentFrame], 'tracked'))}
+							>
+								View masks
+							</Button>
+						{/if}
+					{/snippet}
+					<div class="viewer">
+						{#if $trackingSummary && $trackingSummary.n_frames > 0}
+							<p class="frame-info">Frame: {$trackingSummary.frame_names[$currentFrame] ?? $currentFrame}</p>
+						{:else}
+							<div class="placeholder">
+								<Route size={32} strokeWidth={1} aria-hidden="true" />
+								<p>Choose a condition with timelapse data, then run tracking.</p>
+							</div>
+						{/if}
 					</div>
-				</div>
-			{/if}
-		</section>
-
-		<!-- Viewer Panel -->
-		<section class="panel viewer-panel">
-			<h2 class="section-header">Timelapse Viewer</h2>
-
-			<!-- Playback Controls -->
-			<div class="playback-controls">
-				<button class="playback-btn" onclick={() => stepFrame(-1)} aria-label="Previous frame" disabled={$totalFrames === 0}>
-					<SkipBack size={16} />
-				</button>
-				<button class="playback-btn play-btn" onclick={togglePlayback} aria-label={$isPlaying ? 'Pause' : 'Play'} disabled={$totalFrames === 0}>
-					{#if $isPlaying}
-						<Pause size={18} />
+				</Panel>
+			</DockColumn>
+			<DockColumn id="frames" size={260} min={200} max={400} collapsible label="Frames">
+				<Panel id="frames" title="Frames" meta={$totalFrames ? `${$totalFrames}` : undefined} data-testid="tracking-frames">
+					{#if $trackingSummary && $trackingSummary.frame_names.length}
+						<div class="frames" role="listbox" aria-label="Frames">
+							{#each $trackingSummary.frame_names as name, i (i)}
+								<div
+									role="option"
+									class="frame-row"
+									aria-selected={i === $currentFrame}
+									tabindex={i === $currentFrame ? 0 : -1}
+									onclick={() => ($currentFrame = i)}
+									onkeydown={(e) => {
+										if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+											e.preventDefault();
+											stepFrame(e.key === 'ArrowDown' ? 1 : -1);
+										}
+									}}
+								>
+									<span class="idx">{i + 1}</span><span class="name" title={name}>{name}</span>
+								</div>
+							{/each}
+						</div>
 					{:else}
-						<Play size={18} />
+						<p class="hint">The frames of the tracked condition are listed here.</p>
 					{/if}
-				</button>
-				<button class="playback-btn" onclick={() => stepFrame(1)} aria-label="Next frame" disabled={$totalFrames === 0}>
-					<SkipForward size={16} />
-				</button>
-
-				<div class="frame-slider">
-					<input
-						type="range"
-						min="0"
-						max={Math.max(0, $totalFrames - 1)}
-						bind:value={$currentFrame}
-						class="slider"
-						disabled={$totalFrames === 0}
-					/>
-				</div>
-				<span class="frame-label font-mono">
-					{$totalFrames > 0 ? `${$currentFrame + 1}/${$totalFrames}` : '--/--'}
-				</span>
-			</div>
-
-			<!-- Viewer Area -->
-			<div class="viewer-area">
-				{#if $trackingSummary && $trackingSummary.n_frames > 0}
-					<div class="frame-info font-mono">
-						Frame: {$trackingSummary.frame_names[$currentFrame] ?? $currentFrame}
-					</div>
-					{#if isDesktop() && $selectedCondition && $trackingSummary.frame_names[$currentFrame]}
-						<button class="btn btn-secondary font-ui" data-testid="view-masks"
-							title="Open this frame's tracked masks in the editor (view only)"
-							onclick={() => goto(editorHref($selectedCondition!, $trackingSummary!.frame_names[$currentFrame], 'tracked'))}>
-							View masks
-						</button>
-					{/if}
-				{:else}
-					<div class="placeholder font-ui">
-						<Route size={48} strokeWidth={1} />
-						<p>Select a condition with timelapse data and run tracking</p>
-					</div>
-				{/if}
-			</div>
-		</section>
-	</div>
-</div>
+				</Panel>
+			</DockColumn>
+		</WorkspaceDock>
+	{/if}
+</Workspace>
 
 <style>
-	.page-tracking {
-		max-width: 1200px;
-	}
-
-	.two-col {
-		display: grid;
-		grid-template-columns: 380px 1fr;
-		gap: 24px;
-		align-items: start;
-	}
-
-	.panel {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		padding: 24px;
-		box-shadow: var(--shadow-card);
-		transition: var(--transition-theme);
-	}
-
-	:global(.dark) .panel {
-		box-shadow: none;
-	}
-
-	.form-grid {
+	.whole {
 		display: flex;
 		flex-direction: column;
-		gap: 18px;
+		height: 100%;
+		background: var(--cq-p1);
 	}
-
-	.form-field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
+	.ctx-count {
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		min-width: 44px;
 	}
-
-	.field-label {
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--text);
+	.ctx-spacer {
+		flex: 1;
 	}
-
-	:global(.dark) .field-label {
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		font-size: 11px;
+	.frame-slider {
+		width: 140px;
+		accent-color: var(--cq-accent);
 	}
-
-	.field-input {
-		padding: 10px 12px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
-		font-size: 13px;
+	.slot[hidden] {
+		display: none;
 	}
-
-	.field-input:focus {
-		border-color: var(--accent);
-		outline: none;
-		box-shadow: 0 0 0 3px var(--accent-soft);
+	.scroll {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
 	}
-
-	.radio-group {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.radio-label {
-		font-size: 12px;
-		color: var(--text);
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		cursor: pointer;
-	}
-
-	.radio-label input {
-		accent-color: var(--accent);
-	}
-
-	.action-row {
-		display: flex;
-		gap: 10px;
-		margin-top: 24px;
-	}
-
-	.btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 10px 20px;
-		border-radius: var(--radius-md);
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		border: none;
-	}
-
-	.btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-
-	.btn-primary {
-		background: var(--accent);
-		color: white;
-	}
-
-	:global(.dark) .btn-primary {
-		color: #000;
-	}
-
-	.btn-primary:hover:not(:disabled) {
-		filter: brightness(1.1);
-		transform: translateY(-1px);
-	}
-
-	.btn-secondary {
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-	}
-
-	.btn-secondary:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.task-section {
-		margin-top: 20px;
-	}
-
-	.summary-section {
-		margin-top: 24px;
-		padding-top: 20px;
-		border-top: 1px solid var(--border);
-	}
-
-	.subsection-header {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text);
-		margin: 0 0 12px 0;
-	}
-
-	.summary-stats {
-		display: flex;
-		gap: 24px;
-	}
-
-	.stat-item {
+	.modes {
+		margin: 0;
+		padding: var(--cq-s3) 8px var(--cq-s4);
+		border: 0;
+		border-bottom: 1px solid var(--cq-line-2);
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 	}
-
-	.stat-value {
-		font-size: 20px;
-		font-weight: 600;
-		color: var(--accent);
+	.modes legend {
+		padding: var(--cq-s3) 0;
+		color: var(--cq-muted);
 	}
-
-	.stat-label {
-		font-size: 11px;
-		color: var(--text-muted);
-		text-transform: uppercase;
+	.mode {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: var(--cq-h-tree);
+		color: var(--cq-ink);
 	}
-
-	.viewer-panel {
-		min-height: 500px;
+	.mode input {
+		accent-color: var(--cq-accent);
+		margin: 0;
+	}
+	.task {
+		padding: var(--cq-s4) 8px;
+	}
+	.hint {
+		margin: 0;
+		padding: var(--cq-s5) 8px;
+		color: var(--cq-faint-aa);
+	}
+	.viewer {
+		flex: 1;
+		min-height: 0;
+		display: grid;
+		place-items: center;
+		background: var(--cq-bg);
+	}
+	.frame-info {
+		margin: 0;
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+		color: var(--cq-ink);
+	}
+	.placeholder {
 		display: flex;
 		flex-direction: column;
-	}
-
-	.playback-controls {
-		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 10px 0;
-		border-bottom: 1px solid var(--border);
-		margin-bottom: 16px;
+		gap: var(--cq-s4);
+		color: var(--cq-faint-aa);
 	}
-
-	.playback-btn {
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		padding: 6px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		transition: all var(--transition-fast);
-	}
-
-	.playback-btn:hover:not(:disabled) {
-		color: var(--accent);
-		border-color: var(--accent);
-	}
-
-	.playback-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	.play-btn {
-		background: var(--accent);
-		color: white;
-		border-color: var(--accent);
-		border-radius: 50%;
-		padding: 8px;
-	}
-
-	:global(.dark) .play-btn {
-		color: #000;
-	}
-
-	.frame-slider {
-		flex: 1;
-		margin: 0 8px;
-	}
-
-	.slider {
-		width: 100%;
-		accent-color: var(--accent);
-	}
-
-	.frame-label {
-		font-size: 11px;
-		color: var(--text-muted);
-		min-width: 60px;
-		text-align: right;
-	}
-
-	.viewer-area {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 12px;
-	}
-
-	.frame-info {
-		font-size: 13px;
-		color: var(--text);
-	}
-
-	.placeholder {
-		text-align: center;
-		color: var(--text-faint);
-	}
-
 	.placeholder p {
-		margin-top: 12px;
-		font-size: 13px;
+		margin: 0;
 	}
-
-	@media (max-width: 900px) {
-		.two-col {
-			grid-template-columns: 1fr;
-		}
+	.frames {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+	}
+	.frame-row {
+		display: flex;
+		gap: var(--cq-s4);
+		align-items: center;
+		height: var(--cq-h-tree);
+		padding: 0 8px;
+		cursor: default;
+	}
+	.frame-row:hover {
+		background: var(--cq-p2);
+	}
+	.frame-row[aria-selected='true'] {
+		background: var(--cq-sel-soft);
+	}
+	.frame-row:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
+	}
+	.idx {
+		width: 28px;
+		text-align: right;
+		color: var(--cq-faint-aa);
+		font-family: var(--cq-font-mono);
+		font-size: var(--cq-fs-mono);
+	}
+	.name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

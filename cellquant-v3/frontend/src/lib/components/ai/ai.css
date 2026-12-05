@@ -1,0 +1,130 @@
+/*
+ * The assistant's pieces in the Studio look (dense dark panels): one stylesheet for the panel,
+ * cards, Explain notes, the Setup helper and the Administration section. Every rule is under
+ * `.cq-ai`, the class each of those components puts on its root.
+ */
+.cq-ai {
+	color: var(--cq-ink);
+	font: var(--cq-fs-base) / 1.45 var(--cq-font-ui);
+}
+.cq-ai h2,
+.cq-ai h3,
+.cq-ai h4 {
+	margin: 0;
+	font-size: var(--cq-fs-base);
+	font-weight: 600;
+	color: var(--cq-ink);
+}
+.cq-ai p {
+	margin: 0 0 var(--cq-s3);
+}
+.cq-ai button {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: var(--cq-h-control);
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--cq-r-sm);
+	background: var(--cq-p3);
+	color: var(--cq-ink);
+	font: var(--cq-fs-base) var(--cq-font-ui);
+	white-space: nowrap;
+	cursor: default;
+}
+.cq-ai button:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--cq-p3), var(--cq-ink) 8%);
+}
+.cq-ai button.primary {
+	background: var(--cq-accent);
+	color: var(--cq-on-accent);
+	font-weight: 600;
+}
+.cq-ai button.primary:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--cq-accent), var(--cq-ink) 14%);
+}
+.cq-ai button.ghost {
+	background: transparent;
+	color: var(--cq-muted);
+}
+.cq-ai button:disabled {
+	color: var(--cq-faint);
+}
+.cq-ai button.primary:disabled {
+	background: var(--cq-p3);
+	font-weight: 400;
+}
+.cq-ai button:focus-visible,
+.cq-ai input:focus-visible,
+.cq-ai select:focus-visible,
+.cq-ai textarea:focus-visible {
+	outline: 2px solid var(--cq-sel);
+	outline-offset: -1px;
+}
+.cq-ai input[type='text'],
+.cq-ai input[type='password'],
+.cq-ai input[type='number'],
+.cq-ai select,
+.cq-ai textarea {
+	min-width: 0;
+	padding: 0 7px;
+	border: 1px solid var(--cq-line);
+	border-radius: var(--cq-r-sm);
+	background: var(--cq-p0);
+	color: var(--cq-ink);
+	font: var(--cq-fs-base) var(--cq-font-ui);
+}
+.cq-ai input[type='text'],
+.cq-ai input[type='password'],
+.cq-ai input[type='number'],
+.cq-ai select {
+	height: var(--cq-h-control);
+}
+.cq-ai textarea {
+	padding: 5px 7px;
+	line-height: 1.4;
+}
+.cq-ai input[type='checkbox'] {
+	accent-color: var(--cq-accent);
+}
+.cq-ai ::placeholder {
+	color: var(--cq-faint-aa);
+}
+.cq-ai code {
+	padding: 0 3px;
+	border-radius: var(--cq-r-xs);
+	background: var(--cq-p0);
+	font-family: var(--cq-font-mono);
+	font-size: var(--cq-fs-mono);
+}
+.cq-ai ul,
+.cq-ai ol {
+	margin: 0 0 var(--cq-s3);
+	padding-left: 18px;
+}
+.cq-ai table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--cq-fs-base);
+}
+.cq-ai th {
+	height: 20px;
+	padding: 0 6px;
+	color: var(--cq-muted);
+	font-weight: 600;
+	text-align: left;
+	border-bottom: 1px solid var(--cq-line-2);
+}
+.cq-ai td {
+	height: 21px;
+	padding: 0 6px;
+	border-bottom: 1px solid var(--cq-line-2);
+}
+.cq-ai .problem,
+.cq-ai .error,
+.cq-ai .reason {
+	color: var(--cq-bad);
+}
+.cq-ai .meta {
+	color: var(--cq-muted);
+}

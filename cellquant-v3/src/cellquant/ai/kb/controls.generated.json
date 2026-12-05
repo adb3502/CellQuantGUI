@@ -1,0 +1,610 @@
+[
+ {
+  "anchor": "admin.ai",
+  "id": "admin.ai",
+  "label": "AI assistant settings",
+  "param_id": null,
+  "route": "/admin",
+  "screen": "admin"
+ },
+ {
+  "anchor": "editor.canvas",
+  "id": "editor.canvas",
+  "label": "Mask editor canvas",
+  "param_id": null,
+  "route": "/editor",
+  "screen": "editor"
+ },
+ {
+  "anchor": "experiment.channel.color",
+  "id": "experiment.channel.color",
+  "label": "LUT",
+  "param_id": "experiment.channel.color",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.excluded",
+  "id": "experiment.channel.excluded",
+  "label": "Exclude channel (eye icon)",
+  "param_id": "experiment.channel.excluded",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.isCytoQuant",
+  "id": "experiment.channel.isCytoQuant",
+  "label": "Cytoplasm",
+  "param_id": "experiment.channel.isCytoQuant",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.isMitochondrial",
+  "id": "experiment.channel.isMitochondrial",
+  "label": "Mito",
+  "param_id": "experiment.channel.isMitochondrial",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.isNuclearQuant",
+  "id": "experiment.channel.isNuclearQuant",
+  "label": "Nucleus",
+  "param_id": "experiment.channel.isNuclearQuant",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.name",
+  "id": "experiment.channel.name",
+  "label": "Name",
+  "param_id": "experiment.channel.name",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.quantify",
+  "id": "experiment.channel.quantify",
+  "label": "Quant",
+  "param_id": "experiment.channel.quantify",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.role",
+  "id": "experiment.channel.role",
+  "label": "Role",
+  "param_id": "experiment.channel.role",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel.useForSegmentation",
+  "id": "experiment.channel.useForSegmentation",
+  "label": "Seg",
+  "param_id": "experiment.channel.useForSegmentation",
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.channel_table",
+  "id": "experiment.channel_table",
+  "label": "Channel table",
+  "param_id": null,
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "experiment.folder",
+  "id": "experiment.folder",
+  "label": "Experiment folder",
+  "param_id": null,
+  "route": "/experiment",
+  "screen": "experiment"
+ },
+ {
+  "anchor": "nellie.channel_suffix",
+  "id": "nellie.channel_suffix",
+  "label": "Channel",
+  "param_id": "nellie.channel_suffix",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.device",
+  "id": "nellie.device",
+  "label": "Device",
+  "param_id": "nellie.device",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.include_levels",
+  "id": "nellie.include_levels",
+  "label": "Features",
+  "param_id": "nellie.include_levels",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.low_memory",
+  "id": "nellie.low_memory",
+  "label": "Low memory",
+  "param_id": "nellie.low_memory",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.otsu_thresh_intensity",
+  "id": "nellie.otsu_thresh_intensity",
+  "label": "Otsu threshold",
+  "param_id": "nellie.otsu_thresh_intensity",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.pixel_size_xy",
+  "id": "nellie.pixel_size_xy",
+  "label": "XY (µm)",
+  "param_id": "nellie.pixel_size_xy",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.pixel_size_z",
+  "id": "nellie.pixel_size_z",
+  "label": "Z (µm)",
+  "param_id": "nellie.pixel_size_z",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.remove_edges",
+  "id": "nellie.remove_edges",
+  "label": "Remove edges",
+  "param_id": "nellie.remove_edges",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "nellie.time_interval",
+  "id": "nellie.time_interval",
+  "label": "T (s)",
+  "param_id": "nellie.time_interval",
+  "route": "/nellie",
+  "screen": "nellie"
+ },
+ {
+  "anchor": "preprocessing.dark_frame_paths",
+  "id": "preprocessing.dark_frame_paths",
+  "label": "Dark frame",
+  "param_id": "preprocessing.dark_frame_paths",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "preprocessing.flat_field_paths",
+  "id": "preprocessing.flat_field_paths",
+  "label": "Flat field",
+  "param_id": "preprocessing.flat_field_paths",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.background_method",
+  "id": "quantification.background_method",
+  "label": "Background method",
+  "param_id": "quantification.background_method",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.manual_background_value",
+  "id": "quantification.manual_background_value",
+  "label": "Manual background value",
+  "param_id": "quantification.manual_background_value",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.negative_control_path",
+  "id": "quantification.negative_control_path",
+  "label": "Negative control path",
+  "param_id": "quantification.negative_control_path",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.outlier_threshold",
+  "id": "quantification.outlier_threshold",
+  "label": "Outlier threshold (MAD)",
+  "param_id": "quantification.outlier_threshold",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.area_iqr_factor",
+  "id": "quantification.qc.area_iqr_factor",
+  "label": "Area filter (IQR fences)",
+  "param_id": "quantification.qc.area_iqr_factor",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.enabled",
+  "id": "quantification.qc.enabled",
+  "label": "Enable QC filtering",
+  "param_id": "quantification.qc.enabled",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.max_aspect_ratio",
+  "id": "quantification.qc.max_aspect_ratio",
+  "label": "Aspect ratio filter",
+  "param_id": "quantification.qc.max_aspect_ratio",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.max_eccentricity",
+  "id": "quantification.qc.max_eccentricity",
+  "label": "Eccentricity filter",
+  "param_id": "quantification.qc.max_eccentricity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.min_circularity",
+  "id": "quantification.qc.min_circularity",
+  "label": "Circularity filter",
+  "param_id": "quantification.qc.min_circularity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.min_solidity",
+  "id": "quantification.qc.min_solidity",
+  "label": "Solidity filter",
+  "param_id": "quantification.qc.min_solidity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.remove_border_objects",
+  "id": "quantification.qc.remove_border_objects",
+  "label": "Remove border objects",
+  "param_id": "quantification.qc.remove_border_objects",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.use_area_iqr",
+  "id": "quantification.qc.use_area_iqr",
+  "label": "Area filter (on/off)",
+  "param_id": "quantification.qc.use_area_iqr",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.use_aspect_ratio",
+  "id": "quantification.qc.use_aspect_ratio",
+  "label": "Aspect ratio filter (on/off)",
+  "param_id": "quantification.qc.use_aspect_ratio",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.use_circularity",
+  "id": "quantification.qc.use_circularity",
+  "label": "Circularity filter (on/off)",
+  "param_id": "quantification.qc.use_circularity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.use_eccentricity",
+  "id": "quantification.qc.use_eccentricity",
+  "label": "Eccentricity filter (on/off)",
+  "param_id": "quantification.qc.use_eccentricity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.qc.use_solidity",
+  "id": "quantification.qc.use_solidity",
+  "label": "Solidity filter (on/off)",
+  "param_id": "quantification.qc.use_solidity",
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "quantification.run",
+  "id": "quantification.run",
+  "label": "Run quantification",
+  "param_id": null,
+  "route": "/quantification",
+  "screen": "quantification"
+ },
+ {
+  "anchor": "results.export_csv",
+  "id": "results.export_csv",
+  "label": "Export CSV",
+  "param_id": null,
+  "route": "/results",
+  "screen": "results"
+ },
+ {
+  "anchor": "results.export_excel",
+  "id": "results.export_excel",
+  "label": "Export Excel",
+  "param_id": null,
+  "route": "/results",
+  "screen": "results"
+ },
+ {
+  "anchor": "results.export_rois",
+  "id": "results.export_rois",
+  "label": "Export ROIs",
+  "param_id": null,
+  "route": "/results",
+  "screen": "results"
+ },
+ {
+  "anchor": "sabetagal.diameter",
+  "id": "sabetagal.diameter",
+  "label": "Cell diameter",
+  "param_id": "sabetagal.diameter",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.min_area",
+  "id": "sabetagal.min_area",
+  "label": "Min area",
+  "param_id": "sabetagal.min_area",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.threshold",
+  "id": "sabetagal.threshold",
+  "label": "OD threshold",
+  "param_id": "sabetagal.threshold",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "sabetagal.white_percentile",
+  "id": "sabetagal.white_percentile",
+  "label": "White percentile",
+  "param_id": "sabetagal.white_percentile",
+  "route": "/sabetagal",
+  "screen": "sabetagal"
+ },
+ {
+  "anchor": "segmentation.cellprob_threshold",
+  "id": "segmentation.cellprob_threshold",
+  "label": "Cell probability",
+  "param_id": "segmentation.cellprob_threshold",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.diameter",
+  "id": "segmentation.diameter",
+  "label": "Diameter (px)",
+  "param_id": "segmentation.diameter",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.flow_threshold",
+  "id": "segmentation.flow_threshold",
+  "label": "Flow threshold",
+  "param_id": "segmentation.flow_threshold",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.min_size",
+  "id": "segmentation.min_size",
+  "label": "Min cell size (px)",
+  "param_id": "segmentation.min_size",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.model_type",
+  "id": "segmentation.model_type",
+  "label": "Model",
+  "param_id": "segmentation.model_type",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.diameter",
+  "id": "segmentation.override.diameter",
+  "label": "Diameter (this condition)",
+  "param_id": "segmentation.override.diameter",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.flow_threshold",
+  "id": "segmentation.override.flow_threshold",
+  "label": "Flow (this condition)",
+  "param_id": "segmentation.override.flow_threshold",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.min_size",
+  "id": "segmentation.override.min_size",
+  "label": "Min size (this condition)",
+  "param_id": "segmentation.override.min_size",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.model_type",
+  "id": "segmentation.override.model_type",
+  "label": "Model (this condition)",
+  "param_id": "segmentation.override.model_type",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.pre_smooth_sigma",
+  "id": "segmentation.override.pre_smooth_sigma",
+  "label": "Pre-blur σ (this condition)",
+  "param_id": "segmentation.override.pre_smooth_sigma",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.override.segmentation_suffixes",
+  "id": "segmentation.override.segmentation_suffixes",
+  "label": "Seg channels (this condition)",
+  "param_id": "segmentation.override.segmentation_suffixes",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.run",
+  "id": "segmentation.run",
+  "label": "Run segmentation",
+  "param_id": null,
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "segmentation.use_gpu",
+  "id": "segmentation.use_gpu",
+  "label": "Use GPU",
+  "param_id": "segmentation.use_gpu",
+  "route": "/segmentation",
+  "screen": "segmentation"
+ },
+ {
+  "anchor": "tracking.mode",
+  "id": "tracking.mode",
+  "label": "Linking mode",
+  "param_id": "tracking.mode",
+  "route": "/tracking",
+  "screen": "tracking"
+ },
+ {
+  "anchor": "tracking.model",
+  "id": "tracking.model",
+  "label": "Pretrained model",
+  "param_id": "tracking.model",
+  "route": "/tracking",
+  "screen": "tracking"
+ },
+ {
+  "anchor": "training.base_model",
+  "id": "training.base_model",
+  "label": "Base model",
+  "param_id": "training.base_model",
+  "route": "/training",
+  "screen": "training"
+ },
+ {
+  "anchor": "training.learning_rate",
+  "id": "training.learning_rate",
+  "label": "Learning rate",
+  "param_id": "training.learning_rate",
+  "route": "/training",
+  "screen": "training"
+ },
+ {
+  "anchor": "training.model_name",
+  "id": "training.model_name",
+  "label": "Model name",
+  "param_id": "training.model_name",
+  "route": "/training",
+  "screen": "training"
+ },
+ {
+  "anchor": "training.n_epochs",
+  "id": "training.n_epochs",
+  "label": "Epochs",
+  "param_id": "training.n_epochs",
+  "route": "/training",
+  "screen": "training"
+ },
+ {
+  "anchor": "video.baseline_fraction",
+  "id": "video.baseline_fraction",
+  "label": "Baseline fraction",
+  "param_id": "video.baseline_fraction",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.baseline_mode",
+  "id": "video.baseline_mode",
+  "label": "Baseline (F₀)",
+  "param_id": "video.baseline_mode",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.diameter",
+  "id": "video.diameter",
+  "label": "Cell diameter (px)",
+  "param_id": "video.diameter",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.event_threshold_sigma",
+  "id": "video.event_threshold_sigma",
+  "label": "Response threshold",
+  "param_id": "video.event_threshold_sigma",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.interval_s",
+  "id": "video.interval_s",
+  "label": "Frame interval (s)",
+  "param_id": "video.interval_s",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.mode",
+  "id": "video.mode",
+  "label": "Mode",
+  "param_id": "video.mode",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.projection",
+  "id": "video.projection",
+  "label": "Segment on",
+  "param_id": "video.projection",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.projection_percentile",
+  "id": "video.projection_percentile",
+  "label": "Percentile",
+  "param_id": "video.projection_percentile",
+  "route": "/video",
+  "screen": "video"
+ },
+ {
+  "anchor": "video.stim_frame",
+  "id": "video.stim_frame",
+  "label": "Stimulus frame",
+  "param_id": "video.stim_frame",
+  "route": "/video",
+  "screen": "video"
+ }
+]

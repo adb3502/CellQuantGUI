@@ -5,7 +5,7 @@
 	import { onMount } from 'svelte';
 
 	export let data: Record<string, number[]> = {};
-	export let title = 'CTCF by Condition';
+	export let title = 'CTCF by condition';
 
 	let container: HTMLDivElement;
 

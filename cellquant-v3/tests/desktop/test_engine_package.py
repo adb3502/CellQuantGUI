@@ -161,3 +161,19 @@ def test_vc_runtime_is_bundled_app_local():
     """Clean machines may lack the VC++ redistributable: torch must find msvcp140 in the engine."""
     for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         assert (ENGINE / name).exists(), f"{name} missing from the engine"
+
+
+def test_engine_has_the_sample_images(tmp_path):
+    """"Try it with sample images" copies the experiment bundled in the package: it must be in the engine."""
+    code = (
+        "import json; from cellquant.api.routers.samples import SAMPLE_ROOT as r; "
+        "print(json.dumps({'root': str(r), 'readme': (r / 'README.txt').is_file(), "
+        "'tiffs': sorted(p.relative_to(r).as_posix() for p in r.rglob('*.tif'))}))"
+    )
+    out = subprocess.run([str(ENGINE / "python.exe"), "-c", code], env=_clean_env(tmp_path),
+                         capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    found = json.loads(out.stdout.strip().splitlines()[-1])
+    assert Path(found["root"]).is_relative_to(ENGINE), found["root"]
+    assert found["readme"]
+    assert len(found["tiffs"]) == 18, found["tiffs"]

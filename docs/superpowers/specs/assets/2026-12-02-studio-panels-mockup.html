@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CellQuant Mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Hanken+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* ---------- page tokens ---------- */
+:root{
+  --pg-bg:#E9ECF0; --pg-surface:#FFFFFF; --pg-ink:#151A21; --pg-muted:#556070;
+  --pg-line:#D3D9E0; --pg-accent:#2B4FD0; --pg-accent-ink:#FFFFFF; --pg-shadow:0 1px 2px rgba(20,26,33,.08),0 12px 32px rgba(20,26,33,.12);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --pg-bg:#111317; --pg-surface:#1A1D22; --pg-ink:#E6E8EC; --pg-muted:#98A1AE;
+    --pg-line:#2B3038; --pg-accent:#93A8FF; --pg-accent-ink:#10131C; --pg-shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
+  }
+}
+:root[data-theme="dark"]{
+  --pg-bg:#111317; --pg-surface:#1A1D22; --pg-ink:#E6E8EC; --pg-muted:#98A1AE;
+  --pg-line:#2B3038; --pg-accent:#93A8FF; --pg-accent-ink:#10131C; --pg-shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--pg-bg);color:var(--pg-ink);font:16px/1.55 'Hanken Grotesk',system-ui,sans-serif}
+.page{max-width:1280px;margin:0 auto;padding:40px 32px 80px}
+.page h1{font-size:34px;line-height:1.1;letter-spacing:-.02em;margin:0 0 12px;font-weight:700}
+.lede{max-width:68ch;color:var(--pg-muted);margin:0 0 28px}
+.tabs{display:flex;gap:4px;padding:4px;background:var(--pg-surface);border:1px solid var(--pg-line);border-radius:12px;width:max-content;max-width:100%;overflow-x:auto}
+.tabs button{font:600 15px 'Hanken Grotesk',sans-serif;color:var(--pg-muted);background:none;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;white-space:nowrap}
+.tabs button[aria-selected="true"]{background:var(--pg-accent);color:var(--pg-accent-ink)}
+.tabs button:focus-visible{outline:2px solid var(--pg-accent);outline-offset:2px}
+.cmp-wrap{margin:20px 0 40px;overflow-x:auto;background:var(--pg-surface);border:1px solid var(--pg-line);border-radius:12px}
+.cmp{border-collapse:collapse;width:100%;min-width:720px;font-size:14.5px}
+.cmp th,.cmp td{text-align:left;padding:11px 16px;border-bottom:1px solid var(--pg-line);vertical-align:top}
+.cmp th{font-weight:600;color:var(--pg-muted);font-size:13px}
+.cmp tr:last-child td{border-bottom:0}
+.cmp td:first-child{font-weight:700;white-space:nowrap}
+.cmp tr.cur td{background:color-mix(in srgb,var(--pg-accent) 9%,transparent)}
+.dir-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 20px;margin-bottom:6px}
+.dir-head h2{font-size:28px;margin:0;letter-spacing:-.015em}
+.dir-who{color:var(--pg-muted);margin:0 0 14px;max-width:70ch}
+.traits{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:14px;color:var(--pg-muted);margin-bottom:28px}
+.traits b{color:var(--pg-ink);font-weight:600}
+.sw{display:inline-flex;gap:3px;vertical-align:middle;margin-left:6px}
+.sw i{width:14px;height:14px;border-radius:3px;display:inline-block;border:1px solid rgba(128,128,128,.35)}
+figure{margin:0 0 44px}
+figcaption{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;margin-bottom:10px;font-size:15px}
+figcaption b{font-size:17px}
+figcaption span{color:var(--pg-muted)}
+.frame-wrap{position:relative;width:100%;aspect-ratio:1280/800;overflow:hidden;border-radius:10px;box-shadow:var(--pg-shadow);background:#000}
+.frame{position:absolute;left:0;top:0;width:1280px;height:800px;transform-origin:0 0;overflow:hidden}
+.panel[hidden]{display:none}
+@media (max-width:640px){
+  .page{padding:24px 16px 56px}
+  .page h1{font-size:27px}
+  .dir-head h2{font-size:23px}
+  .frame-wrap{border-radius:6px}
+  .tabs{width:100%;flex-wrap:wrap;overflow:visible}
+  .tabs button{flex:1 1 auto;padding:8px 10px;font-size:14px}
+}
+@media (prefers-reduced-motion:no-preference){ .panel{animation:fade .18s ease-out} @keyframes fade{from{opacity:.4}to{opacity:1}} }
+
+/* ---------- shared mockup bits ---------- */
+.frame svg.ic{flex:none;display:inline-block;vertical-align:-2px}
+.frame .fov{display:block;width:100%;height:100%}
+.frame table{border-collapse:collapse;width:100%}
+.frame .n{text-align:right;font-variant-numeric:tabular-nums}
+.win{display:flex;align-self:stretch}
+.win span{width:46px;display:grid;place-items:center;opacity:.75}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.sw-c{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.grow{flex:1}
+.row{display:flex;align-items:center}
+
+/* ===================== Direction A: Quiet Instrument ===================== */
+.q{--bg:#16181C;--p0:#111316;--p1:#1B1E23;--p2:#22262C;--p3:#2B3037;--ln:#2C3138;--ln2:#22262C;--ink:#E3E6EA;--mu:#8D95A1;--fa:#5F6672;--ac:#8EA2FF;--acs:rgba(142,162,255,.14);--ok:#5DD39B;--wa:#F0B45C;--ba:#FF6F7E;
+  font:12.5px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--ink);background:var(--bg);display:grid;grid-template-rows:36px 1fr 24px}
+.q .mono{font-family:'IBM Plex Mono',monospace;font-size:11.5px}
+.q .kbd{font:500 10.5px/16px 'IBM Plex Mono',monospace;color:var(--mu);border:1px solid var(--ln);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--p2);display:inline-block}
+.q-title{display:flex;align-items:center;background:var(--p0);border-bottom:1px solid var(--ln);padding-left:14px;gap:14px}
+.q-proj{font-weight:500;white-space:nowrap}
+.q-proj span{color:var(--fa);font-weight:400}
+.q-cmd{margin:0 auto;width:380px;height:24px;border:1px solid var(--ln);border-radius:6px;background:var(--p1);display:flex;align-items:center;gap:8px;padding:0 4px 0 8px;color:var(--fa)}
+.q-cmd .kbd{margin-left:auto}
+.q-job{display:flex;align-items:center;gap:8px;color:var(--mu);font-size:11.5px}
+.q-bar{width:70px;height:4px;border-radius:2px;background:var(--p3);overflow:hidden}
+.q-bar i{display:block;height:100%;background:var(--ac)}
+.q-user{width:24px;height:24px;border-radius:50%;background:#384152;display:grid;place-items:center;font-size:10px;font-weight:600}
+.q-body{display:grid;grid-template-columns:48px 1fr;min-height:0}
+.q-rail{background:var(--p0);border-right:1px solid var(--ln);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:3px}
+.q-rail a{width:36px;height:36px;display:grid;place-items:center;border-radius:8px;color:var(--fa);position:relative}
+.q-rail a.on{color:var(--ink);background:var(--p3)}
+.q-rail a.on::before{content:'';position:absolute;left:-6px;top:9px;bottom:9px;width:2px;background:var(--ac);border-radius:2px}
+.q-rail a.done::after{content:'';position:absolute;right:5px;top:5px;width:5px;height:5px;border-radius:50%;background:var(--ok)}
+.q-rail hr{width:20px;border:0;border-top:1px solid var(--ln);margin:6px 0}
+.q-status{display:flex;align-items:center;gap:18px;padding:0 12px;background:var(--p0);border-top:1px solid var(--ln);color:var(--mu);font-size:11.5px}
+.q-status .r{margin-left:auto;display:flex;gap:18px;align-items:center}
+.q-saved{color:var(--ok);display:flex;align-items:center;gap:5px}
+.q th{font-weight:500;color:var(--fa);text-align:left;font-size:11.5px;padding:0 10px;height:28px;border-bottom:1px solid var(--ln);white-space:nowrap}
+.q td{padding:0 10px;height:28px;border-bottom:1px solid var(--ln2);white-space:nowrap}
+.q td.n{font-family:'IBM Plex Mono',monospace;font-size:11.5px}
+.q .btn{height:26px;padding:0 10px;border-radius:6px;border:1px solid var(--ln);background:var(--p2);color:var(--ink);display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.q .btn.pri{background:var(--ac);border-color:var(--ac);color:#0E1222;font-weight:600}
+.q .btn.pri .kbd{background:rgba(255,255,255,.35);border-color:rgba(14,18,34,.25);color:#0E1222}
+.q .chip{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:4px;font-size:11px;font-weight:500}
+.q .chip.wa{background:rgba(240,180,92,.14);color:var(--wa)}
+.q .chip.ba{background:rgba(255,111,126,.14);color:var(--ba)}
+.q .chip.ok{background:rgba(93,211,155,.12);color:var(--ok)}
+.q .chip.mu{background:var(--p3);color:var(--mu)}
+.q-h1{font-size:17px;font-weight:600;letter-spacing:-.01em}
+.q-sub{color:var(--mu);margin-top:3px}
+.q-sec{font-size:12px;font-weight:600;color:var(--mu);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.q-box{background:var(--p1);border:1px solid var(--ln);border-radius:8px}
+.q-tool{width:34px;height:34px;border-radius:7px;display:grid;place-items:center;color:var(--mu);position:relative}
+.q-tool.on{background:var(--acs);color:var(--ac);box-shadow:inset 0 0 0 1px rgba(142,162,255,.35)}
+.q-tool small{position:absolute;right:2px;bottom:0;font:500 8.5px 'IBM Plex Mono',monospace;color:var(--fa)}
+.q-tool.on small{color:var(--ac)}
+.q-tip{position:absolute;left:44px;top:50%;transform:translateY(-50%);background:#0B0D10;border:1px solid var(--ln);border-radius:6px;padding:6px 9px;white-space:nowrap;color:var(--ink);font-size:11.5px;z-index:3;box-shadow:0 6px 18px rgba(0,0,0,.5);display:flex;gap:8px;align-items:center}
+.q-tip span{color:var(--mu)}
+.q-cell{display:grid;grid-template-columns:12px 44px 1fr auto;align-items:center;gap:8px;height:28px;padding:0 12px;border-bottom:1px solid var(--ln2)}
+.q-cell.sel{background:var(--acs);box-shadow:inset 2px 0 0 var(--ac)}
+.q-hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;background:rgba(17,19,22,.86);backdrop-filter:blur(6px);border:1px solid var(--ln);border-radius:8px;padding:6px 12px;color:var(--mu);white-space:nowrap;font-size:11.5px}
+.q-hint b{font-weight:500;color:var(--ink)}
+.q-chch{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 7px;white-space:nowrap;border-radius:6px;border:1px solid var(--ln);color:var(--ink);font-size:11.5px}
+.q-chch.off{color:var(--fa)}
+.q-chch.off .dot{background:transparent!important;box-shadow:inset 0 0 0 1.5px var(--fa)}
+.q-stat{padding:10px 14px;border-right:1px solid var(--ln)}
+.q-stat:last-child{border-right:0}
+.q-stat b{display:block;font:500 15px 'IBM Plex Mono',monospace;color:var(--ink)}
+.q-stat span{color:var(--fa);font-size:11.5px}
+
+/* ===================== Direction B: Guided Workflow ===================== */
+.g{--bg:#F3F5F8;--p1:#FFFFFF;--p2:#F7F8FA;--ln:#DDE2E9;--ln2:#EBEEF2;--ink:#17202C;--mu:#586476;--fa:#8B95A5;--ac:#1F5FBF;--acs:#E7EEFA;--ok:#1C8758;--oks:#E3F3EB;--wa:#A85D0A;--was:#FDF1E2;--ba:#BE2638;--bas:#FBE9EB;
+  font:13.5px/1.45 'Public Sans',system-ui,sans-serif;color:var(--ink);background:var(--bg);display:grid;grid-template-rows:38px 64px 1fr 60px;font-variant-numeric:tabular-nums}
+.g .kbd{font:600 11px/18px 'Public Sans',sans-serif;color:var(--mu);border:1px solid var(--ln);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--p1);display:inline-block;min-width:20px;text-align:center}
+.g-title{display:flex;align-items:center;gap:12px;background:var(--p1);border-bottom:1px solid var(--ln);padding-left:14px;font-size:12.5px}
+.g-title .nm{font-weight:600}
+.g-title .mu{color:var(--mu)}
+.g-user{display:flex;align-items:center;gap:7px;color:var(--mu);margin-left:auto;padding-right:10px}
+.g-user i{width:24px;height:24px;border-radius:50%;background:#DCE6F7;color:var(--ac);display:grid;place-items:center;font-style:normal;font-weight:700;font-size:10.5px}
+.g-steps{display:flex;align-items:center;background:var(--p1);border-bottom:1px solid var(--ln);padding:0 28px;gap:10px}
+.g-step{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px}
+.g-step .c{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;border:1.5px solid var(--ln);color:var(--mu);background:var(--p1);flex:none}
+.g-step.done .c{background:var(--ok);border-color:var(--ok);color:#fff}
+.g-step.cur{background:var(--acs)}
+.g-step.cur .c{background:var(--ac);border-color:var(--ac);color:#fff}
+.g-step b{display:block;font-size:13.5px;font-weight:600;line-height:1.2}
+.g-step small{display:block;color:var(--mu);font-size:12px;line-height:1.3}
+.g-step.todo b{color:var(--mu)}
+.g-step small.wa{color:var(--wa)}
+.g-link{width:28px;height:2px;background:var(--ln);flex:none}
+.g-link.done{background:var(--ok)}
+.g-more{margin-left:auto;display:flex;gap:8px}
+.g .btn{height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--ln);background:var(--p1);color:var(--ink);display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13.5px;white-space:nowrap}
+.g .btn.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+.g .btn.pri .kbd{background:rgba(255,255,255,.16);color:#fff;border-color:rgba(255,255,255,.35)}
+.g .btn.sm{height:30px;padding:0 10px;font-size:13px}
+.g-foot{display:flex;align-items:center;gap:14px;background:var(--p1);border-top:1px solid var(--ln);padding:0 28px;color:var(--mu)}
+.g-card{background:var(--p1);border:1px solid var(--ln);border-radius:12px}
+.g h2{font-size:15px;margin:0;font-weight:700}
+.g .help{color:var(--mu);font-size:13px}
+.g th{font-weight:600;color:var(--mu);text-align:left;font-size:12.5px;padding:0 14px;height:38px;border-bottom:1px solid var(--ln)}
+.g td{padding:0 14px;height:40px;border-bottom:1px solid var(--ln2);white-space:nowrap}
+.g .pill{white-space:nowrap;display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:11px;font-size:12px;font-weight:600}
+.g .pill.ok{background:var(--oks);color:var(--ok)}
+.g .pill.wa{background:var(--was);color:var(--wa)}
+.g .pill.ba{background:var(--bas);color:var(--ba)}
+.g .pill.mu{background:var(--p2);color:var(--mu);border:1px solid var(--ln)}
+.g-seg{display:inline-flex;border:1px solid var(--ln);border-radius:8px;overflow:hidden;background:var(--p2)}
+.g-seg span{padding:5px 11px;font-size:12.5px;font-weight:600;color:var(--mu);border-right:1px solid var(--ln)}
+.g-seg span:last-child{border-right:0}
+.g-seg span.on{background:var(--p1);color:var(--ac);box-shadow:inset 0 -2px 0 var(--ac)}
+.g-check{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--ln);display:inline-grid;place-items:center;flex:none;background:var(--p1)}
+.g-check.on{background:var(--ac);border-color:var(--ac);color:#fff}
+.g-tool{display:flex;align-items:center;gap:5px;height:34px;padding:0 7px;border-radius:8px;color:var(--ink);font-weight:600;font-size:13px;white-space:nowrap}
+.g-tool.on{background:var(--acs);color:var(--ac);box-shadow:inset 0 0 0 1.5px var(--ac)}
+.g-tool .kbd{margin-left:2px}
+.g-sep{width:1px;height:26px;background:var(--ln);margin:0 6px}
+.g-nav-c{display:flex;align-items:center;gap:8px;padding:8px 14px;font-weight:600}
+.g-nav-c small{margin-left:auto;color:var(--mu);font-weight:500}
+.g-nav-i{display:flex;align-items:center;gap:8px;height:32px;padding:0 14px 0 34px;color:var(--ink)}
+.g-nav-i.on{background:var(--acs);color:var(--ac);font-weight:600;box-shadow:inset 3px 0 0 var(--ac)}
+.g-nav-i small{margin-left:auto;font-size:11.5px}
+.g-cell{display:grid;grid-template-columns:14px 1fr auto;gap:10px;align-items:center;padding:7px 16px;border-bottom:1px solid var(--ln2)}
+.g-cell.sel{background:var(--acs);box-shadow:inset 3px 0 0 var(--ac)}
+.g-cell b{font-weight:600;display:block;line-height:1.25}
+.g-cell small{display:block;color:var(--mu);font-size:12px;line-height:1.3}
+.g-cell small.ba{color:var(--ba)}
+.g-cell small.wa{color:var(--wa)}
+
+/* ===================== Direction C: Studio Panels ===================== */
+.s{--bg:#1E1F22;--p0:#18191B;--p1:#26272B;--p2:#2E2F34;--p3:#3A3B41;--ln:#38393F;--ln2:#2F3035;--ink:#E8E8EA;--mu:#A2A4AA;--fa:#6C6E75;--ac:#F2C14E;--acs:rgba(242,193,78,.14);--sel:#4F8EFF;--sels:rgba(79,142,255,.2);--ok:#6BD49A;--ba:#FF7A84;--wa:#F2A65A;
+  font:11.5px/1.35 'Geist',system-ui,sans-serif;color:var(--ink);background:var(--bg);display:grid;grid-template-rows:30px 30px 1fr 28px;font-variant-numeric:tabular-nums}
+.s .mono{font-family:'Geist Mono',monospace;font-size:10.5px}
+.s .kbd{font:500 10px/15px 'Geist Mono',monospace;color:var(--mu);background:var(--p3);border-radius:3px;padding:0 4px;display:inline-block}
+.s-title{display:flex;align-items:center;background:var(--p0);padding-left:10px;gap:2px;border-bottom:1px solid #111}
+.s-menu span{padding:3px 8px;border-radius:4px;color:var(--mu)}
+.s-menu span.on{background:var(--p2);color:var(--ink)}
+.s-proj{margin:0 auto;color:var(--mu)}
+.s-proj b{color:var(--ink);font-weight:500}
+.s-ctx{display:flex;align-items:center;gap:10px;background:var(--p1);border-bottom:1px solid #111;padding:0 10px;color:var(--mu)}
+.s-ctx .lab{color:var(--fa)}
+.s-field{display:inline-flex;align-items:center;gap:6px;height:21px;padding:0 7px;border-radius:4px;background:var(--p0);border:1px solid var(--ln);color:var(--ink)}
+.s .btn{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:4px;background:var(--p3);color:var(--ink);white-space:nowrap}
+.s .btn.pri{background:var(--ac);color:#1B1606;font-weight:600}
+.s-vsep{width:1px;height:16px;background:var(--ln)}
+.s-pages{display:flex;align-items:center;background:var(--p0);border-top:1px solid #111;padding:0 8px;gap:2px;color:var(--mu)}
+.s-pages .pg{display:flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:4px}
+.s-pages .pg.on{background:var(--p2);color:var(--ink);box-shadow:inset 0 -2px 0 var(--ac)}
+.s-pages .pg .kbd{background:transparent;padding:0;color:var(--fa)}
+.s-pages .r{margin-left:auto;display:flex;gap:14px;align-items:center}
+.s-dock{background:var(--p1);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.s-ph{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;background:var(--p2);border-bottom:1px solid #111;font-weight:600;color:var(--ink);flex:none}
+.s-ph .x{margin-left:auto;color:var(--fa);font-weight:400;display:flex;gap:6px;align-items:center}
+.s th{font-weight:500;color:var(--fa);text-align:left;padding:0 6px;height:22px;border-bottom:1px solid var(--ln);white-space:nowrap;background:var(--p1);position:sticky;top:0}
+.s td{padding:0 6px;height:21px;border-bottom:1px solid var(--ln2);white-space:nowrap}
+.s td.n{font-family:'Geist Mono',monospace;font-size:10.5px}
+.s tr.sel td{background:var(--sels)}
+.s-kv{display:grid;grid-template-columns:108px 1fr;gap:0;}
+.s-kv div{height:22px;display:flex;align-items:center;padding:0 8px;border-bottom:1px solid var(--ln2)}
+.s-kv div:nth-child(odd){color:var(--mu)}
+.s-tag{display:inline-flex;align-items:center;height:15px;padding:0 5px;border-radius:3px;font-size:10px;font-weight:600}
+.s-tag.ba{background:rgba(255,122,132,.16);color:var(--ba)}
+.s-tag.wa{background:rgba(242,166,90,.16);color:var(--wa)}
+.s-tag.mu{background:var(--p3);color:var(--mu)}
+.s-pal{position:absolute;left:10px;top:10px;background:rgba(38,39,43,.94);border:1px solid var(--ln);border-radius:8px;padding:4px;display:flex;flex-direction:column;gap:2px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.s-pal i{width:30px;height:30px;border-radius:5px;display:grid;place-items:center;color:var(--mu);position:relative;font-style:normal}
+.s-pal i.on{background:var(--ac);color:#1B1606}
+.s-pal hr{border:0;border-top:1px solid var(--ln);margin:2px 3px}
+.s-tip{position:absolute;left:38px;top:4px;white-space:nowrap;background:#0F1012;border:1px solid var(--ln);border-radius:5px;padding:5px 8px;color:var(--ink);display:flex;gap:8px;align-items:center;z-index:2}
+.s-doc{display:flex;align-items:flex-end;height:26px;background:var(--p0);padding:0 6px;gap:1px;flex:none}
+.s-doc span{display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;background:var(--p1);color:var(--mu);border-radius:5px 5px 0 0}
+.s-doc span.on{background:var(--bg);color:var(--ink)}
+.s-pal-cmd{position:absolute;left:50%;top:44px;transform:translateX(-50%);width:520px;background:#202124;border:1px solid #45464D;border-radius:10px;box-shadow:0 24px 60px rgba(0,0,0,.6);overflow:hidden;z-index:4}
+.s-pal-cmd .in{display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border-bottom:1px solid var(--ln);font-size:14px}
+.s-pal-cmd .it{display:flex;align-items:center;gap:10px;height:30px;padding:0 12px;color:var(--mu);font-size:12px}
+.s-pal-cmd .it.on{background:var(--sels);color:var(--ink)}
+.s-pal-cmd .it .kbd{margin-left:auto}
+.s-pal-cmd .grp{padding:8px 12px 4px;color:var(--fa);font-size:10.5px}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>CellQuant redesign: three directions</h1>
+  <p class="lede">Each direction shows the same three screens with the same experiment: TMRM in HeLa cells, four conditions, three channels. Pick a direction for the design system. Accent colours and small details can still change after that.</p>
+
+  <div class="tabs" role="tablist" aria-label="Design directions">
+    <button role="tab" id="t-q" aria-controls="p-q" aria-selected="true">Quiet Instrument</button>
+    <button role="tab" id="t-g" aria-controls="p-g" aria-selected="false" tabindex="-1">Guided Workflow</button>
+    <button role="tab" id="t-s" aria-controls="p-s" aria-selected="false" tabindex="-1">Studio Panels</button>
+  </div>
+
+  <div class="cmp-wrap">
+    <table class="cmp">
+      <thead><tr><th>Direction</th><th>Default theme</th><th>Density</th><th>Navigation</th><th>Best for</th></tr></thead>
+      <tbody>
+        <tr data-k="q"><td>Quiet Instrument</td><td>Dark graphite; light variant available</td><td>Compact, 28 px rows</td><td>Left icon rail in workflow order, Ctrl K command bar in the title bar</td><td>Daily users who spend hours editing cells</td></tr>
+        <tr data-k="g"><td>Guided Workflow</td><td>Light chrome, black image canvas</td><td>Comfortable, 40 px rows, labelled buttons</td><td>Numbered top stepper with Back and Next; other tools in a menu</td><td>Students and occasional users</td></tr>
+        <tr data-k="s"><td>Studio Panels</td><td>Mid-grey dark</td><td>Dense, 21 px rows, docked panels</td><td>Menu bar plus workspace tabs along the bottom; command palette</td><td>One or two power analysts who want every control on screen</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <section class="panel" id="p-q" role="tabpanel" aria-labelledby="t-q"></section>
+  <section class="panel" id="p-g" role="tabpanel" aria-labelledby="t-g" hidden></section>
+  <section class="panel" id="p-s" role="tabpanel" aria-labelledby="t-s" hidden></section>
+</main>
+
+<script>
+/* ------------------------------------------------------------------ data */
+function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+const FOLDER='D:\\Imaging\\2026-11-28_HeLa_H2O2_TMRM';
+const OUT=FOLDER+'_output';
+const PROJ='2026-11-28_HeLa_H2O2_TMRM';
+const CONDS=[{n:'Control',sets:12,tiffs:36},{n:'H2O2_100uM',sets:12,tiffs:36},{n:'H2O2_250uM',sets:11,tiffs:33},{n:'NAC_H2O2_250uM',sets:12,tiffs:36}];
+const CHANS=[
+  {suf:'_C0',name:'DAPI',seg:false,quant:false,nuc:true,marker:'Nucleus',lut:'#4C7DFF',lutn:'Blue',layer:'nuc'},
+  {suf:'_C1',name:'Phalloidin-488',seg:true,quant:true,nuc:false,marker:'Whole cell',lut:'#3FD07A',lutn:'Green',layer:'cyto'},
+  {suf:'_C2',name:'TMRM',seg:false,quant:true,nuc:false,marker:'Mito',lut:'#FF4FA3',lutn:'Magenta',layer:'mito'}];
+
+/* cells: one deterministic confluent field used by every canvas */
+const R=rng(20261128);
+const raw=[];
+for(let k=0;k<6000&&raw.length<70;k++){
+  const x=R()*1080-40,y=R()*760-40,r=31+R()*19;
+  if(raw.every(o=>Math.hypot(o.x-x,o.y-y)>=(o.r+r)*0.93))raw.push({x,y,r});
+}
+raw.sort((a,b)=>(Math.floor(a.y/120)-Math.floor(b.y/120))||(a.x-b.x));
+const CELLS=raw.map((o,i)=>{
+  const n=20,sx=.84+R()*.3,rot=R()*Math.PI,p1=R()*6.3,p2=R()*6.3,p3=R()*6.3,pts=[];
+  for(let j=0;j<n;j++){const t=j/n*Math.PI*2;
+    const rr=o.r*(1+.11*Math.sin(2*t+p1)+.07*Math.sin(3*t+p2)+.04*Math.sin(5*t+p3));
+    let px=Math.cos(t)*rr*sx,py=Math.sin(t)*rr/sx;
+    pts.push([o.x+px*Math.cos(rot)-py*Math.sin(rot),o.y+px*Math.sin(rot)+py*Math.cos(rot)]);}
+  let d='';const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+  const m0=mid(pts[n-1],pts[0]);d=`M${m0[0].toFixed(1)} ${m0[1].toFixed(1)}`;
+  for(let j=0;j<n;j++){const a=pts[j],m=mid(a,pts[(j+1)%n]);d+=`Q${a[0].toFixed(1)} ${a[1].toFixed(1)} ${m[0].toFixed(1)} ${m[1].toFixed(1)}`;}
+  let A=0;for(let j=0;j<n;j++){const a=pts[j],b=pts[(j+1)%n];A+=a[0]*b[1]-b[0]*a[1];}
+  const inten=.45+R()*.55;
+  const mito=[];for(let j=0;j<26;j++){const t=R()*6.283,dd=o.r*(.3+R()*.55);mito.push([o.x+Math.cos(t)*dd,o.y+Math.sin(t)*dd,1+R()*1.6,.45+R()*.5]);}
+  const nuc={x:o.x+(R()-.5)*o.r*.25,y:o.y+(R()-.5)*o.r*.25,rx:o.r*(.32+R()*.08),ry:o.r*(.25+R()*.07),rot:R()*180};
+  const hue=Math.round((i*137.508)%360);
+  return {id:i+1,x:o.x,y:o.y,r:o.r,d,area:Math.abs(A/2)*4.19,inten,mito,nuc,col:`hsl(${hue} 85% 64%)`,
+    tmrm:(1.6+inten*5.2+R()*.6)*1e6,phal:(1.1+R()*2.4)*1e6,perim:2*Math.PI*o.r*2.05*(1+R()*.1),flag:null};
+});
+const near=(x,y)=>CELLS.reduce((b,c)=>Math.hypot(c.x-x,c.y-y)<Math.hypot(b.x-x,b.y-y)?c:b);
+const SEL=near(500,330), MERGE2=near(SEL.x+90,SEL.y+10);
+[[330,220,'Outlier','is_outlier_TMRM','ba'],[700,470,'Saturated','is_saturated','wa'],[250,460,'Dim','is_dim','wa'],[780,200,'Outlier','is_outlier_TMRM','ba']]
+ .forEach(([x,y,f,col,t])=>{const c=near(x,y);if(c!==SEL&&!c.flag){c.flag=f;c.fcol=col;c.ft=t;}});
+const FLAGGED=CELLS.filter(c=>c.flag);
+const NCELLS=CELLS.filter(c=>c.x>-10&&c.x<1010&&c.y>-10&&c.y<690).length;
+
+/* hidden defs: image layers and outlines, reused with <use> everywhere */
+(function(){
+  let cy='',ed='',mi='',nu='',ou='';
+  for(const c of CELLS){
+    cy+=`<path d="${c.d}" fill="#2BCB66" fill-opacity="${(c.inten*.5).toFixed(2)}"/>`;
+    ed+=`<path d="${c.d}" stroke="#6BFFA4" stroke-opacity=".28" stroke-width="5" fill="none"/>`;
+    for(const m of c.mito)mi+=`<circle cx="${m[0].toFixed(1)}" cy="${m[1].toFixed(1)}" r="${m[2].toFixed(1)}" fill="#FF3F9C" fill-opacity="${(m[3]*c.inten).toFixed(2)}"/>`;
+    nu+=`<ellipse cx="${c.nuc.x.toFixed(1)}" cy="${c.nuc.y.toFixed(1)}" rx="${c.nuc.rx.toFixed(1)}" ry="${c.nuc.ry.toFixed(1)}" transform="rotate(${c.nuc.rot.toFixed(0)} ${c.nuc.x.toFixed(1)} ${c.nuc.y.toFixed(1)})" fill="#3D6DFF"/>`;
+    ou+=`<path d="${c.d}" stroke="${c.col}"${c.flag?' stroke-dasharray="5 3"':''}/>`;
+  }
+  const s=`<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <filter id="fb1" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="7"/></filter>
+  <filter id="fb2" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="2.2"/></filter>
+  <filter id="fb3" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation=".7"/></filter>
+  <g id="L-cyto"><g filter="url(#fb1)">${cy}</g><g filter="url(#fb2)">${ed}</g></g>
+  <g id="L-mito" filter="url(#fb3)">${mi}</g>
+  <g id="L-nuc" filter="url(#fb2)" opacity=".9">${nu}</g>
+  <g id="L-out" fill="none">${ou}</g></defs></svg>`;
+  document.body.insertAdjacentHTML('afterbegin',s);
+})();
+
+function fov({vb='0 0 1000 680',layers=['cyto','mito','nuc'],out=true,sw=1.4,extra='',flip=false}={}){
+  const tf=flip?' transform="translate(1000 0) scale(-1 1)"':'';
+  return `<svg class="fov" viewBox="${vb}" preserveAspectRatio="xMidYMid slice"><rect x="-200" y="-200" width="1400" height="1100" fill="#000"/><g${tf}>${layers.map(l=>`<use href="#L-${l}" style="mix-blend-mode:screen"/>`).join('')}${out?`<use href="#L-out" style="stroke-width:${sw}"/>`:''}${extra}</g></svg>`;
+}
+function selOv(c,stroke='#fff',w=2.6,label=true,fill='rgba(255,255,255,.13)'){
+  return `<path d="${c.d}" fill="${fill}" stroke="${stroke}" stroke-width="${w}"/>`+
+   (label?`<g transform="translate(${(c.x+c.r*.55).toFixed(0)} ${(c.y-c.r-14).toFixed(0)})"><rect width="38" height="17" rx="4" fill="${stroke}"/><text x="19" y="12.5" text-anchor="middle" font-size="11" font-family="sans-serif" font-weight="600" fill="#111">#${c.id}</text></g>`:'');
+}
+function flagOv(color){
+  return FLAGGED.map(c=>`<g transform="translate(${(c.x+c.r*.5).toFixed(0)} ${(c.y-c.r*.95).toFixed(0)})"><circle r="8" fill="${color}"/><text y="4" text-anchor="middle" font-size="11" font-weight="700" font-family="sans-serif" fill="#111">!</text></g>`).join('');
+}
+
+/* results data */
+const R2=rng(42);
+const MU={Control:[4.8,1.1],H2O2_100uM:[3.7,1.0],H2O2_250uM:[2.1,.8],NAC_H2O2_250uM:[4.2,1.1]};
+function gauss(r){let u=0,v=0;while(!u)u=r();v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(6.283*v);}
+const DIST={};for(const k in MU){DIST[k]=Array.from({length:70},()=>Math.max(.25,MU[k][0]+gauss(R2)*MU[k][1])).sort((a,b)=>a-b);}
+const ROWS=[];{let id=1;const plan=[['Control','Control_s01',7],['Control','Control_s02',6],['H2O2_100uM','H2O2_100uM_s01',5],['H2O2_250uM','H2O2_250uM_s04',6],['NAC_H2O2_250uM','NAC_H2O2_250uM_s01',9]];
+  for(const [cond,img,n] of plan)for(let i=0;i<n;i++){
+    const t=Math.max(.3,MU[cond][0]+gauss(R2)*MU[cond][1]);const area=14000+R2()*16000;
+    let f=null;if(R2()<.12)f=R2()<.5?['Outlier','is_outlier_TMRM','ba']:['Dim','is_dim','wa'];
+    ROWS.push({id:id++,cond,img,area,tmrm:t*1e6,phal:(1.2+R2()*2.3)*1e6,mean:220+R2()*900,f});
+  }}
+ROWS[3].f=['Saturated','is_saturated','wa'];
+const SUMMARY=[['Control',612,12,4.71,.14,23.4],['H2O2_100uM',588,12,3.62,.13,27.1],['H2O2_250uM',497,11,2.08,.11,38.6],['NAC_H2O2_250uM',604,12,4.15,.15,25.9]];
+
+function chart({w,h,ink,mu,ln,cols,font,pt=2.2,title=''}){
+  const L=46,Rr=10,T=title?26:12,B=36,pw=w-L-Rr,ph=h-T-B,max=8,keys=Object.keys(DIST);
+  const y=v=>T+ph-(v/max)*ph;let s=`<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="${font}" style="display:block">`;
+  if(title)s+=`<text x="${L}" y="15" font-size="12" font-weight="600" fill="${ink}">${title}</text>`;
+  for(let v=0;v<=max;v+=2){s+=`<line x1="${L}" x2="${w-Rr}" y1="${y(v)}" y2="${y(v)}" stroke="${ln}"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end" font-size="10.5" fill="${mu}">${v}</text>`;}
+  s+=`<text transform="translate(12 ${T+ph/2}) rotate(-90)" text-anchor="middle" font-size="10.5" fill="${mu}">TMRM CTCF (×10⁶)</text>`;
+  const bw=pw/keys.length;const r3=rng(7);
+  keys.forEach((k,i)=>{const cx=L+bw*i+bw/2,d=DIST[k],q=p=>d[Math.floor(p*(d.length-1))];const c=cols[i];
+    const q1=q(.25),q2=q(.5),q3=q(.75),lo=q(.03),hi=q(.97),bx=Math.min(44,bw*.42);
+    for(const v of d){s+=`<circle cx="${(cx+(r3()-.5)*bx*1.5).toFixed(1)}" cy="${y(v).toFixed(1)}" r="${pt}" fill="${c}" fill-opacity=".45"/>`;}
+    s+=`<line x1="${cx}" x2="${cx}" y1="${y(hi)}" y2="${y(lo)}" stroke="${ink}" stroke-width="1"/>`;
+    s+=`<rect x="${cx-bx/2}" y="${y(q3)}" width="${bx}" height="${y(q1)-y(q3)}" fill="none" stroke="${ink}" stroke-width="1.3" rx="2"/>`;
+    s+=`<line x1="${cx-bx/2}" x2="${cx+bx/2}" y1="${y(q2)}" y2="${y(q2)}" stroke="${ink}" stroke-width="2.4"/>`;
+    s+=`<text x="${cx}" y="${h-B+18}" text-anchor="middle" font-size="10.5" fill="${mu}">${k.replace('_250uM',' 250').replace('_100uM',' 100').replace('NAC_H2O2','NAC+H2O2')}</text>`;
+  });
+  return s+'</svg>';
+}
+
+/* ------------------------------------------------------------------ icons */
+const P={
+ pointer:'<path d="M4 3l7 17 2.5-7.5L21 10z"/>',
+ brush:'<path d="M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/>',
+ eraser:'<path d="M7 21l-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="M5 11l9 9"/>',
+ draw:'<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+ split:'<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.12 15.88"/><path d="M14.47 14.48L20 20"/><path d="M8.12 8.12L12 12"/>',
+ merge:'<path d="M8 6l4-4 4 4"/><path d="M12 2v10.3a4 4 0 0 1-1.17 2.83L4 22"/><path d="M20 22l-5-5"/>',
+ trash:'<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+ undo:'<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
+ redo:'<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 15-6.7l3 2.7"/>',
+ flask:'<path d="M9 3h6"/><path d="M10 3v6L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 9V3"/><path d="M7 15h10"/>',
+ micro:'<path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>',
+ pentool:'<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>',
+ calc:'<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14v4M8 18h.01M12 18h.01"/>',
+ chart:'<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+ film:'<rect x="2" y="2" width="20" height="20" rx="2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>',
+ route:'<circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/>',
+ brain:'<path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .6 6.6A4 4 0 1 0 12 18z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.6 6.6A4 4 0 1 1 12 18z"/><path d="M12 5v13"/>',
+ layers:'<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
+ logs:'<path d="M4 6h16M4 12h16M4 18h10"/>',
+ search:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+ folder:'<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/>',
+ check:'<path d="M20 6L9 17l-5-5"/>',
+ flag:'<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+ eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+ eyeoff:'<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c7 0 10 7 10 7a17 17 0 0 1-2.2 3.2M6.6 6.6C3.8 8.4 2 12 2 12s3 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/>',
+ dl:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
+ left:'<path d="M15 18l-6-6 6-6"/>', right:'<path d="M9 18l6-6-6-6"/>', down:'<path d="M6 9l6 6 6-6"/>',
+ fit:'<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+ gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+ saved:'<circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8"/>',
+ refresh:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+ file:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+ grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ play:'<path d="M6 4l14 8-14 8z"/>',
+ sort:'<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
+ info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+ lock:'<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+ cpu:'<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>'
+};
+const ic=(n,s=16,w=1.75)=>`<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${P[n]}</svg>`;
+const WIN=`<div class="win"><span><svg width="10" height="10"><path d="M0 5h10" stroke="currentColor"/></svg></span><span><svg width="10" height="10"><rect x=".5" y=".5" width="9" height="9" fill="none" stroke="currentColor"/></svg></span><span><svg width="10" height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></span></div>`;
+const LOGO=c=>`<svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="${c}" stroke-width="2"/><ellipse cx="11" cy="12.5" rx="4" ry="3.2" fill="${c}"/></svg>`;
+const visCells=(n)=>{const i=CELLS.indexOf(SEL);const st=Math.max(0,i-6);return CELLS.slice(st,st+n);};
+const sortedFlagFirst=n=>{const rest=CELLS.filter(c=>!c.flag&&c!==SEL);return [...FLAGGED,SEL,...rest].slice(0,n)};
+
+/* ================================================================== A: Quiet Instrument */
+function qChrome(screen,active,main,status){
+  const nav=[['flask','Experiment','done'],['micro','Segmentation','done'],['pentool','Editor',''],['calc','Quantification','done'],['chart','Results','']];
+  const more=[['film','Video'],['route','Tracking'],['brain','Training'],['layers','Heatmaps'],['logs','Logs']];
+  return `<div class="frame q">
+  <div class="q-title">${LOGO('#8EA2FF')}<div class="q-proj">${PROJ} <span>/ ${screen}</span></div>
+    <div class="q-cmd">${ic('search',14)}Search images, cells or commands<span class="kbd">Ctrl K</span></div>
+    <div class="q-job"><span class="dot" style="background:var(--ac)"></span>Quantifying 3 edited images<div class="q-bar"><i style="width:62%"></i></div></div>
+    <div class="q-user">PS</div>${WIN}</div>
+  <div class="q-body">
+    <nav class="q-rail">${nav.map(([i,l,d])=>`<a class="${l===active?'on':''} ${d}" title="${l}">${ic(i,19,1.6)}</a>`).join('')}<hr>${more.map(([i,l])=>`<a title="${l}">${ic(i,19,1.6)}</a>`).join('')}<span style="flex:1"></span><a title="Settings">${ic('gear',19,1.6)}</a></nav>
+    ${main}
+  </div>
+  <div class="q-status"><span class="row" style="gap:6px"><span class="dot" style="background:var(--ok)"></span>Engine ready</span><span class="row" style="gap:6px">${ic('cpu',13)}RTX A4000, GPU free</span><span class="mono" style="color:var(--fa)">${OUT}</span><div class="r">${status}</div></div>
+  </div>`;
+}
+function qExperiment(){
+  const condRows=CONDS.map(c=>`<tr><td><span class="row" style="gap:8px">${ic('folder',14)}${c.n}</span></td><td class="n">${c.sets}</td><td class="n">${c.tiffs}</td><td><span class="chip ok">${ic('check',11,2.4)}All channels</span></td></tr>`).join('');
+  const chRows=CHANS.map(c=>`<tr><td class="mono">${c.suf}</td><td><span class="row" style="gap:8px"><span class="sw-c" style="background:${c.lut}"></span>${c.name}</span></td>
+    ${['seg','quant','nuc'].map(k=>`<td style="text-align:center">${c[k]?`<span style="color:var(--ac)">${ic('check',14,2.4)}</span>`:'<span style="color:var(--fa)">–</span>'}</td>`).join('')}<td style="color:var(--mu)">${c.marker}</td></tr>`).join('');
+  const main=`<div style="display:grid;grid-template-columns:1fr 340px;min-height:0">
+  <div style="padding:22px 26px;display:flex;flex-direction:column;gap:18px;min-width:0">
+    <div class="row"><div><div class="q-h1">Experiment</div><div class="q-sub">Conditions and channels are read from folder and file names. Fix anything wrong before segmenting.</div></div></div>
+    <div class="q-box" style="padding:4px 0">
+      <div class="row" style="gap:12px;padding:8px 14px;border-bottom:1px solid var(--ln2)"><span style="width:110px;color:var(--mu)">Experiment folder</span><span class="mono grow">${FOLDER}</span><span class="btn">Change…</span><span class="btn">${ic('folder',13)}Show in Explorer</span></div>
+      <div class="row" style="gap:12px;padding:8px 14px"><span style="width:110px;color:var(--mu)">Output folder</span><span class="mono grow">${OUT}</span><span class="btn">Change…</span><span class="btn" style="visibility:hidden">${ic('folder',13)}Show in Explorer</span></div>
+    </div>
+    <div class="q-box row" style="align-items:stretch">
+      <div class="q-stat"><b>4</b><span>conditions</span></div><div class="q-stat"><b>47</b><span>image sets</span></div><div class="q-stat"><b>141</b><span>TIFFs</span></div><div class="q-stat"><b>3</b><span>channels</span></div><div class="q-stat"><b>2048 × 2048</b><span>16-bit</span></div><div class="q-stat grow" style="color:var(--mu);display:flex;align-items:center;gap:8px"><span style="color:var(--ok)">${ic('check',14,2.2)}</span>Scanned in 0.4 s. Nothing missing.</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1.25fr;gap:16px">
+      <div><div class="q-sec">Conditions</div><div class="q-box"><table><thead><tr><th>Condition</th><th class="n">Sets</th><th class="n">TIFFs</th><th>Status</th></tr></thead><tbody>${condRows}</tbody></table></div></div>
+      <div><div class="q-sec">Channels</div><div class="q-box"><table><thead><tr><th>Suffix</th><th>Name</th><th style="text-align:center">Seg</th><th style="text-align:center">Quant</th><th style="text-align:center">Nuc</th><th>Marker</th></tr></thead><tbody>${chRows}</tbody></table></div></div>
+    </div>
+    <div><div class="q-sec">Image sets<span style="font-weight:400;color:var(--fa)">47, showing Control</span></div><div class="q-box"><table><thead><tr><th>Set</th>${CHANS.map(c=>`<th><span class="row" style="gap:6px"><span class="sw-c" style="background:${c.lut};width:8px;height:8px"></span>${c.suf}</span></th>`).join('')}<th class="n">Size</th><th>Segmentation</th></tr></thead><tbody>${[1,2,3,4].map(i=>`<tr><td class="mono">Control_s0${i}</td>${CHANS.map(()=>`<td><span style="color:var(--ok)">${ic('check',13,2.4)}</span></td>`).join('')}<td class="n">2048 × 2048</td><td style="color:var(--fa)">Not run</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="row" style="gap:10px;margin-top:auto"><span style="color:var(--fa)">Settings are saved with the project in the output folder.</span><span class="grow"></span><span class="btn">Video analytics…</span><span class="btn pri">Continue to segmentation <span class="kbd">Ctrl Enter</span></span></div>
+  </div>
+  <aside style="background:var(--p1);border-left:1px solid var(--ln);padding:18px 16px;display:flex;flex-direction:column;gap:12px">
+    <div class="row" style="gap:8px"><b style="font-weight:600">Preview</b><span class="mono" style="color:var(--mu)">Control_s01</span><span class="grow"></span><span class="btn" style="padding:0 6px">${ic('left',13)}</span><span class="btn" style="padding:0 6px">${ic('right',13)}</span></div>
+    <div style="height:300px;border-radius:6px;overflow:hidden;border:1px solid var(--ln)">${fov({out:false,vb:'100 40 640 640'})}</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${CHANS.map((c,i)=>`<div><div style="height:92px;border-radius:5px;overflow:hidden;border:1px solid var(--ln)">${fov({out:false,layers:[c.layer],vb:'100 40 640 640'})}</div><div class="row" style="gap:5px;margin-top:5px;font-size:11px;white-space:nowrap"><span class="sw-c" style="background:${c.lut}"></span>${c.name}<span class="kbd" style="margin-left:auto">${i+1}</span></div></div>`).join('')}</div>
+    <div style="color:var(--fa);font-size:11.5px">Auto contrast per channel. Press 1–3 to solo a channel.</div>
+  </aside></div>`;
+  return qChrome('Experiment','Experiment',main,`<span>Last scan 14:02</span>`);
+}
+function qEditor(){
+  const tools=[['pointer','V','Select',1],['brush','B','Brush'],['eraser','E','Eraser'],['draw','D','Draw cell'],['split','S','Split'],['merge','M','Merge'],['trash','Del','Delete']];
+  const list=sortedFlagFirst(17).map(c=>`<div class="q-cell${c===SEL?' sel':''}"><span class="sw-c" style="background:${c.col};border-radius:50%;width:9px;height:9px"></span><span class="mono">#${c.id}</span><span class="mono" style="color:var(--mu)">${fmt(c.area)} px</span>${c.flag?`<span class="chip ${c.ft}">${ic('flag',10,2.2)}${c.flag}</span>`:'<span></span>'}</div>`).join('');
+  const thumbs=Array.from({length:11},(_,i)=>`<div style="width:56px;height:56px;border-radius:5px;overflow:hidden;flex:none;position:relative;${i===3?'box-shadow:0 0 0 2px var(--ac)':'opacity:.7'}">${fov({out:false,vb:`${(i*91)%420} ${(i*53)%260} 400 400`,flip:i%2===1})}${[1,3,6].includes(i)?'<span style="position:absolute;right:3px;top:3px;width:6px;height:6px;border-radius:50%;background:#F0B45C;box-shadow:0 0 0 1.5px #000"></span>':''}</div>`).join('');
+  const main=`<div style="display:grid;grid-template-columns:46px 1fr 290px;min-height:0">
+  <div style="background:var(--p1);border-right:1px solid var(--ln);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:3px">
+    ${tools.map(([i,k,l,on])=>`<div class="q-tool${on?' on':''}" title="${l} (${k})">${ic(i,17,1.7)}<small>${k}</small>${l==='Split'?`<div class="q-tip">Split <span class="kbd">S</span><span>draw a line across a cell</span></div>`:''}</div>`).join('')}
+    <hr style="width:22px;border:0;border-top:1px solid var(--ln);margin:6px 0">
+    <div class="q-tool" title="Undo (Ctrl+Z)">${ic('undo',17,1.7)}</div><div class="q-tool" title="Redo (Ctrl+Y)" style="opacity:.45">${ic('redo',17,1.7)}</div>
+    <span style="flex:1"></span><div class="q-tool">${ic('fit',17,1.7)}<small>F</small></div>
+  </div>
+  <div style="display:grid;grid-template-rows:40px 1fr 76px;min-width:0;min-height:0">
+    <div class="row" style="gap:8px;padding:0 12px;border-bottom:1px solid var(--ln);background:var(--p1)">
+      <span class="btn" style="padding:0 6px">${ic('left',13)}</span><span class="btn" style="padding:0 6px">${ic('right',13)}</span>
+      <span style="color:var(--mu)">H2O2_250uM</span><span style="color:var(--fa)">/</span><b style="font-weight:600;white-space:nowrap">H2O2_250uM_s04</b><span style="color:var(--fa);white-space:nowrap">4/11</span><span class="kbd">[</span><span class="kbd">]</span>
+      <span class="grow"></span>
+      ${CHANS.map((c,i)=>`<span class="q-chch${i===0?' off':''}"><span class="dot" style="background:${c.lut}"></span>${c.name}<span class="kbd" style="padding:0 3px">${i+1}</span></span>`).join('')}
+      <span style="width:1px;height:18px;background:var(--ln)"></span>
+      <span class="q-chch">${ic('eye',13)}Masks<span class="kbd" style="padding:0 3px">H</span></span><span class="q-chch">Outline<span class="kbd" style="padding:0 3px">O</span></span>
+    </div>
+    <div style="position:relative;background:#000;min-height:0;overflow:hidden">
+      ${fov({vb:'150 60 720 540',layers:['cyto','mito'],sw:1.5,extra:selOv(SEL,'#fff',2.6)+flagOv('#F0B45C')})}
+      <div style="position:absolute;left:10px;top:10px;color:#9AA2AE;font:11px 'IBM Plex Mono',monospace;background:rgba(0,0,0,.55);padding:3px 7px;border-radius:4px">142%</div>
+      <div class="q-hint"><span><span class="kbd">Tab</span> next cell</span><span><span class="kbd">Shift Tab</span> previous</span><span><span class="kbd">M</span> merge</span><span><span class="kbd">+</span><span class="kbd">−</span> grow, shrink</span><span><span class="kbd">?</span> <b>all shortcuts</b></span></div>
+    </div>
+    <div class="row" style="gap:6px;padding:0 12px;border-top:1px solid var(--ln);background:var(--p1);overflow:hidden">
+      <div style="width:120px;flex:none"><div style="font-size:11.5px;font-weight:600">H2O2_250uM</div><div style="font-size:11px;color:var(--fa)"><span class="kbd" style="padding:0 3px">Ctrl [</span> <span class="kbd" style="padding:0 3px">Ctrl ]</span> condition</div></div>${thumbs}
+    </div>
+  </div>
+  <aside style="background:var(--p1);border-left:1px solid var(--ln);display:flex;flex-direction:column;min-height:0">
+    <div class="row" style="gap:6px;padding:10px 12px 8px"><b style="font-weight:600">Cells</b><span class="mono" style="color:var(--mu)">${NCELLS}</span><span class="grow"></span><span class="chip wa">${ic('flag',10,2.2)}${FLAGGED.length} flagged</span></div>
+    <div class="row" style="gap:6px;padding:0 12px 8px;border-bottom:1px solid var(--ln)"><span class="q-chch" style="height:22px">Sort: flagged first ${ic('down',11)}</span><span class="q-chch" style="height:22px;color:var(--mu)">Flagged only</span></div>
+    <div style="flex:1;overflow:hidden">${list}</div>
+    <div style="border-top:1px solid var(--ln);padding:10px 12px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12px">
+      <b style="grid-column:1/-1;font-weight:600;margin-bottom:2px">Cell #${SEL.id}</b>
+      <span style="color:var(--mu)">Area</span><span class="mono" style="text-align:right">${fmt(SEL.area)} px</span>
+      <span style="color:var(--mu)">TMRM CTCF</span><span class="mono" style="text-align:right">${fmt(SEL.tmrm)}</span>
+      <span style="color:var(--mu)">Phalloidin CTCF</span><span class="mono" style="text-align:right">${fmt(SEL.phal)}</span>
+      <div style="grid-column:1/-1;display:flex;gap:6px;margin-top:6px"><span class="btn" style="height:24px">Grow <span class="kbd">+</span></span><span class="btn" style="height:24px">Shrink <span class="kbd">−</span></span><span class="btn" style="height:24px">Fill holes</span></div>
+    </div>
+  </aside></div>`;
+  return qChrome('Editor','Editor',main,`<span class="mono">x 1204  y 688</span><span class="mono">TMRM 2,340</span><span>${NCELLS} cells, 1 selected</span><span class="q-saved">${ic('saved',13,2)}Saved</span>`);
+}
+function qResults(){
+  const rows=ROWS.slice(0,22).map(r=>`<tr${r.f?' style="box-shadow:inset 2px 0 0 var(--wa)"':''}><td class="n">${r.id}</td><td>${r.cond}</td><td class="mono" style="color:var(--mu)">${r.img}</td><td class="n">${fmt(r.area)}</td><td class="n">${fmt(r.tmrm)}</td><td class="n">${fmt(r.phal)}</td><td>${r.f?`<span class="chip ${r.f[2]}">${r.f[0]}</span>`:''}</td></tr>`).join('');
+  const sum=SUMMARY.map(s=>`<tr><td>${s[0]}</td><td class="n">${s[1]}</td><td class="n">${s[2]}</td><td class="n">${s[3].toFixed(2)}</td><td class="n">${s[4].toFixed(2)}</td><td class="n">${s[5]}</td></tr>`).join('');
+  const main=`<div style="display:grid;grid-template-rows:auto 44px 1fr;min-height:0;min-width:0">
+   <div class="row" style="gap:14px;padding:16px 20px 12px"><div class="q-h1">Results</div><span style="color:var(--mu)">2,301 cells in 47 images</span><span class="grow"></span>
+     <div class="row" style="gap:10px;padding:5px 6px 5px 12px;border-radius:7px;background:rgba(240,180,92,.1);border:1px solid rgba(240,180,92,.3);color:var(--wa)">${ic('info',14)}3 images edited since the last quantification<span class="btn" style="height:24px;color:var(--ink)">${ic('refresh',13)}Update 3 images</span></div></div>
+   <div class="row" style="gap:8px;padding:0 20px;border-bottom:1px solid var(--ln)">
+     <span style="color:var(--mu)">Metric</span><span class="btn">TMRM_CTCF ${ic('down',12)}</span><span class="btn">Box + points ${ic('down',12)}</span><span class="btn">${ic('check',12,2.2)}Show flagged</span>
+     <span class="grow"></span><span style="color:var(--mu)">Export</span><span class="btn">${ic('dl',13)}CSV</span><span class="btn">${ic('dl',13)}Excel</span><span class="btn">${ic('dl',13)}ROIs (RoiSet.zip)</span><span class="btn" style="color:var(--mu)">${ic('check',12,2.2)}Include outliers</span>
+   </div>
+   <div style="display:grid;grid-template-columns:1fr 470px;min-height:0">
+     <div style="overflow:hidden;border-right:1px solid var(--ln)"><table><thead><tr><th class="n">Cell</th><th>Condition</th><th>Image</th><th class="n">Area px</th><th class="n">TMRM_CTCF ${ic('down',10)}</th><th class="n">Phalloidin_CTCF</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table></div>
+     <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;background:var(--p1)">
+       <div class="row"><b style="font-weight:600">TMRM CTCF by condition</b><span class="grow"></span><span style="color:var(--fa);font-size:11.5px">box: IQR, line: median</span></div>
+       ${chart({w:438,h:290,ink:'#D9DCE1',mu:'#7E8692',ln:'#2A2F36',cols:['#8EA2FF','#5DD39B','#F0B45C','#E58BFF'],font:'IBM Plex Sans'})}
+       <div class="q-box" style="background:var(--bg)"><table><thead><tr><th>Condition</th><th class="n">N cells</th><th class="n">N FOVs</th><th class="n">Mean ×10⁶</th><th class="n">SEM</th><th class="n">CV%</th></tr></thead><tbody>${sum}</tbody></table></div>
+     </div>
+   </div></div>`;
+  return qChrome('Results','Results',main,`<span>Quantified 13:48 by priya</span><span>19 of 2,301 rows shown</span>`);
+}
+
+/* ================================================================== B: Guided Workflow */
+function gChrome(step,main,foot){
+  const steps=[['Experiment','47 image sets'],['Segment cells','Done, 2,318 cells'],['Review cells','3 images edited'],['Quantify','Out of date'],['Results','Exports ready']];
+  const st=steps.map(([b,s],i)=>{const n=i+1;const cls=n<step?'done':n===step?'cur':'todo';
+    const sub=n===4&&step<4?`<small class="wa">${s}</small>`:`<small>${n>step&&n!==4?'Not started':s}</small>`;
+    return (i?`<span class="g-link ${n<=step?'done':''}"></span>`:'')+`<div class="g-step ${cls}"><span class="c">${n<step?ic('check',15,2.6):n}</span><div><b>${b}</b>${step===5&&n===4?'<small>Done 13:48</small>':sub}</div></div>`;}).join('');
+  return `<div class="frame g">
+  <div class="g-title">${LOGO('#1F5FBF')}<span class="nm">CellQuant</span><span class="mu">${PROJ}</span><span class="g-user"><span>${ic('search',14)}</span><span class="kbd">Ctrl K</span><span style="width:8px"></span><i>PS</i>priya</span>${WIN}</div>
+  <div class="g-steps">${st}<div class="g-more"><span class="btn sm">Other tools ${ic('down',14)}</span><span class="btn sm" style="padding:0 8px" title="Settings">${ic('gear',16)}</span></div></div>
+  ${main}
+  <div class="g-foot">${foot}</div></div>`;
+}
+function gExperiment(){
+  const conds=CONDS.map(c=>`<div class="row" style="gap:12px;padding:0 16px;height:46px;border-top:1px solid var(--ln2)"><span class="g-check on">${ic('check',11,3)}</span><b style="font-weight:600;width:170px">${c.n}</b><span class="help">${c.sets} image sets, ${c.tiffs} TIFFs</span><span class="grow"></span><span class="pill ok">${ic('check',12,2.6)}Complete</span></div>`).join('');
+  const ch=CHANS.map(c=>{const role=c.nuc?'Nucleus':c.seg?'Segment and measure':'Measure';
+    return `<div class="g-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;border-top:4px solid ${c.lut}">
+     <div class="row" style="gap:8px"><b style="font-size:15px">${c.name}</b><span class="grow"></span><span class="help">files ending ${c.suf}</span></div>
+     <div class="help" style="margin-bottom:-4px">Use this channel to</div>
+     <div class="g-seg">${['Segment','Measure','Nucleus'].map(o=>`<span class="${(o==='Segment'&&c.seg)||(o==='Measure'&&c.quant)||(o==='Nucleus'&&c.nuc)?'on':''}">${o}</span>`).join('')}</div>
+     <div class="row" style="gap:8px"><span class="help">Marker</span><span style="font-weight:600">${c.marker}</span><span class="grow"></span><span class="help">Colour</span><span class="sw-c" style="background:${c.lut};width:14px;height:14px"></span></div></div>`}).join('');
+  const main=`<div style="display:grid;grid-template-columns:1fr 360px;gap:24px;padding:24px 28px;min-height:0;overflow:hidden">
+   <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+     <div class="g-card" style="padding:16px 18px;display:flex;gap:16px;align-items:center">
+       <div style="width:44px;height:44px;border-radius:10px;background:var(--acs);color:var(--ac);display:grid;place-items:center">${ic('folder',22)}</div>
+       <div class="grow" style="min-width:0"><h2>Experiment folder</h2><div style="font-size:13px;margin-top:2px">${FOLDER}</div><div class="help">Results are saved next to it, in ${PROJ}_output</div></div>
+       <span class="btn">Change folder</span></div>
+     <div class="row" style="gap:10px;padding:12px 16px;border-radius:10px;background:var(--oks);color:var(--ok);font-weight:600">${ic('saved',18,2)}Found 4 conditions, 47 image sets and 3 channels. Every image set has all 3 channels.</div>
+     <div class="g-card"><div class="row" style="padding:12px 16px"><h2>Conditions</h2><span class="help" style="margin-left:10px">from the sub-folder names</span><span class="grow"></span><span class="help">4 of 4 included</span></div>${conds}</div>
+     <div><div class="row" style="margin-bottom:10px"><h2>Channels</h2><span class="help" style="margin-left:10px">from the file name endings</span></div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">${ch}</div></div>
+   </div>
+   <div class="g-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;align-self:start">
+     <div class="row"><h2>Preview</h2><span class="grow"></span><span class="help">Control_s01</span></div>
+     <div style="height:326px;border-radius:8px;overflow:hidden">${fov({out:false,vb:'120 30 650 650'})}</div>
+     ${CHANS.map((c,i)=>`<div class="row" style="gap:10px"><span class="g-check on" style="background:${c.lut};border-color:${c.lut}">${ic('check',11,3)}</span><span style="font-weight:600">${c.name}</span><span class="grow"></span><span class="kbd">${i+1}</span></div>`).join('')}
+   </div></div>`;
+  return gChrome(1,main,`<span>Step 1 of 5</span><span class="grow"></span><span>Next you will choose a segmentation model.</span><span class="btn pri">Next: Segment cells <span class="kbd">Ctrl Enter</span></span>`);
+}
+function gEditor(){
+  const imgs=Array.from({length:11},(_,i)=>{const n=i+1,ed=[2,4,7].includes(n),fl={4:2,9:1,2:1}[n];
+    return `<div class="g-nav-i${n===4?' on':''}">H2O2_250uM_s${String(n).padStart(2,'0')}${ed?`<span style="color:var(--ac)" title="Edited">${ic('draw',12,2)}</span>`:''}<small>${fl?`<span class="pill wa" style="height:18px;padding:0 6px;font-size:11px">${ic('flag',10,2.4)}${fl}</span>`:''}</small></div>`}).join('');
+  const tools=[['pointer','Select','V'],['brush','Brush','B',1],['eraser','Eraser','E'],['draw','Draw','D'],['split','Split','S'],['merge','Merge','M'],['trash','Delete','Del']];
+  const cells=sortedFlagFirst(11).map(c=>`<div class="g-cell${c===SEL?' sel':''}"><span class="sw-c" style="background:${c.col};border-radius:50%;width:11px;height:11px"></span><div><b>Cell ${c.id}</b>${c.flag?`<small class="${c.ft}">${c.flag==='Outlier'?'Outlier in TMRM':c.flag==='Dim'?'Dim: below detection':'Saturated pixels'}</small>`:`<small>TMRM ${(c.tmrm/1e6).toFixed(2)} ×10⁶</small>`}</div><span class="help">${fmt(c.area)} px</span></div>`).join('');
+  const brush=`<circle cx="${(SEL.x+SEL.r*.9).toFixed(0)}" cy="${(SEL.y+SEL.r*.3).toFixed(0)}" r="14" fill="${SEL.col}" fill-opacity=".25" stroke="#fff" stroke-width="1.5"/><circle cx="${(SEL.x+SEL.r*.9).toFixed(0)}" cy="${(SEL.y+SEL.r*.3).toFixed(0)}" r="1.5" fill="#fff"/>`;
+  const main=`<div style="display:grid;grid-template-columns:220px minmax(0,1fr) 272px;min-height:0">
+   <aside style="background:var(--p1);border-right:1px solid var(--ln);overflow:hidden">
+     <div style="padding:14px 14px 8px"><h2>Images</h2></div>
+     <div class="g-nav-c">${ic('right',14)}Control<small>12</small></div>
+     <div class="g-nav-c">${ic('right',14)}H2O2_100uM<small>12</small></div>
+     <div class="g-nav-c">${ic('down',14)}H2O2_250uM<small>11</small></div>${imgs}
+     <div class="g-nav-c">${ic('right',14)}NAC_H2O2_250uM<small>12</small></div>
+   </aside>
+   <div style="display:grid;grid-template-rows:54px 1fr 40px;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;overflow:hidden">
+     <div class="row" style="gap:2px;padding:0 12px;background:var(--p1);border-bottom:1px solid var(--ln)">
+       ${tools.map(([i,l,k,on])=>`<span class="g-tool${on?' on':''}">${ic(i,16)}${l}<span class="kbd">${k}</span></span>`).join('')}
+       <span class="g-sep"></span><span class="g-tool" style="padding:0 7px" title="Undo Ctrl+Z">${ic('undo',16)}</span><span class="g-tool" style="padding:0 7px;opacity:.4" title="Redo Ctrl+Y">${ic('redo',16)}</span>
+       </div>
+     <div style="position:relative;background:#000;min-height:0;overflow:hidden">
+       ${fov({vb:'210 90 600 450',sw:1.6,extra:selOv(SEL,'#fff',2.4)+brush+flagOv('#FFB25C')})}
+       <div style="position:absolute;left:12px;top:12px;display:flex;gap:6px">${CHANS.map((c,i)=>`<span style="display:flex;align-items:center;gap:6px;background:rgba(0,0,0,.6);color:#E9ECF1;border-radius:6px;padding:4px 8px;font-size:12px"><span class="dot" style="background:${c.lut}"></span>${c.name}</span>`).join('')}</div>
+       <div style="position:absolute;right:12px;top:12px;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.94);border-radius:8px;padding:6px 10px;font-size:12.5px"><b>Brush size</b><span style="width:80px;height:4px;background:var(--ln);border-radius:2px;position:relative"><i style="position:absolute;left:0;top:0;bottom:0;width:40%;background:var(--ac);border-radius:2px"></i><i style="position:absolute;left:40%;top:-5px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px var(--ac)"></i></span>14 px<span class="kbd">[</span><span class="kbd">]</span></div>
+     </div>
+     <div class="row" style="gap:16px;padding:0 16px;background:var(--p1);border-top:1px solid var(--ln);color:var(--mu);font-size:12.5px">
+       <span><b style="color:var(--ink)">Brush</b> adds to cell ${SEL.id}</span><span class="grow"></span><span><span class="kbd">Space</span> pan</span><span><span class="kbd">?</span> all shortcuts</span><span class="row" style="gap:6px;color:var(--ok);font-weight:600">${ic('saved',16,2)}All changes saved</span>
+     </div>
+   </div>
+   <aside style="background:var(--p1);border-left:1px solid var(--ln);display:flex;flex-direction:column;min-height:0">
+     <div style="padding:14px 16px 10px"><div class="row"><h2>Cells in this image</h2><span class="grow"></span><span class="help">${NCELLS}</span></div>
+       <div class="row" style="gap:6px;margin-top:10px"><span class="pill mu" style="background:var(--p1)">All ${NCELLS}</span><span class="pill wa">${ic('flag',12,2.2)}Flagged ${FLAGGED.length}</span></div></div>
+     <div style="border-top:1px solid var(--ln);flex:1;overflow:hidden">${cells}</div>
+   </aside></div>`;
+  return gChrome(3,main,`<span class="btn">${ic('left',15)}Back: Segment cells</span><span class="grow"></span><span>Image 4 of 11 in H2O2_250uM</span><span class="btn sm">Previous image <span class="kbd">[</span></span><span class="btn sm">Next image <span class="kbd">]</span></span><span style="width:12px"></span><span class="btn pri">Next: Quantify 3 edited images</span>`);
+}
+function gResults(){
+  const rows=ROWS.slice(0,9).map(r=>`<tr><td>${r.id}</td><td>${r.cond}</td><td style="color:var(--mu)">${r.img}</td><td class="n">${fmt(r.area)}</td><td class="n" style="font-weight:600">${fmt(r.tmrm)}</td><td class="n">${fmt(r.phal)}</td><td>${r.f?`<span class="pill ${r.f[2]}">${r.f[0]}</span>`:'<span class="help">None</span>'}</td></tr>`).join('');
+  const main=`<div style="padding:18px 28px;display:flex;flex-direction:column;gap:16px;min-height:0;overflow:hidden">
+    <div class="row" style="gap:12px;padding:10px 12px 10px 16px;border-radius:10px;background:var(--was);color:var(--wa);border:1px solid #F2D3AE">${ic('info',18)}<span><b>3 images were edited</b> since the last quantification. Their numbers below are out of date.</span><span class="grow"></span><span class="btn sm pri">${ic('refresh',14)}Update 3 images</span></div>
+    <div style="display:grid;grid-template-columns:1fr 330px;gap:16px">
+      <div class="g-card" style="padding:14px 16px">
+        <div class="row" style="gap:10px;margin-bottom:6px"><h2>TMRM CTCF by condition</h2><span class="grow"></span><div class="g-seg"><span class="on">Box</span><span>Violin</span><span>Histogram</span></div><span class="btn sm">TMRM_CTCF ${ic('down',14)}</span></div>
+        ${chart({w:740,h:200,ink:'#17202C',mu:'#6A7586',ln:'#E6EAF0',cols:['#1F5FBF','#1C8758','#C2701A','#8A3FB8'],font:'Public Sans',pt:2.4})}
+      </div>
+      <div class="g-card" style="padding:16px;display:flex;flex-direction:column;gap:10px">
+        <h2>Export</h2><div class="help" style="margin-top:-6px">Files go to ${PROJ}_output\\exports</div>
+        <span class="btn" style="justify-content:flex-start">${ic('dl',16)}Excel workbook<span class="help" style="margin-left:auto;font-weight:500">.xlsx</span></span>
+        <span class="btn" style="justify-content:flex-start">${ic('dl',16)}Per-cell table<span class="help" style="margin-left:auto;font-weight:500">.csv</span></span>
+        <span class="btn" style="justify-content:flex-start">${ic('dl',16)}ROIs for Fiji<span class="help" style="margin-left:auto;font-weight:500">RoiSet.zip</span></span>
+        <div class="row" style="gap:10px;margin-top:4px"><span class="g-check">${''}</span>Include outlier cells</div>
+        <div class="help">Outliers: 41 cells flagged by IQR on TMRM and Phalloidin.</div>
+      </div>
+    </div>
+    <div class="g-card" style="overflow:hidden"><div class="row" style="padding:10px 14px;gap:10px"><h2>Per-cell values</h2><span class="help">2,301 cells</span><span class="grow"></span><span class="row" style="gap:8px"><span class="g-check on">${ic('check',11,3)}</span>Show flagged cells</span></div>
+      <table><thead><tr><th>Cell</th><th>Condition</th><th>Image</th><th class="n">Area (px)</th><th class="n">TMRM CTCF</th><th class="n">Phalloidin CTCF</th><th>Flag</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+  return gChrome(5,main,`<span class="btn">${ic('left',15)}Back: Quantify</span><span class="grow"></span><span>Quantified at 13:48 by priya</span><span class="btn pri">${ic('dl',16)}Export Excel workbook</span>`);
+}
+
+/* ================================================================== C: Studio Panels */
+function sChrome(page,ctx,main,status){
+  const pages=[['grid','Setup','1'],['micro','Segment','2'],['pentool','Edit','3'],['calc','Quantify','4'],['chart','Results','5']];
+  return `<div class="frame s">
+  <div class="s-title">${LOGO('#F2C14E')}<div class="s-menu row" style="margin-left:8px">${['File','Edit','View','Image','Cells','Analyze','Window','Help'].map(m=>`<span>${m}</span>`).join('')}</div>
+    <div class="s-proj"><b>${PROJ}</b>  ${page}</div>
+    <span class="row" style="gap:6px;color:var(--mu);margin-right:10px"><span class="dot" style="background:var(--ac)"></span>Queue: 1 job</span>
+    <span class="row" style="gap:6px;color:var(--mu);margin-right:6px"><span style="width:20px;height:20px;border-radius:4px;background:#4A3F22;color:var(--ac);display:grid;place-items:center;font-weight:600;font-size:10px">PS</span>priya</span>${WIN}</div>
+  <div class="s-ctx">${ctx}</div>
+  ${main}
+  <div class="s-pages">${pages.map(([i,l,k])=>`<span class="pg${l===page?' on':''}">${ic(i,13)}${l}<span class="kbd">Shift+${k}</span></span>`).join('')}
+    <span style="width:10px"></span><span class="pg">${ic('film',13)}Video</span><span class="pg">${ic('route',13)}Tracking</span><span class="pg">${ic('brain',13)}Training</span><span class="pg">${ic('logs',13)}Logs</span>
+    <div class="r">${status}</div></div></div>`;
+}
+function sSetup(){
+  const tree=[];CONDS.forEach((c,ci)=>{tree.push(`<div class="row" style="gap:5px;height:20px;padding-left:${10}px">${ic(ci===0?'down':'right',11)}${ic('folder',12)}${c.n}<span style="margin-left:auto;margin-right:8px;color:var(--fa)">${c.tiffs}</span></div>`);
+    if(ci===0)for(let s=1;s<=5;s++)CHANS.forEach(ch=>tree.push(`<div class="row" style="gap:5px;height:20px;padding-left:36px;color:var(--mu)${s===1&&ch.suf==='_C2'?';background:var(--sels);color:var(--ink)':''}">${ic('file',11)}Control_s0${s}${ch.suf}.tif</div>`));});
+  const sets=[];CONDS.forEach(c=>{for(let s=1;s<=(c.n==='Control'?12:6);s++)sets.push([c.n,`${c.n}_s${String(s).padStart(2,'0')}`]);});
+  const mat=sets.slice(0,30).map(([c,n],i)=>`<tr${i===0?' class="sel"':''}><td style="color:var(--mu)">${c}</td><td>${n}</td>${CHANS.map((ch,j)=>`<td><div style="width:52px;height:17px;border-radius:2px;overflow:hidden">${fov({out:false,layers:[ch.layer],vb:`${(i*67+j*30)%600} ${(i*41)%400} 300 100`})}</div></td>`).join('')}<td class="n">2048²</td><td><span class="s-tag mu">uint16</span></td></tr>`).join('');
+  const main=`<div style="display:grid;grid-template-columns:250px 1fr 280px;gap:1px;background:#111;min-height:0">
+   <div class="s-dock"><div class="s-ph">${ic('folder',12)}Files<span class="x">141 TIFFs</span></div>
+     <div style="padding:6px 0;color:var(--ink)"><div class="row" style="gap:5px;height:20px;padding-left:4px;color:var(--mu)">${ic('down',11)}${ic('folder',12)}2026-11-28_HeLa_H2O2_TMRM</div>${tree.join('')}</div></div>
+   <div class="s-dock" style="background:var(--bg);position:relative">
+     <div class="s-ph">${ic('grid',12)}Image sets<span class="x">47 sets, 3 channels, 0 missing</span></div>
+     <div style="overflow:hidden"><table><thead><tr><th>Condition</th><th>Set</th>${CHANS.map(c=>`<th><span class="row" style="gap:5px"><span class="sw-c" style="background:${c.lut};width:8px;height:8px"></span>${c.suf} ${c.name}</span></th>`).join('')}<th class="n">Size</th><th>Type</th></tr></thead><tbody>${mat}</tbody></table></div>
+     <div class="s-pal-cmd"><div class="in">${ic('search',16)}<span>seg<span style="display:inline-block;width:1px;height:16px;background:var(--ac);vertical-align:middle;margin-left:1px"></span></span><span class="kbd" style="margin-left:auto">Esc</span></div>
+       <div class="grp">Commands</div>
+       <div class="it on">${ic('play',13)}<span style="color:var(--ink)">Run segmentation on 47 image sets</span><span class="kbd">Ctrl R</span></div>
+       <div class="it">${ic('micro',13)}Go to Segment workspace<span class="kbd">Shift+2</span></div>
+       <div class="it">${ic('gear',13)}Segmentation settings: cpsam, diameter auto<span class="kbd"></span></div>
+       <div class="grp">Images</div>
+       <div class="it">${ic('file',13)}H2O2_250uM_s04  <span style="color:var(--fa)">segmented, 3 edits</span></div></div>
+   </div>
+   <div class="s-dock"><div class="s-ph">${ic('info',12)}Inspector<span class="x">Channel _C2</span></div>
+     <div class="s-kv"><div>Name</div><div><span class="s-field" style="width:100%">TMRM</span></div><div>Suffix</div><div class="mono">_C2</div>
+       <div>Role</div><div><span class="s-field" style="width:100%">Quant ${ic('down',11)}</span></div><div>Marker</div><div><span class="s-field" style="width:100%">Mito ${ic('down',11)}</span></div>
+       <div>LUT</div><div class="row" style="gap:6px"><span class="sw-c" style="background:#FF4FA3"></span>Magenta</div><div>Bit depth</div><div class="mono">16</div><div>Range</div><div class="mono">112 – 14,880</div></div>
+     <div class="s-ph" style="margin-top:8px">Histogram</div>
+     <svg width="280" height="70" style="display:block">${Array.from({length:56},(_,i)=>{const h=Math.max(2,60*Math.exp(-((i-12)**2)/60)+8*Math.exp(-((i-30)**2)/90));return `<rect x="${8+i*4.6}" y="${64-h}" width="3.6" height="${h}" fill="#FF4FA3" fill-opacity=".7"/>`}).join('')}</svg>
+     <div class="s-ph" style="margin-top:4px">Detection</div>
+     <div class="s-kv"><div>Conditions</div><div class="mono">4</div><div>Image sets</div><div class="mono">47</div><div>TIFFs</div><div class="mono">141</div><div>Missing</div><div class="mono" style="color:var(--ok)">0</div><div>Output</div><div class="mono" style="font-size:10px;color:var(--mu)">…_TMRM_output</div></div>
+   </div></div>`;
+  const ctx=`<span class="lab">Folder</span><span class="s-field mono" style="width:330px">${FOLDER}</span><span class="btn">Browse…</span><span class="s-vsep"></span><span class="lab">Pattern</span><span class="s-field mono">{condition}/{set}{_C#}.tif</span><span class="btn">${ic('refresh',12)}Rescan</span><span class="grow"></span><span class="btn pri">${ic('play',11)}Segment all<span class="kbd" style="background:rgba(0,0,0,.18);color:#1B1606">Ctrl R</span></span>`;
+  return sChrome('Setup',ctx,main,`<span class="row" style="gap:5px"><span class="dot" style="background:var(--ok)"></span>Engine</span><span>RTX A4000</span><span class="mono">Ctrl K  commands</span>`);
+}
+function sEdit(){
+  const c=SEL,ang=-.5;
+  const x1=c.x-Math.cos(ang)*c.r*1.35,y1=c.y-Math.sin(ang)*c.r*1.35,x2=c.x+Math.cos(ang)*c.r*1.35,y2=c.y+Math.sin(ang)*c.r*1.35;
+  const split=selOv(c,'#F2C14E',2,false,'rgba(242,193,78,.12)')+`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fff" stroke-width="2" stroke-dasharray="6 4"/><circle cx="${x1}" cy="${y1}" r="4" fill="#fff"/><circle cx="${x2}" cy="${y2}" r="4" fill="none" stroke="#fff" stroke-width="2"/>`;
+  const pal=[['pointer','V'],['brush','B'],['eraser','E'],['draw','D'],['split','S',1],['merge','M'],['trash','Del']];
+  const rows=visCells(24).map(x=>`<tr${x===SEL?' class="sel"':''}><td class="n" style="text-align:left"><span class="row" style="gap:5px"><span class="sw-c" style="background:${x.col};width:7px;height:7px;border-radius:50%"></span>${x.id}</span></td><td class="n">${fmt(x.area)}</td><td class="n">${(x.tmrm/1e6).toFixed(2)}</td><td class="n">${(x.phal/1e6).toFixed(2)}</td><td>${x.flag?`<span class="s-tag ${x.ft}">${x.flag}</span>`:''}</td></tr>`).join('');
+  const chan=CHANS.map((ch,i)=>`<div class="row" style="gap:6px;height:26px;padding:0 8px;border-bottom:1px solid var(--ln2)"><span style="color:${i===0?'var(--fa)':'var(--ink)'}">${ic(i===0?'eyeoff':'eye',12)}</span><span class="sw-c" style="background:${ch.lut};width:8px;height:8px"></span><span style="width:84px;${i===0?'color:var(--fa)':''}">${ch.name}</span><span style="flex:1;height:4px;background:var(--p3);border-radius:2px;position:relative"><i style="position:absolute;left:${8+i*4}%;right:${30-i*6}%;top:0;bottom:0;background:${ch.lut};opacity:.6;border-radius:2px"></i></span><span class="kbd">${i+1}</span></div>`).join('');
+  const imgs=['s01','s02','s03','s04','s05','s06'].map((s,i)=>`<div class="row" style="gap:6px;height:20px;padding:0 8px;${s==='s04'?'background:var(--sels)':''}">${ic('file',11)}H2O2_250uM_${s}${[1,3].includes(i)?'<span style="margin-left:auto;color:var(--ac)">●</span>':''}</div>`).join('');
+  const main=`<div style="display:grid;grid-template-columns:220px 1fr 300px;gap:1px;background:#111;min-height:0">
+   <div class="s-dock">
+     <div class="s-ph">Navigator<span class="x mono">168%</span></div>
+     <div style="height:150px;position:relative">${fov({out:false})}<div style="position:absolute;left:30%;top:22%;width:46%;height:52%;border:1.5px solid var(--ac);box-shadow:0 0 0 999px rgba(0,0,0,.35)"></div></div>
+     <div class="s-ph">Channels<span class="x">Auto <span class="kbd">A</span></span></div>${chan}
+     <div class="row" style="gap:6px;height:26px;padding:0 8px;border-bottom:1px solid var(--ln2)"><span>${ic('eye',12)}</span>Masks<span class="s-tag mu" style="margin-left:6px">Outline</span><span style="margin-left:auto" class="kbd">H</span></div>
+     <div class="s-ph">Images<span class="x">H2O2_250uM ${ic('down',11)}</span></div>${imgs}
+   </div>
+   <div style="display:flex;flex-direction:column;min-height:0;background:var(--bg)">
+     <div class="s-doc"><span class="on">H2O2_250uM_s04<span style="color:var(--fa)">×</span></span><span>Control_s03</span><span>H2O2_100uM_s07</span></div>
+     <div style="position:relative;flex:1;background:#000;overflow:hidden">
+       ${fov({vb:'240 110 560 400',layers:['cyto','mito','nuc'].slice(0,2),sw:1.3,extra:split+flagOv('#F2A65A')})}
+       <div class="s-pal">${pal.map(([i,k,on])=>`<i class="${on?'on':''}">${ic(i,15,1.8)}${on?`<span class="s-tip">Split <span class="kbd">S</span><span style="color:var(--mu)">drag across a cell, release to cut</span></span>`:''}</i>`).join('')}<hr><i>${ic('undo',15,1.8)}</i><i style="opacity:.4">${ic('redo',15,1.8)}</i></div>
+       <div style="position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:12px;background:rgba(24,25,27,.9);border:1px solid var(--ln);border-radius:6px;padding:5px 10px;color:var(--mu);white-space:nowrap"><span><span class="kbd">Esc</span> cancel</span><span><span class="kbd">Tab</span> next cell</span><span><span class="kbd">Ctrl Z</span> undo</span><span><span class="kbd">F</span> fit</span><span><span class="kbd">1</span> 1:1</span><span><span class="kbd">?</span> shortcut sheet</span></div>
+     </div>
+   </div>
+   <div class="s-dock">
+     <div class="s-ph">Inspector<span class="x">Cell #${SEL.id}</span></div>
+     <div class="s-kv"><div>Area</div><div class="mono">${fmt(SEL.area)} px</div><div>Perimeter</div><div class="mono">${fmt(SEL.perim)} px</div><div>Centroid</div><div class="mono">${fmt(SEL.x*2.048)}, ${fmt(SEL.y*2.048)}</div><div>TMRM CTCF</div><div class="mono">${fmt(SEL.tmrm)}</div><div>Phalloidin CTCF</div><div class="mono">${fmt(SEL.phal)}</div><div>Flags</div><div style="color:var(--fa)">None</div><div>Edited</div><div>priya, 14:07</div></div>
+     <div class="row" style="gap:4px;padding:6px 8px"><span class="btn">Grow <span class="kbd">+</span></span><span class="btn">Shrink <span class="kbd">−</span></span><span class="btn">Fill holes</span><span class="btn">Smooth</span></div>
+     <div class="s-ph">Cells<span class="x">${NCELLS}  ${FLAGGED.length} flagged ${ic('flag',11)}</span></div>
+     <div style="flex:1;overflow:hidden"><table><thead><tr><th>ID</th><th class="n">Area</th><th class="n">TMRM ×10⁶</th><th class="n">Phal ×10⁶</th><th>Flag</th></tr></thead><tbody>${rows}</tbody></table></div>
+   </div></div>`;
+  const ctx=`<span style="color:var(--ink);font-weight:600">Split</span><span class="s-vsep"></span><span class="lab">Line</span><span class="s-field">Straight ${ic('down',11)}</span><span class="row" style="gap:5px"><span style="width:12px;height:12px;border-radius:3px;background:var(--ac);display:grid;place-items:center;color:#1B1606">${ic('check',9,3)}</span>Keep both parts as new cells</span><span class="s-vsep"></span><span class="lab">Selection</span><span>Cell #${SEL.id}</span><span class="grow"></span><span class="btn">Import ROIs…</span><span class="btn">Open in Fiji</span><span class="btn">Cells ${ic('down',11)}</span>`;
+  return sChrome('Edit',ctx,main,`<span class="mono">x 1188 y 702</span><span class="mono">TMRM 2,215</span><span class="row" style="gap:5px;color:var(--ok)">${ic('saved',12,2)}Saved</span>`);
+}
+function sResults(){
+  const cols=['#','Cell','Condition','Image','Area','Perimeter','Phalloidin_CTCF','TMRM_CTCF','is_outlier_TMRM','is_saturated','is_dim'];
+  const rows=ROWS.slice(0,33).map((r,i)=>`<tr${i===4?' class="sel"':''}><td class="n" style="color:var(--fa)">${i+1}</td><td class="n">${r.id}</td><td>${r.cond}</td><td style="color:var(--mu)">${r.img}</td><td class="n">${fmt(r.area)}</td><td class="n">${fmt(Math.sqrt(r.area)*3.7)}</td><td class="n">${fmt(r.phal)}</td><td class="n" style="color:var(--ink)">${fmt(r.tmrm)}</td>${['is_outlier_TMRM','is_saturated','is_dim'].map(k=>`<td>${r.f&&r.f[1]===k?'<span class="s-tag ba">TRUE</span>':'<span style="color:var(--fa)">false</span>'}</td>`).join('')}</tr>`).join('');
+  const sum=SUMMARY.map(s=>`<tr><td>${s[0]}</td><td class="n">${s[1]}</td><td class="n">${s[2]}</td><td class="n">${s[3].toFixed(2)}</td><td class="n">${s[4].toFixed(2)}</td><td class="n">${s[5]}</td></tr>`).join('');
+  const main=`<div style="display:grid;grid-template-columns:1fr 380px;gap:1px;background:#111;min-height:0">
+   <div class="s-dock" style="background:var(--bg)">
+     <div class="row" style="gap:8px;height:28px;padding:0 10px;background:rgba(242,166,90,.12);color:var(--wa);border-bottom:1px solid #111;flex:none">${ic('info',13)}3 images edited since the last quantification: H2O2_250uM_s02, s04, s07<span class="grow"></span><span class="btn">${ic('refresh',11)}Update 3 images</span></div>
+     <div style="overflow:hidden;flex:1"><table><thead><tr>${cols.map((c,i)=>`<th class="${i===0||i===1||(i>=4&&i<=7)?'n':''}">${c}${c==='TMRM_CTCF'?' ▼':''}</th>`).join('')}</tr>
+     <tr>${cols.map((c,i)=>`<th style="top:22px;padding:2px 4px">${i>1?`<span class="s-field" style="height:17px;width:100%;color:var(--fa);font-weight:400">${c==='Condition'?'all':c.startsWith('is_')?'any':'≥'}</span>`:''}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+   </div>
+   <div class="s-dock">
+     <div class="s-ph">${ic('chart',12)}Chart<span class="x">Box + points ${ic('down',11)}</span></div>
+     <div style="padding:8px 6px 4px">${chart({w:366,h:268,ink:'#E8E8EA',mu:'#8A8C93',ln:'#34353B',cols:['#F2C14E','#6BD49A','#4F8EFF','#FF7A84'],font:'Geist',pt:1.9})}</div>
+     <div class="s-ph">Summary by condition<span class="x">Mean of FOV medians</span></div>
+     <table><thead><tr><th>Condition</th><th class="n">N cells</th><th class="n">FOVs</th><th class="n">×10⁶</th><th class="n">SEM</th><th class="n">CV%</th></tr></thead><tbody>${sum}</tbody></table>
+     <div class="s-ph" style="margin-top:6px">Quality</div>
+     <div class="s-kv"><div>Outliers</div><div class="mono">41 cells (IQR × 1.5)</div><div>Saturated</div><div class="mono">6 cells</div><div>Dim</div><div class="mono">12 cells</div><div>Background</div><div>auto, per image</div></div>
+   </div></div>`;
+  const ctx=`<span class="lab">Metric</span><span class="s-field">TMRM_CTCF ${ic('down',11)}</span><span class="lab">Group</span><span class="s-field">Condition ${ic('down',11)}</span><span class="row" style="gap:5px"><span style="width:12px;height:12px;border-radius:3px;background:var(--ac);display:grid;place-items:center;color:#1B1606">${ic('check',9,3)}</span>Show flagged</span><span class="s-vsep"></span><span class="lab">2,301 rows</span><span class="grow"></span><span class="row" style="gap:5px"><span style="width:12px;height:12px;border-radius:3px;border:1px solid var(--ln)"></span>Include outliers</span><span class="btn">${ic('dl',12)}CSV</span><span class="btn">${ic('dl',12)}Excel</span><span class="btn">${ic('dl',12)}RoiSet.zip</span>`;
+  return sChrome('Results',ctx,main,`<span>Quantified 13:48</span><span class="row" style="gap:5px"><span class="dot" style="background:var(--ok)"></span>Engine</span>`);
+}
+
+/* ------------------------------------------------------------------ page */
+const DIRS={
+ q:{name:'Quiet Instrument',who:'For people who spend hours a day editing cells and want the image to dominate while the controls stay out of the way.',
+    traits:`<span><b>Type</b> IBM Plex Sans, Plex Mono for numbers</span><span><b>Palette</b><span class="sw"><i style="background:#16181C"></i><i style="background:#22262C"></i><i style="background:#8EA2FF"></i><i style="background:#5DD39B"></i><i style="background:#F0B45C"></i></span></span><span><b>Feels like</b> Linear meets a microscope console</span>`,
+    shots:[qExperiment,qEditor,qResults]},
+ g:{name:'Guided Workflow',who:'For a lab with rotating students and occasional users, where the next step has to be obvious every time.',
+    traits:`<span><b>Type</b> Public Sans, one family, larger sizes</span><span><b>Palette</b><span class="sw"><i style="background:#F3F5F8"></i><i style="background:#FFFFFF"></i><i style="background:#1F5FBF"></i><i style="background:#1C8758"></i><i style="background:#A85D0A"></i></span></span><span><b>Feels like</b> a well-made installer that you never get lost in</span>`,
+    shots:[gExperiment,gEditor,gResults]},
+ s:{name:'Studio Panels',who:'For the one or two heaviest users who want every control and number on screen at once, as in Figma or ZEN.',
+    traits:`<span><b>Type</b> Geist, Geist Mono for numbers, 11.5 px base</span><span><b>Palette</b><span class="sw"><i style="background:#1E1F22"></i><i style="background:#2E2F34"></i><i style="background:#F2C14E"></i><i style="background:#4F8EFF"></i><i style="background:#6BD49A"></i></span></span><span><b>Feels like</b> DaVinci Resolve pages with Figma panels</span>`,
+    shots:[sSetup,sEdit,sResults]}
+};
+const CAPS=[['Experiment setup','Folder chosen, conditions and channels detected'],['ROI editor','Cell outlines, tools, cell list with flags, image navigator, save status'],['Results','Per-cell CTCF table, chart, exports']];
+const built={};
+function build(k){
+  if(built[k])return;built[k]=1;const d=DIRS[k];
+  document.getElementById('p-'+k).innerHTML=`<div class="dir-head"><h2>${d.name}</h2></div><p class="dir-who">${d.who}</p><div class="traits">${d.traits}</div>`+
+   d.shots.map((f,i)=>`<figure><figcaption><b>${CAPS[i][0]}</b><span>${CAPS[i][1]}</span></figcaption><div class="frame-wrap">${f()}</div></figure>`).join('');
+  fit();
+}
+function fit(){document.querySelectorAll('.frame-wrap').forEach(w=>{const f=w.firstElementChild;if(f)f.style.transform=`scale(${w.clientWidth/1280})`;});}
+new ResizeObserver(fit).observe(document.querySelector('.page'));
+const tabs=[...document.querySelectorAll('[role=tab]')];
+function select(t){
+  tabs.forEach(b=>{const on=b===t;b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1;document.getElementById(b.getAttribute('aria-controls')).hidden=!on;});
+  const k=t.id.slice(2);build(k);
+  document.querySelectorAll('.cmp tr[data-k]').forEach(r=>r.classList.toggle('cur',r.dataset.k===k));
+  try{localStorage.setItem('cq-dir',k)}catch(e){}
+}
+tabs.forEach((t,i)=>{t.addEventListener('click',()=>select(t));t.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=tabs[(i+(e.key==='ArrowRight'?1:tabs.length-1))%tabs.length];n.focus();select(n);}})});
+let start='q';try{const s=localStorage.getItem('cq-dir');if(s&&DIRS[s])start=s}catch(e){}
+select(document.getElementById('t-'+start));
+</script>
+</body>
+</html>

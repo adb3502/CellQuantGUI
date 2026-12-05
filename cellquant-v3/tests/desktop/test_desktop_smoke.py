@@ -223,6 +223,7 @@ class App:
             CELLQUANT_DEV_SRC=str(PROJECT / "src"),
             WEBVIEW2_USER_DATA_FOLDER=str(root / "webview profile"),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={self.port}",
+            CELLQUANT_TEST_SAVE_DIR=str(root / "saved files"),  # debug builds only: no Save as dialog
         )
         for inherited in ("CELLQUANT_ADMIN_USER", "CELLQUANT_ADMIN_PASS", "CELLQUANT_LAUNCH_TOKEN", "JWT_SECRET"):
             env.pop(inherited, None)
@@ -317,9 +318,59 @@ def app(tmp_path_factory):
 
 def test_window_is_titled_cellquant(app):
     app.page.wait_for("document.readyState === 'complete' && location.protocol !== 'about:'", "the app page")
+    # The window stays hidden until the shell has painted (window_ready, or the 3 s fallback in
+    # window.rs), which can be after readyState is complete: wait for it to be shown.
+    end = time.monotonic() + 10
+    while "CellQuant" not in _window_titles(app.proc.pid) and time.monotonic() < end:
+        time.sleep(0.1)
     assert "CellQuant" in _window_titles(app.proc.pid)
     assert app.page.eval("document.title").startswith("CellQuant")
     assert app.page.eval("location.origin") == "http://tauri.localhost"  # the embedded frontend, not a dev server
+
+
+def _window_visible(pid: int) -> bool:
+    """Whether a top-level window of the process is visible (the window is hidden until painted)."""
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return bool(found)
+
+
+def test_custom_title_bar_controls(app):
+    page = app.page
+    page.wait_for("!!document.querySelector('header.cq-titlebar [data-testid=window-controls]')", "the title bar")
+    labels = page.eval("[...document.querySelectorAll('[data-testid=window-controls] button')]"
+                       ".map(b => b.getAttribute('aria-label'))")
+    assert labels in (["Minimize", "Maximize", "Close"], ["Minimize", "Restore", "Close"]), labels
+    end = time.monotonic() + 10
+    while not _window_visible(app.proc.pid) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert _window_visible(app.proc.pid), "the window never became visible"
+
+
+def test_first_frame_is_dark(app):
+    # The window is shown by window_ready after the shell painted; whatever is on screen then is dark.
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    page = app.page
+    page.wait_for("!!document.querySelector('header.cq-titlebar')", "the title bar")
+    shot = page.call("Page.captureScreenshot", format="png")
+    rgb = np.asarray(Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB"), dtype=float) / 255
+    luminance = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]).mean()
+    assert luminance < 0.25, luminance
 
 
 def test_first_run_offers_admin_setup(app):
@@ -327,6 +378,40 @@ def test_first_run_offers_admin_setup(app):
                       "the admin-setup form (needs the engine to come up)", timeout=90)
     for field in ("username", "email", "password", "confirm"):
         assert app.page.eval(f"!!document.querySelector('input#{field}')"), field
+
+
+def test_no_external_requests(app):
+    # After the login page has loaded: fonts, styles and scripts all come from the app itself (spec §4).
+    # Read in the page, not from CDP events: Resource Timing lists every request since navigation,
+    # including ones made before the debugger attached and ones that failed (an offline console
+    # never gets a response from fonts.googleapis.com, so a response-based check would pass).
+    page = app.page
+    page.wait_for("document.readyState === 'complete' && !!document.querySelector('h2.form-title')", "the login page")
+    page.wait_for("document.fonts.status === 'loaded'", "the fonts to settle")
+    assert page.eval("document.fonts.check(\"12px 'Source Sans 3 Variable'\")"), "the bundled Source Sans 3 font did not load"
+    entries = json.loads(page.eval(
+        "JSON.stringify([...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')]"
+        ".map(e => e.name))"))
+    assert entries, "no navigation or resource entries: the check would pass on nothing"
+    assert any("source-sans-3" in url.lower() and url.endswith(".woff2") for url in entries), entries  # fonts are in the list
+    app_origin = page.eval("location.origin")
+    foreign = [url for url in entries
+               if not (url.startswith(app_origin + "/") or re.match(r"^https?://127\.0\.0\.1(:\d+)?/", url)
+                       or url.startswith("http://ipc.localhost/")  # Tauri's in-process IPC, not the network
+                       or url.startswith(("data:", "blob:")))]
+    assert foreign == [], foreign
+
+
+def _dismiss_tour(page, wait: float = 4.0):
+    """The first-run tour opens once per login after sign-in; close it (Esc) so the test drives the app."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if page.eval("!!document.querySelector('[data-testid=tour]')"):
+            page.eval("document.querySelector('[data-testid=tour]').dispatchEvent("
+                      "new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            page.wait_for("!document.querySelector('[data-testid=tour]')", "the tour to close")
+            return
+        time.sleep(0.2)
 
 
 def _create_admin(page):
@@ -338,12 +423,13 @@ def _create_admin(page):
     page.wait_for("!document.querySelector('button.login-btn[type=submit]').disabled", "the submit button")
     page.click_text("button.login-btn[type=submit]", "Create account")
     page.wait_for("location.pathname !== '/login'", "leaving the login page", timeout=30)
+    _dismiss_tour(page)
 
 
 def test_creating_the_admin_lands_in_the_app(app):
     page = app.page
     _create_admin(page)
-    shell = page.wait_for("document.querySelector('header, nav, aside') ? location.pathname : ''", "the app shell")
+    shell = page.wait_for("document.querySelector('nav.cq-workspaces') ? location.pathname : ''", "the app shell")
     assert shell.startswith("/experiment")
     assert ADMIN["username"] in page.text()
     assert page.console_errors() == []
@@ -363,10 +449,8 @@ def test_engine_log_is_written_under_the_log_dir(app):
 # if it exists, else a synthetic one written into the test's temp dir (tests/desktop/synthetic_dataset.py).
 # They need the built models (dist/models) and CUDA, and skip otherwise.
 #
-# Downloads, observed by hand with the default WebView2 profile (no behaviour override): the CSV/Excel buttons
-# make a blob download that WebView2 saves silently, with no Save-As prompt, to the user's Downloads folder
-# (numbered if the name exists), so the file is produced but the app shows nothing about where it went. The
-# export test below overrides the destination (Page.setDownloadBehavior) so it never writes to Downloads.
+# Exports use a native Save as dialog (Rust owns the path). A debug build launched with CELLQUANT_TEST_SAVE_DIR
+# skips the dialog and saves there (App passes <root>/saved files), so the test never writes to Downloads.
 
 CHANNEL_SUFFIX = re.compile(r"_w\d+(?=\.tiff?$)", re.IGNORECASE)
 
@@ -445,12 +529,12 @@ def project(app, dataset):
     page.wait_for("/Total\\s+2\\/2/.test(document.body.innerText)", "the scan of 2 image sets", timeout=90)
 
     page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run Analysis' && !b.disabled)",
-                  "the Run Analysis button")
-    page.click_text("button", "Run Analysis")
-    page.wait_for("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Run Analysis').length > 1",
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run analysis') && !b.disabled)",
+                  "the Run analysis button")
+    page.click_text("button", "Run analysis")
+    page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run analysis')",
                   "the confirmation dialog")
-    page.click_text("button", "Run Analysis")  # the dialog comes first in the DOM, the page button stays behind it
+    page.click_text("[role=alertdialog] button", "Run analysis")  # the dialog is portalled to the end of the body
     page.wait_for("/\\d+ outliers flagged/.test(document.body.innerText)", "segmentation and quantification to finish",
                   timeout=600)
     return Project(folder)
@@ -1289,25 +1373,28 @@ def test_video_edit_rois_deletes_one_roi_and_marks_the_video_stale(app, project)
     assert errors == [], " | ".join(errors)
 
 
-def test_results_export_downloads_a_file(app, project, tmp_path):
+def test_results_export_saves_to_the_chosen_file(app, project):
+    """CSV... asks where to save (the debug build's test folder stands in for the dialog), writes the
+    engine's export byte for byte there, and says so with Show in folder. Nothing lands in Downloads."""
     page = app.page
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    page.call("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    saved_dir = app.root / "saved files"
     page.eval("document.querySelector('a[href=\"/results\"]').click()")
-    page.wait_for("document.body.innerText.includes('TOTAL CELLS')", "the results page")
+    page.wait_for("document.querySelector('[data-testid=results-table] [role=row][aria-selected]:not([aria-busy])')", "the results table's first row")
     page.events.clear()
     page.click_text("button", "CSV")
+    target = saved_dir / f"{project.folder.name}_results.csv"
     end = time.monotonic() + 30
-    while time.monotonic() < end and not any(f.suffix == ".csv" and f.stat().st_size for f in downloads.glob("*")):
+    while time.monotonic() < end and not (target.is_file() and target.stat().st_size):
         page.pump(0.5)
-    saved = [f for f in downloads.glob("*") if f.suffix == ".csv"]
-    assert len(saved) == 1, f"the webview saved {[f.name for f in downloads.glob('*')]}"
+    assert target.is_file(), f"saved: {[f.name for f in saved_dir.glob('*')] if saved_dir.exists() else 'nothing'}"
+    assert not list(saved_dir.glob("*.cq-part"))
     exported = project.exported_csvs()
     assert exported, "the engine wrote no export"
-    assert saved[0].read_bytes() == exported[-1].read_bytes()  # the download is the engine's file, untouched
-    header = saved[0].read_text(encoding="utf-8").splitlines()[0].split(",")
+    assert target.read_bytes() == exported[-1].read_bytes()  # the saved file is the engine's file, untouched
+    header = target.read_text(encoding="utf-8").splitlines()[0].split(",")
     assert {"Condition", "ImageSet", "CellID", "Area"} <= set(header)
+    page.wait_for(f"document.body.innerText.includes({json.dumps('Saved ' + target.name)})", "the Saved toast")
+    assert page.eval("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Show in folder')")
     assert page.console_errors() == []
 
 
@@ -1719,6 +1806,7 @@ def _sign_in(page):
         if page.eval(signed_in):
             time.sleep(1.5)
             if page.eval(signed_in):
+                _dismiss_tour(page)
                 return
         time.sleep(0.25)
     raise AssertionError(f"never signed in; page text: {page.text()[:300]!r}")

@@ -28,20 +28,25 @@ describe('EditedMasksDialog when which masks were edited is unknown', () => {
 		});
 		flushSync();
 	}
-	const buttons = () => [...target.querySelectorAll('button')].map((b) => b.textContent?.trim());
+	// The dialog renders in the top-level dialog layer, not inside `target`.
+	const dialog = () => document.querySelector('[data-testid="edited-masks"]') as HTMLElement;
+	const actions = () => [...dialog().querySelectorAll<HTMLButtonElement>('.cq-btn')];
+	const buttons = () => actions().map((b) => b.textContent?.trim());
+	const settle = () => new Promise((r) => setTimeout(r, 10));
 
-	it('says so plainly and offers only skipping all existing masks or a counted overwrite', () => {
+	it('says so plainly and offers only skipping all existing masks or a counted overwrite', async () => {
 		const onchoose = vi.fn();
 		render(onchoose, { since: null, set_aside: ['state.json.corrupt-x'] });
-		const said = target.querySelector('[data-testid="edits-unknown"]')?.textContent?.replace(/\s+/g, ' ');
-		expect(said).toContain('every image that already has a mask counts as edited: 3 image(s)');
+		await settle();
+		const said = dialog().querySelector('[data-testid="edits-unknown"]')?.textContent?.replace(/\s+/g, ' ');
+		expect(said).toContain('every image that already has a mask counts as edited: 3 images');
 		expect(buttons()).toEqual(['Skip all existing masks', 'Overwrite…', 'Cancel']);
 		expect(document.activeElement?.textContent?.trim()).toBe('Skip all existing masks');
-		(target.querySelectorAll('button')[1] as HTMLButtonElement).click();
+		actions()[1].click();
 		flushSync();
-		expect(target.textContent).toContain('Overwrite 3 existing mask(s)?');
+		expect(dialog().textContent).toContain('Overwrite 3 existing masks?');
 		expect(onchoose).not.toHaveBeenCalled();
-		const confirm = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Overwrite 3'));
+		const confirm = actions().find((b) => b.textContent?.includes('Overwrite 3'));
 		confirm!.click();
 		expect(onchoose).toHaveBeenCalledWith('overwrite');
 	});
@@ -49,8 +54,8 @@ describe('EditedMasksDialog when which masks were edited is unknown', () => {
 	it('skip is one click and the known-edits wording is not used', () => {
 		const onchoose = vi.fn();
 		render(onchoose, { since: '2026-12-03T10:00:00+00:00', set_aside: [] });
-		expect(target.textContent).not.toContain('have masks edited by hand');
-		(target.querySelector('button') as HTMLButtonElement).click();
+		expect(dialog().textContent).not.toContain('have masks edited by hand');
+		actions()[0].click();
 		expect(onchoose).toHaveBeenCalledWith('skip');
 	});
 });

@@ -1,10 +1,33 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { BarChart3, FileSpreadsheet, FileText, AlertTriangle, Grid3x3 } from 'lucide-svelte';
-	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel } from '$api/client';
-	import { flagColumnsOf, isFlagColumn, isFlagged } from './flags';
+	import { goto } from '$app/navigation';
+	import { Download, Grid3x3, RefreshCw } from 'lucide-svelte';
+	import { getResultsPage, getResultsSummary, getQCSummary, getChartData, exportCsv, exportExcel, exportRois } from '$api/client';
 	import { sessionId } from '$stores/session';
-	import { resultsPage, quantSummary, qcSummary } from '$stores/quantification';
+	import { quantSummary, qcSummary } from '$stores/quantification';
+	import Workspace from '$lib/shell/Workspace.svelte';
+	import WorkspaceDock from '$lib/shell/WorkspaceDock.svelte';
+	import { useContextBar, useStatusExtra } from '$lib/shell/context-bar';
+	import { registerCommands } from '$lib/shell/commands';
+	import { useControls } from '$lib/shell/controls';
+	import DockColumn from '$lib/ui/DockColumn.svelte';
+	import DockStack from '$lib/ui/DockStack.svelte';
+	import Panel from '$lib/ui/Panel.svelte';
+	import PanelState from '$lib/ui/PanelState.svelte';
+	import { PLATES } from '$lib/art/catalog';
+	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
+	import Checkbox from '$lib/ui/Checkbox.svelte';
+	import Select from '$lib/ui/Select.svelte';
+	import ExplainButton from '$lib/ui/ExplainButton.svelte';
+	import type { SortState } from '$lib/ui/VirtualTable.svelte';
+	import type { Row } from '$lib/ui/sources';
+	import type { MenuItem } from '$lib/ui/menu';
+	import ResultsTablePanel from '$lib/components/results/ResultsTablePanel.svelte';
+	import SummaryPanel from '$lib/components/results/SummaryPanel.svelte';
+	import QualityPanel from '$lib/components/results/QualityPanel.svelte';
+	import { buildColumns, editorLink, formatValue, NO_FILTERS, resultsSource, ROW_KEY, toQuery, type ViewFilters } from '$lib/components/results/results-query';
+	import '$lib/components/studio/studio.css';
 	import ChartCard from '$components/charts/ChartCard.svelte';
 	import VideoResultsSection from '$lib/components/video/VideoResultsSection.svelte';
 	import StaleBanner from '$lib/components/editor/StaleBanner.svelte';
@@ -16,8 +39,7 @@
 	} from '$components/charts/chart-theme';
 
 	type TabId = 'table' | 'distribution' | 'scatter' | 'spatial' | 'background' | 'qcsummary' | 'perfov' | 'jc1';
-	let activeTab = $state<TabId>('table');
-	let loading = $state(false);
+	let activeTab = $state<TabId>('distribution');
 	let showFlagged = $state(true);
 	let exportIncludeOutliers = $state(false);
 	let selectedCtcfCol = $state('');
@@ -47,12 +69,16 @@
 				?? ctcfColumns[0] ?? ''
 	);
 
-	// Table (paginated)
-	let tableColumns = $derived($resultsPage?.columns ?? []);
-	let tableRows = $derived($resultsPage?.data ?? []);
-	let currentPage = $derived($resultsPage?.page ?? 0);
-	let totalPages = $derived($resultsPage?.total_pages ?? 0);
-	let totalRows = $derived($resultsPage?.total_rows ?? 0);
+	// Table: every row, from the engine's sorted and filtered view (results-query.ts)
+	let tableColumns = $state<string[]>([]);
+	let firstRow = $state<Row | undefined>(undefined);
+	let totalRows = $state(0);
+	let unfilteredRows = $state(0);
+	let tableError = $state<string | null>(null);
+	let sort = $state<SortState | null>(null);
+	let viewFilters = $state<ViewFilters>(NO_FILTERS);
+	let selection = $state<Set<number>>(new Set());
+	let activeRow = $state<Row | null>(null);
 
 	// Chart data (all rows, lightweight columns)
 	let chartData = $state<{ columns: string[]; data: Record<string, unknown>[]; total_rows: number } | null>(null);
@@ -79,17 +105,10 @@
 	type BgView = 'distribution' | 'spatial';
 	let bgView = $state<BgView>('distribution');
 
-	// Detect quality flag columns (table view)
-	let flagColumns = $derived(flagColumnsOf(tableColumns));
-	let hasFlaggedRows = $derived(tableRows.some(r =>
-		flagColumns.some(c => isFlagged(c, r[c]))
-	));
-
 	const tabs: { id: TabId; label: string }[] = [
-		{ id: 'table', label: 'Data Table' },
 		{ id: 'distribution', label: 'Distribution' },
 		{ id: 'scatter', label: 'Scatter' },
-		{ id: 'spatial', label: 'Spatial Map' },
+		{ id: 'spatial', label: 'Spatial map' },
 		{ id: 'background', label: 'Background' },
 		{ id: 'qcsummary', label: 'QC Summary' },
 		{ id: 'perfov', label: 'Per-FOV' },
@@ -100,56 +119,13 @@
 	let summaryRows = $derived($qcSummary?.summary ?? []);
 	let fovRows = $derived($qcSummary?.fov_data ?? []);
 
-	// Top scrollbar sync
-	let topScrollEl: HTMLDivElement | undefined = $state();
-	let topScrollInner: HTMLDivElement | undefined = $state();
-	let tableContainerEl: HTMLDivElement | undefined = $state();
-	let tableEl: HTMLTableElement | undefined = $state();
-	let syncing = false;
-
-	$effect(() => {
-		if (tableEl && topScrollInner && tableRows.length > 0) {
-			requestAnimationFrame(() => {
-				if (tableEl && topScrollInner) {
-					topScrollInner.style.width = tableEl.scrollWidth + 'px';
-				}
-			});
-		}
-	});
-
-	function syncScrollFromTop() {
-		if (syncing || !topScrollEl || !tableContainerEl) return;
-		syncing = true;
-		tableContainerEl.scrollLeft = topScrollEl.scrollLeft;
-		syncing = false;
-	}
-
-	function syncScrollFromTable() {
-		if (syncing || !topScrollEl || !tableContainerEl) return;
-		syncing = true;
-		topScrollEl.scrollLeft = tableContainerEl.scrollLeft;
-		syncing = false;
-	}
-
 	onMount(() => {
 		if ($sessionId) {
-			if (!$resultsPage) loadPage(0);
 			if (!chartData) loadChartData();
 			loadSummary();
 			loadQCSummary();
 		}
 	});
-
-	async function loadPage(page: number) {
-		if (!$sessionId) return;
-		loading = true;
-		try {
-			$resultsPage = await getResultsPage($sessionId, page);
-		} catch {
-			// No results yet
-		}
-		loading = false;
-	}
 
 	let chartLoading = $state(false);
 
@@ -168,20 +144,6 @@
 	async function loadQCSummary() {
 		if (!$sessionId) return;
 		try { $qcSummary = await getQCSummary($sessionId); } catch {}
-	}
-
-	function formatValue(val: unknown): string {
-		if (val == null) return '--';
-		if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-		if (typeof val === 'number') {
-			if (Number.isInteger(val)) return val.toLocaleString();
-			return val.toFixed(2);
-		}
-		return String(val);
-	}
-
-	function isFlaggedRow(row: Record<string, unknown>): boolean {
-		return flagColumns.some(c => isFlagged(c, row[c]));
 	}
 
 	type DistributionGroup = { label: string; values: number[]; n: number; xPos: number; color: string };
@@ -221,19 +183,21 @@
 				showarrow: false,
 				font: { size: 11, color: theme.textMuted },
 			},
-			{
-				xref: 'x',
-				yref: 'y',
-				axref: 'x',
-				ayref: 'y',
-				x: groups[0].xPos,
-				y,
-				ax: groups[1].xPos,
-				ay: y,
-				showarrow: false,
-				line: { color: theme.textMuted, width: 1 },
-			},
 		];
+	}
+
+	/** The line joining the two compared groups under the KW label. A layout shape, not an annotation:
+	 *  an annotation with no text and no arrow gets Plotly's placeholder text ("new text"). */
+	function buildDistributionBracket(groups: DistributionGroup[]) {
+		if (groups.length !== 2) return [];
+		const theme = getChartTheme();
+		const maxY = Math.max(...groups.flatMap((g) => g.values));
+		const y = maxY * 1.08 || 1;
+		return [{
+			type: 'line', xref: 'x', yref: 'y',
+			x0: groups[0].xPos, x1: groups[1].xPos, y0: y, y1: y,
+			line: { color: theme.textMuted, width: 1 },
+		}];
 	}
 
 	function buildDistributionTraces(groups: DistributionGroup[], chartType: ChartType, yLabel: string) {
@@ -389,6 +353,7 @@
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
 			annotations: buildDistributionAnnotations(groups, yLabel),
+			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
 			violingap: 0.35,
 			violingroupgap: 0.15,
 			boxgap: 0.3,
@@ -612,6 +577,7 @@
 			},
 			barmode: distType === 'histogram' ? 'overlay' : undefined,
 			annotations: buildDistributionAnnotations(groups, yLabel),
+			shapes: distType === 'density' || distType === 'histogram' ? [] : buildDistributionBracket(groups),
 			violingap: 0.35, violingroupgap: 0.15,
 			boxgap: 0.3, boxgroupgap: 0.15,
 		}, distType === 'histogram' ? INTERACTIVE_CONFIG : CLEAN_CONFIG);
@@ -637,724 +603,480 @@
 			setTimeout(() => renderChart(_tab), 50);
 		}
 	});
+
+	// ── Studio Panels: the table's view, context bar, commands ──
+
+	const conditionNames = $derived(
+		($quantSummary?.per_condition ?? []).map((c) => String((c as Record<string, unknown>).condition ?? (c as Record<string, unknown>).Condition ?? '')).filter(Boolean).length
+			? ($quantSummary?.per_condition ?? []).map((c) => String((c as Record<string, unknown>).condition ?? (c as Record<string, unknown>).Condition))
+			: [...new Set(chartRows.map((r) => String(r.Condition ?? '')))].filter(Boolean)
+	);
+	const query = $derived(toQuery(sort ? { col: sort.col, desc: sort.desc } : null, showFlagged, viewFilters));
+	let currentQuery = toQuery(null, true, NO_FILTERS);
+
+	const source = resultsSource(
+		(page, q, perPage, signal) => getResultsPage($sessionId ?? '', page, q, perPage, signal),
+		() => currentQuery,
+		(cols, total, unfiltered) => {
+			if (cols.join('\u0000') !== tableColumns.join('\u0000')) tableColumns = cols;
+			totalRows = total;
+			unfilteredRows = unfiltered;
+			tableError = null;
+		}
+	);
+	const sourceError = source.error;
+	$effect(() => {
+		tableError = $sourceError;
+	});
+	const sourceLoaded = source.loaded;
+	$effect(() => {
+		void $sourceLoaded;
+		if (!firstRow) firstRow = source.get(0);
+	});
+	let view = $state<'cells' | 'video'>('cells');
+	const columns = $derived(buildColumns(tableColumns, firstRow));
+
+	// A new sort, filter or Show flagged: the engine re-orders; the table keeps its selection by row id.
+	let lastQueryKey = JSON.stringify(currentQuery);
+	$effect(() => {
+		const key = JSON.stringify(query);
+		if (key === lastQueryKey) return;
+		lastQueryKey = key;
+		currentQuery = query;
+		source.invalidate();
+	});
+
+	function refresh() {
+		source.invalidate();
+		loadChartData();
+		loadSummary();
+		loadQCSummary();
+	}
+
+	function onselect(sel: Set<number>, active: number) {
+		selection = sel;
+		activeRow = active >= 0 ? (source.get(active) ?? null) : null;
+	}
+
+	async function copyRow(row: Row) {
+		const cols = tableColumns;
+		const text = cols.join('\t') + '\n' + cols.map((c) => formatValue(row[c])).join('\t');
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			/* the clipboard is unavailable (browser mode without focus): nothing to copy into */
+		}
+	}
+
+	function rowMenu(i: number): MenuItem[] {
+		const row = source.get(i);
+		const link = row ? editorLink(row) : null;
+		return [
+			{ kind: 'item', id: 'copy', label: 'Copy', keys: 'Ctrl+C', disabled: !row, run: () => row && void copyRow(row) },
+			{ kind: 'item', id: 'open-in-edit', label: 'Open in Edit', disabled: !link, run: () => link && void goto(link) }
+		];
+	}
+
+	const hasResults = $derived(totalRows > 0 || unfilteredRows > 0 || chartRows.length > 0);
+	const canExport = $derived(!!$sessionId && hasResults);
+	async function doExportCsv(): Promise<void> {
+		if ($sessionId) await exportCsv($sessionId, exportIncludeOutliers);
+	}
+	async function doExportExcel(): Promise<void> {
+		if ($sessionId) await exportExcel($sessionId, exportIncludeOutliers);
+	}
+	async function doExportRois(): Promise<void> {
+		const r = activeRow;
+		if ($sessionId && r && typeof r.Condition === 'string' && typeof r.ImageSet === 'string')
+			await exportRois($sessionId, r.Condition, r.ImageSet);
+	}
+
+	const CHART_KINDS = [
+		{ value: 'distribution', label: 'Distribution' },
+		{ value: 'scatter', label: 'Scatter' },
+		{ value: 'spatial', label: 'Spatial' },
+		{ value: 'background', label: 'Background' },
+		{ value: 'qcsummary', label: 'QC summary' },
+		{ value: 'perfov', label: 'Per-FOV' },
+		{ value: 'jc1', label: 'JC-1' }
+	];
+
+	useContextBar(contextBar);
+	useStatusExtra(statusExtra);
+	let quantifiedAt = $state<string | null>(null);
+	$effect(() => {
+		if (chartRows.length && !quantifiedAt) quantifiedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	});
+
+	onMount(() =>
+		registerCommands([
+			{ id: 'file.export-csv', title: 'Export results as CSV…', group: 'File', run: () => doExportCsv(), enabled: () => canExport },
+			{ id: 'file.export-excel', title: 'Export results as Excel…', group: 'File', run: () => doExportExcel(), enabled: () => canExport },
+			{ id: 'file.export-rois', title: 'Export ROIs for this image…', group: 'File', run: () => doExportRois(), enabled: () => !!activeRow },
+			{ id: 'results.refresh', title: 'Refresh results', group: 'View', run: () => refresh() }
+		])
+	);
+
+	useControls({
+		'results.export_csv': { activate: () => doExportCsv() },
+		'results.export_excel': { activate: () => doExportExcel() },
+		'results.export_rois': { activate: () => doExportRois() }
+	});
 </script>
 
-<div class="page-results">
-	<!-- Masks edited since these results were computed: one button updates just those images. -->
-	<StaleBanner kind="ctcf" sessionId={$sessionId} onupdated={() => { loadPage(0); loadChartData(); loadSummary(); loadQCSummary(); }} />
-
-	<!-- Video recordings, if any were analysed. Renders nothing otherwise. -->
-	<VideoResultsSection />
-
-	<!-- Summary Cards -->
-	{#if $quantSummary}
-		<div class="summary-row">
-			<div class="stat-card">
-				<div class="stat-value font-mono">{$quantSummary.total_cells.toLocaleString()}</div>
-				<div class="stat-label font-ui">Total Cells</div>
-			</div>
-			<div class="stat-card">
-				<div class="stat-value font-mono">{$quantSummary.n_conditions}</div>
-				<div class="stat-label font-ui">Conditions</div>
-			</div>
-			<div class="stat-card">
-				<div class="stat-value font-mono">{$quantSummary.n_image_sets}</div>
-				<div class="stat-label font-ui">Image Sets</div>
-			</div>
-			<div class="stat-card">
-				<div class="stat-value font-mono">{totalRows.toLocaleString()}</div>
-				<div class="stat-label font-ui">Data Rows</div>
-			</div>
-		</div>
+{#snippet contextBar()}
+	{#if effectiveCtcfColumns.length > 1}
+		<span class="cq-ctx-label">Metric</span>
+		<Select
+			label="Metric"
+			value={activeCtcfCol}
+			options={effectiveCtcfColumns.map((c) => ({ value: c, label: c }))}
+			onchange={(v) => (selectedCtcfCol = v)}
+		/>
 	{/if}
+	<Checkbox label="Show flagged" checked={showFlagged} onchange={(v) => (showFlagged = v)} />
+	<span class="cq-ctx-sep"></span>
+	<span class="cq-ctx-label cq-mono" data-testid="results-count">
+		{totalRows.toLocaleString()}{totalRows !== unfilteredRows ? ` of ${unfilteredRows.toLocaleString()}` : ''} rows
+	</span>
+	<span class="cq-ctx-grow"></span>
+	<span data-fold><Checkbox label="Include outliers" checked={exportIncludeOutliers} onchange={(v) => (exportIncludeOutliers = v)} /></span>
+	<span data-fold data-cq-control="results.export_csv"><Button icon={Download} disabled={!canExport} onclick={doExportCsv}>CSV…</Button></span>
+	<span data-fold data-cq-control="results.export_excel"><Button icon={Download} disabled={!canExport} onclick={doExportExcel}>Excel…</Button></span>
+	<span data-fold data-cq-control="results.export_rois">
+		<Button icon={Download} disabled={!activeRow} onclick={doExportRois} title={activeRow ? undefined : 'Select a row first'}>ROIs for image…</Button>
+	</span>
+	<IconButton label="Refresh results" icon={RefreshCw} onclick={refresh} />
+{/snippet}
 
-	<!-- Toolbar -->
-	<div class="toolbar">
-		<div class="toolbar-left">
-			<span class="toolbar-label font-ui">Export:</span>
-			<button class="toolbar-btn font-ui" onclick={() => $sessionId && exportCsv($sessionId, exportIncludeOutliers)}>
-				<FileText size={14} /> CSV
-			</button>
-			<button class="toolbar-btn font-ui" onclick={() => $sessionId && exportExcel($sessionId, exportIncludeOutliers)}>
-				<FileSpreadsheet size={14} /> Excel
-			</button>
-			<label class="toolbar-check font-ui">
-				<input type="checkbox" bind:checked={exportIncludeOutliers} />
-				Include outliers
-			</label>
+{#snippet statusExtra()}
+	{#if quantifiedAt}<span>Quantified {quantifiedAt}</span>{/if}
+{/snippet}
 
-			{#if effectiveCtcfColumns.length > 1}
-				<span class="toolbar-sep"></span>
-				<select class="toolbar-select font-ui" bind:value={selectedCtcfCol}>
-					{#each effectiveCtcfColumns as col}
-						<option value={col}>{col.replace('_CTCF', '')}</option>
+{#snippet qcTable()}
+	<div class="cq-scroll">
+		{#if summaryRows.length > 0}
+			<table class="cq-table" aria-label="QC summary">
+				<thead>
+					<tr>
+						<th>Condition</th><th>Marker</th><th class="n">N cells</th><th class="n">N FOVs</th>
+						<th class="n">Mean (FOV medians)</th><th class="n">SD</th><th class="n">CV%</th><th class="n">SEM</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each summaryRows as row, i (i)}
+						<tr>
+							<td>{row['Condition']}</td><td>{row['Marker']}</td>
+							<td class="n">{formatValue(row['N_cells'])}</td><td class="n">{formatValue(row['N_FOVs'])}</td>
+							<td class="n">{formatValue(row['mean_of_fov_medians'])}</td><td class="n">{formatValue(row['sd_of_fov_medians'])}</td>
+							<td class="n">{formatValue(row['cv_percent'])}</td><td class="n">{formatValue(row['sem'])}</td>
+						</tr>
 					{/each}
-				</select>
-			{/if}
-
-			{#if hasFlaggedRows && activeTab === 'table'}
-				<span class="toolbar-sep"></span>
-				<label class="toolbar-check font-ui">
-					<input type="checkbox" bind:checked={showFlagged} />
-					Show flagged
-				</label>
-			{/if}
-		</div>
-
-		<div class="toolbar-right">
-			{#if activeTab !== 'table' && activeTab !== 'qcsummary'}
-				<select class="toolbar-select palette-select font-ui" bind:value={palette}>
-					{#each Object.entries(COLOR_PALETTES) as [id, p]}
-						<option value={id}>
-							{p.label}
-						</option>
-					{/each}
-				</select>
-
-				<label class="toolbar-check font-ui" title="Show grid lines">
-					<input type="checkbox" bind:checked={showGrid} />
-					<Grid3x3 size={13} />
-				</label>
-			{/if}
-
-			{#if activeTab === 'background' && bgColumns.length > 1}
-				<span class="toolbar-sep"></span>
-				<select class="toolbar-select font-ui" bind:value={selectedBgCol}>
-					{#each bgColumns as col}
-						<option value={col}>{col.replace('_Background', '')}</option>
-					{/each}
-				</select>
-			{/if}
-
-			{#if activeTab === 'background'}
-				<span class="toolbar-sep"></span>
-				<div class="chart-type-toggle">
-					<button class="toggle-btn font-ui" class:active={bgView === 'distribution'} onclick={() => bgView = 'distribution'}>Distribution</button>
-					<button class="toggle-btn font-ui" class:active={bgView === 'spatial'} onclick={() => bgView = 'spatial'}>Spatial</button>
-				</div>
-				{#if bgView === 'distribution'}
-					<label class="toolbar-check font-ui">
-						<input type="checkbox" bind:checked={showPoints} />
-						Points
-					</label>
-				{/if}
-			{/if}
-
-			{#if activeTab === 'distribution' || activeTab === 'jc1'}
-				<span class="toolbar-sep"></span>
-				<div class="chart-type-toggle">
-					<button class="toggle-btn font-ui" class:active={distType === 'violin'} onclick={() => distType = 'violin'}>Violin</button>
-					<button class="toggle-btn font-ui" class:active={distType === 'half-violin'} onclick={() => distType = 'half-violin'}>Half</button>
-					<button class="toggle-btn font-ui" class:active={distType === 'box'} onclick={() => distType = 'box'}>Box</button>
-					<button class="toggle-btn font-ui" class:active={distType === 'density'} onclick={() => distType = 'density'}>Density</button>
-					<button class="toggle-btn font-ui" class:active={distType === 'histogram'} onclick={() => distType = 'histogram'}>Hist</button>
-				</div>
-				<span class="toolbar-sep"></span>
-				<label class="toolbar-check font-ui">
-					<input type="checkbox" bind:checked={showOutliers} />
-					Outliers
-				</label>
-				{#if distType !== 'density' && distType !== 'histogram'}
-					<label class="toolbar-check font-ui">
-						<input type="checkbox" bind:checked={showPoints} />
-						Points
-					</label>
-				{/if}
-				<label class="toolbar-check font-ui" title="Exclude cells with ratio = 0">
-					<input type="checkbox" bind:checked={excludeZeros} />
-					No zeros
-				</label>
-				<label class="toolbar-check font-ui" title="Log₁₀(x+1) transform">
-					<input type="checkbox" bind:checked={logScale} />
-					Log
-				</label>
-			{/if}
-
-			{#if activeTab === 'jc1'}
-				<span class="toolbar-sep"></span>
-				<span class="toolbar-label font-ui" style="color:#FF6600">Red:</span>
-				<select class="toolbar-select font-ui" bind:value={jc1RedCol}>
-					{#each ctcfColumns as col}
-						<option value={col} selected={col === jc1RedActive}>{col.replace('_CTCF','')}</option>
-					{/each}
-				</select>
-				<span class="toolbar-label font-ui" style="color:#00CC44">÷ Green:</span>
-				<select class="toolbar-select font-ui" bind:value={jc1GreenCol}>
-					{#each ctcfColumns as col}
-						<option value={col} selected={col === jc1GreenActive}>{col.replace('_CTCF','')}</option>
-					{/each}
-				</select>
-			{/if}
-
-			{#if totalRows > 0}
-				<button class="toolbar-btn font-ui" onclick={() => { loadPage(0); loadChartData(); loadSummary(); loadQCSummary(); }}>
-					Refresh
-				</button>
-			{/if}
-		</div>
-	</div>
-
-	<!-- Tab Navigation -->
-	<div class="tab-bar">
-		{#each tabs as tab}
-			<button
-				class="tab-btn font-ui"
-				class:active={activeTab === tab.id}
-				onclick={() => activeTab = tab.id}
-			>
-				{tab.label}
-			</button>
-		{/each}
-	</div>
-
-	<!-- Tab Content -->
-	<section class="results-content">
-		{#if activeTab === 'table'}
-			<div class="table-scroll-top" bind:this={topScrollEl} onscroll={syncScrollFromTop}>
-				<div class="table-scroll-top-inner" bind:this={topScrollInner}></div>
-			</div>
-			<div class="table-container" bind:this={tableContainerEl} onscroll={syncScrollFromTable}>
-				{#if tableRows.length > 0}
-					<table class="results-table" bind:this={tableEl}>
-						<thead>
-							<tr>
-								{#each tableColumns as col}
-									<th class="font-ui" class:flag-col={isFlagColumn(col)}>{col}</th>
-								{/each}
-							</tr>
-						</thead>
-						<tbody>
-							{#each tableRows as row}
-								{#if showFlagged || !isFlaggedRow(row)}
-									<tr class:flagged-row={isFlaggedRow(row)}>
-										{#each tableColumns as col}
-											<td class="font-mono" class:flag-cell={isFlagColumn(col) && isFlagged(col, row[col])}>
-												{formatValue(row[col])}
-											</td>
-										{/each}
-									</tr>
-								{/if}
-							{/each}
-						</tbody>
-					</table>
-					<div class="pagination">
-						<button class="page-btn font-ui" disabled={currentPage <= 0 || loading} onclick={() => loadPage(currentPage - 1)}>Previous</button>
-						<span class="page-info font-mono">Page {currentPage + 1} of {totalPages}</span>
-						<button class="page-btn font-ui" disabled={currentPage >= totalPages - 1 || loading} onclick={() => loadPage(currentPage + 1)}>Next</button>
-					</div>
-				{:else}
-					<div class="placeholder font-ui">
-						<BarChart3 size={48} strokeWidth={1} />
-						<p>Run quantification to see results</p>
-					</div>
-				{/if}
-			</div>
-
-		{:else if activeTab === 'distribution'}
-			<ChartCard
-				title="{activeCtcfCol} by Condition"
-				subtitle="{distType === 'violin' ? 'Violin' : distType === 'box' ? 'Box' : 'Density'} plot{logScale ? ' · log₁₀(x+1)' : ''}{excludeZeros ? ' · zeros excluded' : ''}{!showOutliers ? ' · outliers removed (IQR ×1.5)' : ''}"
-				loading={chartLoading}
-			empty={chartRows.length === 0 && !chartLoading}
-				emptyMessage="Run quantification to see distributions"
-			>
-				{#snippet children()}
-					<div class="chart-plot" id="plotly-distribution"></div>
-				{/snippet}
-			</ChartCard>
-
-		{:else if activeTab === 'scatter'}
-			<ChartCard
-				title="Area vs {activeCtcfCol}"
-				subtitle="Cell area vs corrected fluorescence"
-				loading={chartLoading}
-			empty={chartRows.length === 0 && !chartLoading}
-				emptyMessage="Run quantification to see scatter plot"
-			>
-				{#snippet children()}
-					<div class="chart-plot" id="plotly-scatter"></div>
-				{/snippet}
-			</ChartCard>
-
-		{:else if activeTab === 'spatial'}
-			<ChartCard
-				title="Spatial {activeCtcfCol} Map"
-				subtitle="Cell centroids colored by fluorescence intensity"
-				loading={chartLoading}
-			empty={(chartRows.length === 0 && !chartLoading) || !chartColumns.includes('x_centroid')}
-				emptyMessage={!chartColumns.includes('x_centroid') ? 'Spatial data not available (centroid columns missing)' : 'Run quantification to see spatial map'}
-			>
-				{#snippet children()}
-					<div class="chart-plot" id="plotly-spatial"></div>
-				{/snippet}
-			</ChartCard>
-
-		{:else if activeTab === 'background'}
-		<ChartCard
-			title="Background: {activeBgCol || 'No background data'}"
-			subtitle={bgView === 'distribution'
-				? 'Per-cell background values by condition'
-				: 'Spatial distribution of background values (RdYlBu: blue = low, red = high)'}
-			loading={chartLoading}
-			empty={(chartRows.length === 0 && !chartLoading) || bgColumns.length === 0}
-			emptyMessage={bgColumns.length === 0 ? 'No background columns found — run quantification first' : 'Run quantification to see background data'}
-		>
-			{#snippet children()}
-				<div class="chart-plot" id="plotly-background"></div>
-			{/snippet}
-		</ChartCard>
-
-	{:else if activeTab === 'qcsummary'}
-			<div class="table-container">
-				{#if summaryRows.length > 0}
-					<table class="results-table">
-						<thead>
-							<tr>
-								<th class="font-ui">Condition</th>
-								<th class="font-ui">Marker</th>
-								<th class="font-ui">N Cells</th>
-								<th class="font-ui">N FOVs</th>
-								<th class="font-ui">Mean (FOV Medians)</th>
-								<th class="font-ui">SD</th>
-								<th class="font-ui">CV%</th>
-								<th class="font-ui">SEM</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each summaryRows as row}
-								<tr>
-									<td class="font-mono">{row['Condition']}</td>
-									<td class="font-mono">{row['Marker']}</td>
-									<td class="font-mono">{formatValue(row['N_cells'])}</td>
-									<td class="font-mono">{formatValue(row['N_FOVs'])}</td>
-									<td class="font-mono">{formatValue(row['mean_of_fov_medians'])}</td>
-									<td class="font-mono">{formatValue(row['sd_of_fov_medians'])}</td>
-									<td class="font-mono">{formatValue(row['cv_percent'])}</td>
-									<td class="font-mono">{formatValue(row['sem'])}</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				{:else}
-					<div class="placeholder font-ui">
-						<BarChart3 size={48} strokeWidth={1} />
-						<p>Hierarchical summary (Cells &rarr; FOVs &rarr; Conditions)</p>
-						<p class="hint">Run quantification to generate QC summary</p>
-					</div>
-				{/if}
-			</div>
-
-		{:else if activeTab === 'perfov'}
-			<ChartCard
-				title="Per-FOV Median CTCF"
-				subtitle="Each point is one field of view"
-				empty={fovRows.length === 0}
-				emptyMessage="Run quantification to see per-FOV data"
-			>
-				{#snippet children()}
-					<div class="chart-plot" id="plotly-perfov"></div>
-				{/snippet}
-			</ChartCard>
-
-		{:else if activeTab === 'jc1'}
-			<ChartCard
-				title="JC-1 Red / Green Ratio by Condition"
-				subtitle="{jc1RedActive.replace('_CTCF','')} ÷ {jc1GreenActive.replace('_CTCF','')} — mitochondrial membrane potential indicator"
-				loading={chartLoading}
-				empty={(chartRows.length === 0 && !chartLoading) || ctcfColumns.length < 2 || jc1RedActive === jc1GreenActive}
-				emptyMessage={ctcfColumns.length < 2 ? 'Need at least 2 quantified channels for JC-1 ratio' : jc1RedActive === jc1GreenActive ? 'Select different channels for red and green' : 'Run quantification to see JC-1 ratio'}
-			>
-				{#snippet children()}
-					<div class="chart-plot" id="plotly-jc1"></div>
-				{/snippet}
-			</ChartCard>
+				</tbody>
+			</table>
+		{:else}
+			<p class="cq-note">Hierarchical summary (cells → FOVs → conditions). Run quantification to generate it.</p>
 		{/if}
-	</section>
-</div>
+	</div>
+{/snippet}
+
+<Workspace id="results">
+	<WorkspaceDock id="results" sides={['right']} data-testid="results-dock">
+		<DockColumn id="centre" fill label="Results table">
+			<div class="doc" role="tablist" aria-label="Results views">
+				<button type="button" role="tab" class="doc-tab" aria-selected={view === 'cells'} onclick={() => (view = 'cells')}>Cells</button>
+				<button type="button" role="tab" class="doc-tab" aria-selected={view === 'video'} onclick={() => (view = 'video')}>Video recordings</button>
+			</div>
+			<!-- Masks edited since these results were computed: one button updates just those images. -->
+			<div class="stale-slot" data-testid="results-stale-slot"><StaleBanner kind="ctcf" sessionId={$sessionId} onupdated={refresh} /></div>
+			{#if view === 'cells'}
+				<section class="table-region" data-region="panel" aria-label="Cells">
+					{#if !$sessionId}
+						<PanelState state="empty" art={{ id: PLATES.results, motif: 'static' }} empty={{ title: 'No experiment open', body: 'Open an experiment folder in Setup first.', action: { label: 'Go to Setup', run: () => void goto('/experiment') } }}>
+							{#snippet children()}{/snippet}
+						</PanelState>
+					{:else if tableError && totalRows === 0}
+						<PanelState state="error" error={tableError} onretry={() => source.retry()}>
+							{#snippet children()}{/snippet}
+						</PanelState>
+					{:else}
+						{#if !hasResults && tableColumns.length === 0 && !chartLoading}
+							<div class="empty-over">
+								<PanelState state="empty" art={{ id: PLATES.quantify, motif: 'light' }} empty={{ title: 'No results yet', body: 'Run quantification to see results.', action: { label: 'Go to Quantify', run: () => void goto('/quantification') } }}>
+									{#snippet children()}{/snippet}
+								</PanelState>
+							</div>
+						{/if}
+						<ResultsTablePanel
+							{source}
+							{columns}
+							{sort}
+							filters={viewFilters}
+							conditions={conditionNames}
+							{selection}
+							onsort={(s) => (sort = s)}
+							onfilters={(f) => (viewFilters = f)}
+							{onselect}
+							{rowMenu}
+							onexport={doExportCsv}
+						/>
+					{/if}
+				</section>
+			{:else}
+				<div class="cq-scroll video"><VideoResultsSection /></div>
+			{/if}
+		</DockColumn>
+		<DockColumn id="right" size={380} min={280} max={640} collapsible label="Chart and summary">
+			<DockStack id="right">
+				<Panel id="chart" title="Chart" fill data-testid="results-chart">
+					{#snippet actions()}
+						<Select label="Chart" value={activeTab} options={CHART_KINDS} onchange={(v) => (activeTab = v as TabId)} data-testid="results-chart-kind" />
+					{/snippet}
+					<div class="chart-opts cq-chrome">
+						{#if activeTab !== 'qcsummary'}
+							<select class="opt" aria-label="Palette" bind:value={palette}>
+								{#each Object.entries(COLOR_PALETTES) as [id, p] (id)}<option value={id}>{p.label}</option>{/each}
+							</select>
+							<label class="tog" title="Show grid lines"><input type="checkbox" bind:checked={showGrid} /><Grid3x3 size={12} aria-hidden="true" /></label>
+						{/if}
+						{#if activeTab === 'distribution' || activeTab === 'jc1'}
+							<span class="seg-group" role="group" aria-label="Plot type">
+								{#each [['violin', 'Violin'], ['half-violin', 'Half'], ['box', 'Box'], ['density', 'Density'], ['histogram', 'Hist']] as [k, l] (k)}
+									<button type="button" class="seg-btn" aria-pressed={distType === k} onclick={() => (distType = k as ChartType)}>{l}</button>
+								{/each}
+							</span>
+							<label class="tog"><input type="checkbox" bind:checked={showOutliers} />Outliers</label>
+							{#if distType !== 'density' && distType !== 'histogram'}<label class="tog"><input type="checkbox" bind:checked={showPoints} />Points</label>{/if}
+							<label class="tog" title="Exclude cells with ratio = 0"><input type="checkbox" bind:checked={excludeZeros} />No zeros</label>
+							<label class="tog" title="Log₁₀(x+1) transform"><input type="checkbox" bind:checked={logScale} />Log</label>
+						{/if}
+						{#if activeTab === 'background'}
+							{#if bgColumns.length > 1}
+								<select class="opt" aria-label="Background channel" bind:value={selectedBgCol}>
+									{#each bgColumns as col (col)}<option value={col}>{col.replace('_Background', '')}</option>{/each}
+								</select>
+							{/if}
+							<span class="seg-group" role="group" aria-label="Background view">
+								<button type="button" class="seg-btn" aria-pressed={bgView === 'distribution'} onclick={() => (bgView = 'distribution')}>Distribution</button>
+								<button type="button" class="seg-btn" aria-pressed={bgView === 'spatial'} onclick={() => (bgView = 'spatial')}>Spatial</button>
+							</span>
+							{#if bgView === 'distribution'}<label class="tog"><input type="checkbox" bind:checked={showPoints} />Points</label>{/if}
+						{/if}
+						{#if activeTab === 'jc1'}
+							<span class="cq-ctx-label">Red</span>
+							<select class="opt" aria-label="JC-1 red channel" bind:value={jc1RedCol}>
+								{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1RedActive}>{col.replace('_CTCF', '')}</option>{/each}
+							</select>
+							<span class="cq-ctx-label">÷ Green</span>
+							<select class="opt" aria-label="JC-1 green channel" bind:value={jc1GreenCol}>
+								{#each ctcfColumns as col (col)}<option value={col} selected={col === jc1GreenActive}>{col.replace('_CTCF', '')}</option>{/each}
+							</select>
+						{/if}
+						<ExplainButton target={{ kind: 'result', id: `results.chart.${activeTab}`, label: 'Chart' }} />
+					</div>
+					<div class="chart-body">
+				{#if activeTab === 'distribution'}
+					<ChartCard
+						title="{activeCtcfCol} by condition"
+						subtitle="{distType === 'violin' ? 'Violin' : distType === 'box' ? 'Box' : 'Density'} plot{logScale ? ' · log₁₀(x+1)' : ''}{excludeZeros ? ' · zeros excluded' : ''}{!showOutliers ? ' · outliers removed (IQR ×1.5)' : ''}"
+						loading={chartLoading}
+					empty={chartRows.length === 0 && !chartLoading}
+						emptyMessage="Run quantification to see distributions"
+					>
+						{#snippet children()}
+							<div class="chart-plot" id="plotly-distribution"></div>
+						{/snippet}
+					</ChartCard>
+
+				{:else if activeTab === 'scatter'}
+					<ChartCard
+						title="Area vs {activeCtcfCol}"
+						subtitle="Cell area vs corrected fluorescence"
+						loading={chartLoading}
+					empty={chartRows.length === 0 && !chartLoading}
+						emptyMessage="Run quantification to see scatter plot"
+					>
+						{#snippet children()}
+							<div class="chart-plot" id="plotly-scatter"></div>
+						{/snippet}
+					</ChartCard>
+
+				{:else if activeTab === 'spatial'}
+					<ChartCard
+						title="Spatial {activeCtcfCol} Map"
+						subtitle="Cell centroids colored by fluorescence intensity"
+						loading={chartLoading}
+					empty={(chartRows.length === 0 && !chartLoading) || !chartColumns.includes('x_centroid')}
+						emptyMessage={!chartColumns.includes('x_centroid') ? 'Spatial data not available (centroid columns missing)' : 'Run quantification to see spatial map'}
+					>
+						{#snippet children()}
+							<div class="chart-plot" id="plotly-spatial"></div>
+						{/snippet}
+					</ChartCard>
+
+				{:else if activeTab === 'background'}
+				<ChartCard
+					title="Background: {activeBgCol || 'No background data'}"
+					subtitle={bgView === 'distribution'
+						? 'Per-cell background values by condition'
+						: 'Spatial distribution of background values (RdYlBu: blue = low, red = high)'}
+					loading={chartLoading}
+					empty={(chartRows.length === 0 && !chartLoading) || bgColumns.length === 0}
+					emptyMessage={bgColumns.length === 0 ? 'No background columns yet. Run quantification first.' : 'Run quantification to see background data'}
+				>
+					{#snippet children()}
+						<div class="chart-plot" id="plotly-background"></div>
+					{/snippet}
+				</ChartCard>
+
+				{:else if activeTab === 'qcsummary'}
+					{@render qcTable()}
+				{:else if activeTab === 'perfov'}
+					<ChartCard
+						title="Per-FOV Median CTCF"
+						subtitle="Each point is one field of view"
+						empty={fovRows.length === 0}
+						emptyMessage="Run quantification to see per-FOV data"
+					>
+						{#snippet children()}
+							<div class="chart-plot" id="plotly-perfov"></div>
+						{/snippet}
+					</ChartCard>
+
+				{:else if activeTab === 'jc1'}
+					<ChartCard
+						title="JC-1 red / green ratio by condition"
+						subtitle="{jc1RedActive.replace('_CTCF','')} ÷ {jc1GreenActive.replace('_CTCF','')} (mitochondrial membrane potential)"
+						loading={chartLoading}
+						empty={(chartRows.length === 0 && !chartLoading) || ctcfColumns.length < 2 || jc1RedActive === jc1GreenActive}
+						emptyMessage={ctcfColumns.length < 2 ? 'Need at least 2 quantified channels for JC-1 ratio' : jc1RedActive === jc1GreenActive ? 'Select different channels for red and green' : 'Run quantification to see JC-1 ratio'}
+					>
+						{#snippet children()}
+							<div class="chart-plot" id="plotly-jc1"></div>
+						{/snippet}
+					</ChartCard>
+				{/if}
+					</div>
+				</Panel>
+				<SummaryPanel rows={summaryRows} />
+				<QualityPanel columns={chartColumns} rows={chartRows} />
+			</DockStack>
+		</DockColumn>
+	</WorkspaceDock>
+</Workspace>
 
 <style>
-	.page-results {
+	.doc {
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: var(--cq-h-doc);
+		padding: 0 6px;
+		background: var(--cq-p0);
+		flex: none;
+	}
+	.doc-tab {
+		height: 24px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: var(--cq-r-md) var(--cq-r-md) 0 0;
+		background: var(--cq-p1);
+		color: var(--cq-muted);
+		font: inherit;
+		white-space: nowrap;
+		cursor: default;
+	}
+	.doc-tab[aria-selected='true'] {
+		background: var(--cq-bg);
+		color: var(--cq-ink);
+	}
+	.doc-tab:focus-visible,
+	.seg-btn:focus-visible,
+	.opt:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: -2px;
+	}
+	.stale-slot:empty {
+		display: none;
+	}
+	.table-region {
+		position: relative;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		flex: 1;
+		min-height: 0;
+		background: var(--cq-bg);
 	}
-
-	/* ── Summary cards ──────────────────────────────── */
-
-	.summary-row {
-		display: grid;
-		grid-template-columns: repeat(4, 1fr);
-		gap: 12px;
+	.empty-over {
+		position: absolute;
+		inset: 44px 0 0 0;
+		z-index: 2;
+		background: var(--cq-bg);
 	}
-
-	:global(.dark) .summary-row {
-		gap: 1px;
-		background: var(--border);
-		border-radius: var(--radius-lg);
-		overflow: hidden;
+	.video {
+		padding: var(--cq-s4);
+		background: var(--cq-bg);
 	}
-
-	:global(.dark) .summary-row .stat-card {
-		border: none;
-		border-radius: 0;
-	}
-
-	.stat-value {
-		font-size: 28px;
-		font-weight: 500;
-		color: var(--accent);
-		line-height: 1.2;
-	}
-
-	:global(.dark) .stat-value {
-		color: var(--text);
-		font-size: 26px;
-	}
-
-	.stat-label {
-		font-size: 11px;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		margin-top: 4px;
-	}
-
-	/* ── Toolbar ────────────────────────────────────── */
-
-	.toolbar {
+	.chart-opts {
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
 		flex-wrap: wrap;
-		gap: 8px;
-	}
-
-	.toolbar-left,
-	.toolbar-right {
-		display: flex;
 		align-items: center;
-		gap: 6px;
-		flex-wrap: wrap;
+		gap: var(--cq-s3) var(--cq-s4);
+		padding: var(--cq-s3) var(--cq-s4);
+		border-bottom: 1px solid var(--cq-line-2);
+		flex: none;
 	}
-
-	.toolbar-label {
-		font-size: 12px;
-		color: var(--text-muted);
-		font-weight: 500;
+	.opt {
+		height: 19px;
+		max-width: 130px;
+		padding: 0 4px;
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-xs);
+		background: var(--cq-p0);
+		color: var(--cq-ink);
+		font: inherit;
+		color-scheme: dark;
 	}
-
-	.toolbar-btn {
+	.tog {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		padding: 5px 12px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text-muted);
-		font-size: 12px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: all 0.15s ease;
+		color: var(--cq-muted);
 	}
-
-	.toolbar-btn:hover {
-		border-color: var(--accent);
-		color: var(--accent);
+	.tog input {
+		margin: 0;
+		accent-color: var(--cq-accent);
 	}
-
-	.toolbar-select {
-		padding: 4px 8px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 12px;
-		cursor: pointer;
+	.seg-group {
+		display: inline-flex;
+		padding: 1px;
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-p0);
 	}
-
-	.toolbar-select:focus {
-		border-color: var(--accent);
-		outline: none;
-	}
-
-	.palette-select {
-		color: var(--accent);
-		font-weight: 600;
-	}
-
-	.toolbar-check {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		font-size: 11px;
-		color: var(--text-muted);
-		cursor: pointer;
-		white-space: nowrap;
-	}
-
-	.toolbar-check input {
-		accent-color: var(--accent);
-		width: 13px;
-		height: 13px;
-	}
-
-	.toolbar-sep {
-		width: 1px;
+	.seg-btn {
 		height: 18px;
-		background: var(--border);
-		margin: 0 2px;
-	}
-
-	.toolbar-check {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		font-size: 12px;
-		color: var(--text-muted);
-		cursor: pointer;
-		user-select: none;
-		margin-left: 4px;
-	}
-
-	.toolbar-check input {
-		cursor: pointer;
-		accent-color: var(--accent);
-	}
-
-	/* ── Chart type toggle ──────────────────────────── */
-
-	.chart-type-toggle {
-		display: flex;
-		gap: 1px;
-		background: var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-
-	.toggle-btn {
-		padding: 4px 12px;
-		background: var(--bg-elevated);
-		border: none;
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition: all 0.15s ease;
-	}
-
-	.toggle-btn:hover {
-		color: var(--text);
-	}
-
-	.toggle-btn.active {
-		background: var(--accent);
-		color: white;
-	}
-
-	:global(.dark) .toggle-btn.active {
-		color: #000;
-	}
-
-	/* ── Tabs ───────────────────────────────────────── */
-
-	.tab-bar {
-		display: flex;
-		gap: 0;
-		border-bottom: 1px solid var(--border);
-		overflow-x: auto;
-	}
-
-	.tab-btn {
-		padding: 10px 18px;
+		padding: 0 6px;
+		border: 0;
+		border-radius: var(--cq-r-xs);
 		background: transparent;
-		border: none;
-		border-bottom: 2px solid transparent;
-		color: var(--text-muted);
-		font-size: 13px;
-		font-weight: 400;
-		cursor: pointer;
-		transition: all 0.15s ease;
-		white-space: nowrap;
+		color: var(--cq-muted);
+		font: inherit;
+		cursor: default;
 	}
-
-	.tab-btn:hover { color: var(--text); }
-
-	.tab-btn.active {
-		color: var(--accent);
-		font-weight: 600;
-		border-bottom-color: var(--accent);
+	.seg-btn[aria-pressed='true'] {
+		background: var(--cq-p3);
+		color: var(--cq-ink);
 	}
-
-	/* ── Content area ───────────────────────────────── */
-
-	.results-content {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-card);
-		transition: var(--transition-theme);
-		min-height: 400px;
-	}
-
-	:global(.dark) .results-content {
-		box-shadow: none;
-	}
-
-	/* ── Chart plot area ────────────────────────────── */
-
-	.chart-plot {
-		width: 100%;
-		min-height: 440px;
-	}
-
-	/* Hide plotly modebar by default, show on hover */
-	.results-content :global(.modebar) {
-		opacity: 0;
-		transition: opacity 0.2s ease;
-	}
-
-	.results-content:hover :global(.modebar) {
-		opacity: 1;
-	}
-
-	.results-content :global(.modebar-btn) {
-		font-size: 14px !important;
-	}
-
-	/* ── Table ──────────────────────────────────────── */
-
-	.table-scroll-top {
-		overflow-x: auto;
-		overflow-y: hidden;
-	}
-
-	.table-scroll-top-inner {
-		height: 1px;
-	}
-
-	.table-container {
-		overflow-x: auto;
-	}
-
-	.results-table {
-		width: 100%;
-		border-collapse: collapse;
-	}
-
-	.results-table thead th {
-		background: linear-gradient(180deg, var(--accent), #5a4a84);
-		color: white;
-		font-size: 11px;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		padding: 10px 12px;
-		text-align: left;
-		position: sticky;
-		top: 0;
-		white-space: nowrap;
-	}
-
-	.results-table thead th.flag-col {
-		background: linear-gradient(180deg, #b44, #844);
-	}
-
-	:global(.dark) .results-table thead th {
-		background: var(--bg);
-		color: var(--text-muted);
-		font-weight: 500;
-		border-bottom: 1px solid var(--border);
-	}
-
-	:global(.dark) .results-table thead th.flag-col {
-		background: var(--bg);
-		color: #f88;
-	}
-
-	.results-table tbody td {
-		padding: 8px 12px;
-		font-size: 12px;
-		border-bottom: 1px solid var(--border);
-		color: var(--text);
-		white-space: nowrap;
-	}
-
-	.results-table tbody td.flag-cell {
-		background: rgba(255, 60, 60, 0.15);
-		color: #e44;
-		font-weight: 600;
-	}
-
-	.results-table tbody tr.flagged-row td:first-child {
-		border-left: 3px solid #e44;
-	}
-
-	.results-table tbody tr:nth-child(even) td {
-		background: rgba(0, 0, 0, 0.02);
-	}
-
-	:global(.dark) .results-table tbody tr:nth-child(even) td {
-		background: rgba(255, 255, 255, 0.02);
-	}
-
-	.results-table tbody tr:hover td {
-		background: var(--accent-soft);
-	}
-
-	/* ── Pagination ─────────────────────────────────── */
-
-	.pagination {
+	.chart-body {
 		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 16px;
-		padding: 14px;
-		border-top: 1px solid var(--border);
+		flex-direction: column;
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+		padding: var(--cq-s3);
 	}
-
-	.page-btn {
-		padding: 5px 14px;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 12px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: all 0.15s ease;
-	}
-
-	.page-btn:hover:not(:disabled) {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.page-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	.page-info {
-		font-size: 12px;
-		color: var(--text-muted);
-	}
-
-	/* ── Placeholder ────────────────────────────────── */
-
-	.placeholder {
-		text-align: center;
-		color: var(--text-faint);
-		padding: 80px 0;
-	}
-
-	.placeholder p {
-		margin-top: 12px;
-		font-size: 13px;
-	}
-
-	.placeholder .hint {
-		font-size: 11px;
-		margin-top: 4px;
+	.chart-body :global(.chart-plot) {
+		width: 100%;
+		min-height: 260px;
 	}
 </style>

@@ -28,6 +28,25 @@ from cellquant.api.routers import (
     ws,
 )
 from cellquant.api.routers import auth, admin, projects
+from cellquant.api.routers import system
+from cellquant.api.routers import samples
+
+
+def _ai_router():
+    """The assistant's router, or a stand-in that says why it is unavailable.
+
+    The assistant is optional: an import error, a bad knowledge-base file or
+    anything else raised while loading ``cellquant.ai`` must not stop the
+    engine (see ``ai_unavailable``).
+    """
+    try:
+        from cellquant.api.routers import ai
+        return ai.router
+    except Exception as exc:  # noqa: BLE001 - any failure: the rest of the app still starts
+        from cellquant.api.routers import ai_unavailable
+
+        ai_unavailable.log.exception("The assistant could not be loaded; it is unavailable")
+        return ai_unavailable.make_router(ai_unavailable.reason_for(exc))
 
 
 def _start_pyramid_prune() -> None:
@@ -50,6 +69,12 @@ def _start_pyramid_prune() -> None:
 async def _lifespan(app: FastAPI):
     from cellquant.auth.database import init_db
     await init_db()
+    try:
+        from cellquant.ai.store import init_ai_db
+        await init_ai_db()
+    except Exception:  # noqa: BLE001 - the assistant is optional; /ai/status reports it
+        import logging
+        logging.getLogger("cellquant.ai").exception("The assistant's tables could not be prepared")
     _start_pyramid_prune()
     yield
 
@@ -93,6 +118,9 @@ def create_app() -> FastAPI:
     app.include_router(napari.router, prefix=prefix)
     app.include_router(ws.router, prefix=prefix)
     app.include_router(training.router, prefix=prefix)
+    app.include_router(system.router, prefix=prefix)
+    app.include_router(_ai_router(), prefix=prefix)
+    app.include_router(samples.router, prefix=prefix)
 
     from fastapi.responses import JSONResponse
     from cellquant.tasks.queue import SessionClosed

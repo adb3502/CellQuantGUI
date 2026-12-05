@@ -13,6 +13,9 @@
     "allow-engine-restart",
     "allow-open-engine-log",
     "allow-path-kind",
+    "allow-export-choose",
+    "allow-export-write",
+    "allow-export-reveal",
     "allow-cred-save",
     "allow-cred-load",
     "allow-cred-clear",
@@ -40,6 +43,18 @@
     "allow-editor-open-in-fiji",
     "allow-editor-choose-fiji",
     "allow-editor-fiji-status",
-    "core:window:allow-destroy"
+    "core:window:allow-destroy",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-is-maximized",
+    "core:window:allow-set-title",
+    "allow-window-ready",
+    "allow-show-snap-layouts",
+    "core:window:allow-set-progress-bar",
+    "allow-notify-job"
   ]
 }

@@ -64,7 +64,7 @@ describe('StaleBanner', () => {
 	it('StaleBanner shows the count and hides the button when unavailable', async () => {
 		api.getStaleResults.mockResolvedValue(STALE);
 		await render({ kind: 'ctcf' });
-		expect(target.textContent).toContain('2 image(s) edited since the last quantification');
+		expect(target.textContent).toContain('2 images edited since the last quantification');
 		expect(target.textContent).toContain('Every other image keeps its results');
 		expect(button()?.textContent?.trim()).toBe('Update');
 		unmount(app!);
@@ -129,7 +129,7 @@ describe('StaleBanner', () => {
 		api.getSegmentationStatus.mockResolvedValue({ status: 'complete' });
 		const onupdated = vi.fn();
 		await render({ kind: 'video', onupdated });
-		expect(target.textContent).toContain('1 video ROI set(s) edited since traces were computed');
+		expect(target.textContent).toContain('1 video ROI set edited since the traces were computed');
 		vi.useFakeTimers();
 		button()!.click();
 		await vi.advanceTimersByTimeAsync(1100);
