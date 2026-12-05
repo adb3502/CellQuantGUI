@@ -535,7 +535,7 @@ def project(app, dataset):
     page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => b.innerText.trim() === 'Run analysis')",
                   "the confirmation dialog")
     page.click_text("[role=alertdialog] button", "Run analysis")  # the dialog is portalled to the end of the body
-    page.wait_for("/\\d+ outliers flagged/.test(document.body.innerText)", "segmentation and quantification to finish",
+    page.wait_for("/Quantification complete: \\d+ cells, \\d+ removed by QC, \\d+ flagged as outliers/.test(document.body.innerText)", "segmentation and quantification to finish",
                   timeout=600)
     return Project(folder)
 
@@ -1407,7 +1407,7 @@ def test_results_page_updates_just_the_edited_images(app, project):
     # The Results page's own banner: the editor's (left behind while its last save finishes) is not it.
     banner = "document.querySelector('[data-workspace=\"results\"] [data-testid=\"stale-banner\"]')"
     text = page.wait_for(f"{banner}?.innerText", "the stale-results banner", timeout=30)
-    assert re.search(r"\d+ image\(s\) edited since the last quantification", text)
+    assert re.search(r"\d+ images? edited since the last quantification", text)
     assert "Every other image keeps its results" in text
     results = project.output / "results" / "ctcf_results.parquet"
     before = results.stat().st_mtime_ns
@@ -1428,7 +1428,7 @@ def test_resegmenting_asks_before_touching_edited_masks(app, project):
     masks = sorted((project.output / "masks").glob("*/*_masks.npy"))
     before = {m: m.read_bytes() for m in masks}
     page.eval("document.querySelector('a[href=\"/segmentation\"]').click()")
-    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Run analysis' && !b.disabled)",
+    page.wait_for("[...document.querySelectorAll('button')].some(b => b.innerText.trim().startsWith('Run analysis') && !b.disabled)",
                   "the Run analysis button")
     page.click_text("button", "Run analysis")
     page.wait_for("[...document.querySelectorAll('[role=alertdialog] button')].some(b => ['Run analysis', 'Re-run all'].includes(b.innerText.trim()))",
@@ -1560,8 +1560,12 @@ def test_editor_cell_list_flags_tab_and_conditions(app, project):
     page.wait_for(f"(() => {{ const v = window.__cqEditor.viewport(); return v.cx === {_bbox_centre(labels, int(ids[-1]))[0]}"
                   f" && v.cy === {_bbox_centre(labels, int(ids[-1]))[1]}; }})()", "centred on the last cell")
     assert page.eval("/1 selected/.test(document.querySelector('.editor-toolbar').innerText)")
-    # Esc ends cell stepping (the selection stays), and Tab moves focus again; F6 is never taken.
-    assert not _key_on_focus(page, "F6", "F6")
+    # Esc ends cell stepping (the selection stays), and Tab moves focus again; F6 is never taken by the
+    # editor: it is the app's next-region key (spec 13), so it takes focus off the image (no trap).
+    assert _key_on_focus(page, "F6", "F6"), "F6 goes to the app's region cycling"
+    page.wait_for("!document.activeElement?.closest('.editor-canvas')", "F6 to move focus off the image")
+    assert page.eval("document.querySelector('[data-testid=\"canvas-hints\"]').dataset.stepping") == "on"
+    page.eval("document.querySelector('.editor-canvas canvas').focus()")
     assert _key_on_focus(page, "Escape", "Escape")
     page.wait_for("document.querySelector('[data-testid=\"stepping-status\"]').innerText"
                   ".startsWith('Cell stepping off')", "the off announcement")

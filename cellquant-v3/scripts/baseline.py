@@ -40,7 +40,6 @@ import math
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath, PurePosixPath
 from types import SimpleNamespace
@@ -211,7 +210,6 @@ def _torch_version() -> str | None:
 def capture(args) -> int:
     import numpy as np
     import pandas as pd
-    from PIL import Image
 
     out = Path(args.out)
     if (out / "params.json").exists() and not args.force:
@@ -239,6 +237,9 @@ def capture(args) -> int:
     engine.wait(task["task_id"], "quantification", args.timeout)
 
     out.mkdir(parents=True, exist_ok=True)
+    # The engine has no route that serves a mask file any more (the old editor's were removed):
+    # the masks are read from the engine's output folder, as written by the segmentation.
+    output = Path(args.output_dir or scan["output_path"])
     conditions = {}
     for cond in scan["conditions"]:
         conditions[cond["name"]] = {
@@ -246,12 +247,11 @@ def capture(args) -> int:
             "image_sets": {s["base_name"]: s["channels"] for s in cond["image_sets"]},
         }
         for base in conditions[cond["name"]]["image_sets"]:
-            tiff = engine.request(
-                "GET",
-                f"{API}/masks/{sid}/{urllib.parse.quote(cond['name'], safe='')}/{urllib.parse.quote(base, safe='')}/tiff",
-                raw=True,
-            )
-            mask = np.array(Image.open(io.BytesIO(tiff))).astype(np.int32)
+            source = output / "masks" / cond["name"] / f"{base}_masks.npy"
+            if not source.is_file():
+                raise SystemExit(f"{source} not found: pass --output-dir, the engine's output folder "
+                                 f"({scan['output_path']}) as this machine sees it")
+            mask = np.load(source).astype(np.int32)
             target = out / "masks" / cond["name"] / f"{base}.npy"
             target.parent.mkdir(parents=True, exist_ok=True)
             np.save(target, mask)
@@ -510,6 +510,8 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--launch-token", help="per-launch token of a desktop-started engine")
     cap.add_argument("--folder", required=True, help="the dataset folder as the engine sees it")
     cap.add_argument("--out", required=True)
+    cap.add_argument("--output-dir", help="the engine's output folder as this machine sees it (default: "
+                     "the path the engine reports, right when the engine runs here)")
     cap.add_argument("--torch-version", default="unknown", help="the engine's torch version, if known")
     cap.add_argument("--timeout", type=float, default=3600, help="seconds to wait for each task")
     cap.add_argument("--force", action="store_true", help="overwrite an existing capture")

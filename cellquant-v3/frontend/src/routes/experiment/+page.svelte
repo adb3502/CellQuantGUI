@@ -454,6 +454,12 @@
 		const suffix = channels[selectedChannel]?.suffix;
 		channelMeta = null;
 		if (!sid || !item || !suffix || !item.channels.includes(suffix)) return;
+		// A new scan sets the session before the preview list is rebuilt: never ask the new session
+		// about an image of the project shown before (a 404 the webview logs as an error).
+		const inProject = $conditions.some(
+			(c) => c.name === item.condition && c.image_sets.some((s) => s.base_name === item.baseName && suffix in s.channels)
+		);
+		if (!inProject) return;
 		let stale = false;
 		getImageMetadata(sid, item.condition, item.baseName, suffix)
 			.then((m) => !stale && (channelMeta = m))
