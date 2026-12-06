@@ -136,7 +136,11 @@ def test_each_kind_has_its_own_mask_journal_and_state_entry(tiny_project):
     assert len({p["journal_path"] for p in preps.values()}) == 3
     for k, p in preps.items():
         assert p["journal_path"] == str(masks[k].parent / ".edits" / f"{masks[k].name}.cqj")
-    assert len({str(p["mask_fingerprint"]) for p in preps.values()}) == 3
+    # Each kind's fingerprint is its own file's. Fingerprints are only ever compared
+    # for one file, so two files may share one: same size, written in one clock tick.
+    for k, p in preps.items():
+        st = masks[k].stat()
+        assert p["mask_fingerprint"] == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
     session.masks.setdefault("c1", {})["A1"] = np.load(masks["cell"])  # as after a segmentation
     cell_before = session.masks["c1"]["A1"].copy()
