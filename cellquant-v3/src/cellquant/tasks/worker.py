@@ -992,10 +992,9 @@ def run_quantification_task(
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)
 
-        # ── Stage 5: Outlier detection ────────────────────────────
-        combined = flag_outliers_in_dataframe(combined, threshold=outlier_threshold)
-
-        # ── Stage 6: JC-1 ratio ───────────────────────────────────
+        # ── Stage 5: JC-1 ratio ───────────────────────────────────
+        # Before the outlier flags: the cells JC-1 removes leave the whole table, so they
+        # must not move the per-condition median/MAD the flags are judged on.
         jc1_raw = quant_params.get("jc1")
         jc1_removed = None
         if jc1_raw:
@@ -1006,6 +1005,10 @@ def run_quantification_task(
             jc1_removed = n_before_jc1 - len(combined)
             if len(combined) == 0:
                 all_dfs = []  # every cell left out for the ratio: no rows, as below
+
+        # ── Stage 6: Outlier detection ────────────────────────────
+        if all_dfs:
+            combined = flag_outliers_in_dataframe(combined, threshold=outlier_threshold)
 
     if all_dfs:
         # rows each image has in the final table (after any JC-1 removal)
