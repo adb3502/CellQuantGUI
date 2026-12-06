@@ -12,6 +12,28 @@ _DESC = (("mean", "mean"), ("sd", "SD"), ("sem", "SEM"), ("median", "median"), (
          ("iqr", "IQR"), ("ci95_low", "95% CI low"), ("ci95_high", "95% CI high"), ("cv_percent", "CV (%)"))
 
 
+# P values below this underflow in scipy (they come back as 0 or a subnormal number). A P of 0 is
+# not a valid value, so the tables write the bound: 1e-300 in the numeric column (an upper bound,
+# so the column still sorts and takes -log10) and "< 1e-300" in the "as reported" text column.
+P_FLOOR = 1e-300
+P_FLOOR_TEXT = "< 1e-300"
+
+
+def p_number(p):
+    return None if p is None else max(float(p), P_FLOOR)
+
+
+def p_text(p):
+    if p is None:
+        return ""
+    return P_FLOOR_TEXT if p < P_FLOOR else f"{p:.4g}"
+
+
+def _p_columns(p, p_adj) -> dict:
+    return {"P": p_number(p), "P (as reported)": p_text(p),
+            "Adjusted P": p_number(p_adj), "Adjusted P (as reported)": p_text(p_adj)}
+
+
 def summary_frame(result: dict, measurement: str) -> pd.DataFrame:
     word = result["field_value"]
     rows = []
@@ -48,7 +70,7 @@ def level_frame(result: dict, level: str, measurement: str) -> pd.DataFrame:
         if o is not None:
             rows.append({**base, "Comparison": "All conditions", "Condition": "", "Reference": "", "Test": o["test"],
                          "Method": o.get("method"), "Statistic": o["statistic_name"], "Value": o["statistic"],
-                         "df": o.get("df"), "df2": o.get("df2"), "P": o["p"], "Adjusted P": None, "Adjustment": "",
+                         "df": o.get("df"), "df2": o.get("df2"), **_p_columns(o["p"], None), "Adjustment": "",
                          "Effect size": o["effect_name"], "Effect size value": o["effect"],
                          "n": sum(s[f"n_{level}"] if f"n_{level}" in s else 0 for s in result["summary"]
                                   if s["condition"] in r["conditions"]),
@@ -58,7 +80,7 @@ def level_frame(result: dict, level: str, measurement: str) -> pd.DataFrame:
             rows.append({**base, "Comparison": f"{c['condition']} vs {c['reference']}", "Condition": c["condition"],
                          "Reference": c["reference"], "Test": c["test"], "Method": c["method"],
                          "Statistic": c["statistic_name"], "Value": c["statistic"], "df": c["df"], "df2": None,
-                         "P": c["p"], "Adjusted P": c["p_adjusted"], "Adjustment": c["adjustment"],
+                         **_p_columns(c["p"], c["p_adjusted"]), "Adjustment": c["adjustment"],
                          "Effect size": c["effect_name"], "Effect size value": c["effect"], "n": c["n"],
                          "n reference": c["n_reference"], "Smallest attainable P": c["smallest_p"],
                          "Notes": " ".join(notes)})

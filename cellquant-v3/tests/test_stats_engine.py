@@ -454,6 +454,30 @@ def test_tables_for_csv_and_excel():
     assert csv["Table"].tolist().count(SUMMARY_SHEET) == 3 and str(csv["Cells (n)"].dtype) == "Int64"
 
 
+def test_p_values_that_underflow_are_never_exported_as_zero():
+    """3 conditions x 4 fields x 500 cells, means 100/200/300, SD 10: the cell-level P values
+    underflow to 0 in scipy. The tables write the bound instead: numeric 1e-300 (an upper bound,
+    so sorting and -log10 still work) and "< 1e-300" in the "as reported" text column."""
+    r = np.random.default_rng(13)
+    rows = [{"Condition": c, "ImageSet": f"s{f}", "CellID": k, "X_CTCF": r.normal(m, 10)}
+            for c, m in (("A", 100), ("B", 200), ("C", 300)) for f in range(4) for k in range(500)]
+    res = run(pd.DataFrame(rows), order=["A", "B", "C"], reference="A")
+    assert res["levels"]["cells"]["nonparametric"]["omnibus"]["p"] == 0.0  # the engine's own number
+    csv = statistics_csv_frame([("X_CTCF", res)])
+    cells = csv[csv["Table"] == LEVEL_SHEET["cells"]]
+    for col in ("P", "Adjusted P"):
+        vals = pd.to_numeric(cells[col], errors="coerce").dropna()
+        assert len(vals) and (vals > 0).all(), col
+        tiny = cells[pd.to_numeric(cells[col], errors="coerce") == 1e-300]
+        assert len(tiny) and (tiny[f"{col} (as reported)"] == "< 1e-300").all(), col
+    kw = cells[cells["Test"] == "Kruskal-Wallis test"].iloc[0]
+    assert kw["P"] == 1e-300 and kw["P (as reported)"] == "< 1e-300"
+    fields = csv[(csv["Table"] == LEVEL_SHEET["fields"]) & (csv["Test"] == "Welch's t test")].iloc[0]
+    assert fields["P (as reported)"] == f"{fields['P']:.4g}"
+    sheets = statistics_sheets([("X_CTCF", res)])
+    assert (pd.to_numeric(sheets[LEVEL_SHEET["cells"]]["P"], errors="coerce").dropna() > 0).all()
+
+
 # ── The contract with the figure (frontend figure/stats-contract.json) ──
 
 
