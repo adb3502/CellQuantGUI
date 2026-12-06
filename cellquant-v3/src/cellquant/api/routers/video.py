@@ -9,6 +9,7 @@ from cellquant.api.schemas.video import (
     ParsedDoseOut,
     VideoRunRequest,
     VideoRunResponse,
+    VideoUpdateRequest,
 )
 from cellquant.tasks.worker import run_video_task
 
@@ -44,12 +45,53 @@ async def start_video(req: VideoRunRequest):
     return VideoRunResponse(task_id=task_id)
 
 
+VIDEO_UNRECORDED = ("Run the video analysis once from this page; later ROI edits can then be "
+                    "updated here.")
+
+
+@router.post("/update", response_model=VideoRunResponse)
+async def update_video(req: VideoUpdateRequest):
+    """Recompute the traces of the videos whose ROIs were edited, from the
+    saved ROIs and with the last video run's recorded settings. Nothing is
+    segmented, so no model and no GPU."""
+    from cellquant.editor import stale as edit_stale
+    from cellquant.editor.state import StateUnreadable
+
+    session = get_session(req.session_id)
+    try:
+        stale = edit_stale.stale_video(session)
+    except StateUnreadable:
+        raise HTTPException(503, "CellQuant cannot tell which ROIs were edited: the editor's state "
+                                 "file cannot be read. Try again in a moment.")
+    if not stale:
+        raise HTTPException(409, "Nothing to update")
+    mode, params = edit_stale.update_mode(session, "video")
+    if mode == "unavailable":
+        raise HTTPException(409, VIDEO_UNRECORDED)
+    only = [(s["condition"], s["base_name"]) for s in stale] if mode == "partial" else None
+    queue = get_task_queue()
+    task_id = queue.submit(
+        session_id=req.session_id,
+        task_type="video",
+        fn=run_video_task,
+        queue=queue,
+        session=session,
+        video_params=params,
+        only=only,
+        use_saved_masks=True,
+        gpu=False,
+    )
+    return VideoRunResponse(task_id=task_id)
+
+
 @router.get("/summary/{session_id}")
 async def get_video_summary(session_id: str):
+    """Every cell's summary row. A project without a video run answers an empty list (the Video page
+    opens on such projects every time: that is a state, not a missing resource)."""
     session = get_session(session_id)
     df = session.trace_summary_df
     if df is None or df.empty:
-        raise HTTPException(404, "No video results for this session")
+        return {"rows": [], "n_cells": 0}
     return {"rows": _records(df), "n_cells": len(df)}
 
 
@@ -186,16 +228,21 @@ def _load_video_masks(session, condition: str, base_name: str):
 
 @router.get("/info/{session_id}/{condition}/{base_name}")
 async def get_video_info(session_id: str, condition: str, base_name: str):
-    """Frame count for the scrubber, and whether ROIs exist yet."""
+    """Frame count for the scrubber, and whether ROIs and traces exist yet (the page asks for the
+    traces only when there are some)."""
     from cellquant.core.io.timelapse_view import frame_count
 
     session = get_session(session_id)
     path = _video_path(session, condition, base_name)
     masks = _load_video_masks(session, condition, base_name)
+    df = session.traces_df
+    has_traces = bool(df is not None and not df.empty
+                      and ((df["Condition"] == condition) & (df["ImageSet"] == base_name)).any())
     return {
         "n_frames": frame_count(path),
         "has_rois": masks is not None,
         "n_cells": int(masks.max()) if masks is not None else 0,
+        "has_traces": has_traces,
     }
 
 

@@ -15,13 +15,38 @@ from cellquant import paths
 from cellquant.api.schemas.editor import EditorChannel, MaskFingerprint, PrepareResponse
 from cellquant.auth.current import get_current_login
 from cellquant.core.io.image_loader import TimelapseInputError, load_image
-from cellquant.editor.pyramid import PyramidInfo, ensure_pyramid, warm_async
+from cellquant.editor.pyramid import PyramidInfo, ensure_pyramid, ensure_pyramids, warm_async
 
 Kind = Literal["cell", "nuclear", "video", "tracked"]
 
 
+def _mapped_plane(path: Path) -> np.ndarray | None:
+    """The plane of a single-page, uncompressed 2D uint16/float32 TIFF, mapped from the file
+    rather than decoded into memory (what `load_image` returns for it, read on demand); else None."""
+    if path.suffix.lower() not in (".tif", ".tiff"):
+        return None
+    try:
+        import tifffile
+
+        with tifffile.TiffFile(path) as tif:
+            if len(tif.pages) != 1 or len(tif.series) != 1:
+                return None
+            page = tif.pages[0]
+            if page.ndim != 2 or not page.is_memmappable:
+                return None
+            dtype = np.dtype(page.dtype)
+            if dtype.newbyteorder("=") not in (np.dtype(np.uint16), np.dtype(np.float32)) or not dtype.isnative:
+                return None
+        return tifffile.memmap(path, mode="r")
+    except Exception:
+        return None
+
+
 def _plane_loader(path: Path):
-    return lambda: load_image(path)
+    def load():
+        plane = _mapped_plane(path)
+        return plane if plane is not None and plane.ndim == 2 else load_image(path)
+    return load
 
 
 def _mask_path(session, condition: str, base_name: str, kind: str) -> Path:
@@ -91,6 +116,18 @@ def _view_only_reason(session, kind: str) -> str | None:
     return None
 
 
+def _npy_shape(path: Path) -> tuple[int, ...]:
+    """The array shape a ``.npy`` file's header gives. Read from the header alone: mapping a 1 GB
+    mask (``np.load(mmap_mode="r")``) took 2.5 s on Windows right after the file was written."""
+    from numpy.lib import format as npy_format
+
+    with open(path, "rb") as f:
+        version = npy_format.read_magic(f)
+        read = npy_format.read_array_header_1_0 if version == (1, 0) else npy_format.read_array_header_2_0
+        shape, _fortran, _dtype = read(f, max_header_size=1 << 20)
+    return tuple(shape)
+
+
 def _fingerprint(path: Path) -> MaskFingerprint | None:
     try:
         st = path.stat()
@@ -131,11 +168,13 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
                     raise HTTPException(422, "the video projection is not a 2D image")
                 return arr
 
-            infos.append(("projection", str(proj), ensure_pyramid(proj, "projection", load_projection)))
+            infos.append(("projection", str(proj), ensure_pyramid(proj, "projection", load_projection, wait="coarse")))
         else:
-            for name, file in plane_files.items():
-                path = Path(file)
-                infos.append((name, str(path), ensure_pyramid(path, "plane", _plane_loader(path))))
+            # Each channel's pyramid on its own thread; the editor opens once every channel has its
+            # coarse levels, and the finer ones follow in the background.
+            items = [(name, Path(file)) for name, file in plane_files.items()]
+            built = ensure_pyramids([(path, "plane", _plane_loader(path)) for _name, path in items], wait="coarse")
+            infos.extend((name, str(path), info) for (name, path), info in zip(items, built))
     except TimelapseInputError as exc:
         raise HTTPException(422, str(exc))
     except FileNotFoundError as exc:
@@ -145,7 +184,7 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
     if any((i.width, i.height) != (width, height) for _n, _s, i in infos):
         raise HTTPException(422, "mask and image sizes differ")
     if mask_exists:
-        mask_shape = np.load(mask_path, mmap_mode="r").shape
+        mask_shape = _npy_shape(mask_path)
         if tuple(mask_shape) != (height, width):
             raise HTTPException(422, "mask and image sizes differ")
 
@@ -156,6 +195,9 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
     if editable:
         journal = mask_path.parent / ".edits" / f"{mask_path.name}.cqj"
         roiset = _roiset_path(mask_path)
+        # What a RoiSet write cut off (a window closed mid-write) left beside it.
+        from cellquant.editor.roiset import sweep_temp_files
+        sweep_temp_files(roiset)
 
     response = PrepareResponse(
         width=width,
@@ -183,6 +225,7 @@ def prepare(session, condition: str, base_name: str, kind: Kind) -> PrepareRespo
                 display_max=info.display_max,
                 plane_min=info.plane_min,
                 plane_max=info.plane_max,
+                ready_from=info.ready_from,
             )
             for name, src, info in infos
         ],

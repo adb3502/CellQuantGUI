@@ -20,6 +20,7 @@ import {
 	type MemStats,
 	type OpenInfo,
 	type OpenRequest,
+	type PyramidEvent,
 	type SaveEvent,
 	type SaveStatus,
 	type TileBatch,
@@ -29,6 +30,7 @@ import {
 export const CELLS_EVENT = 'editor://cells';
 export const SAVE_EVENT = 'editor://save';
 export const JOURNAL_EVENT = 'editor://journal';
+export const PYRAMID_EVENT = 'editor://pyramid';
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	try {
@@ -38,9 +40,14 @@ async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 	}
 }
 
+/** The session each store this window opened belongs to, by handle. */
+const sessionOf = new Map<number, string>();
+
 /** Open (or re-open) one mask with its image. Returns before the cell scan finishes. */
-export function openImage(req: OpenRequest): Promise<OpenInfo> {
-	return call('editor_open', { req });
+export async function openImage(req: OpenRequest): Promise<OpenInfo> {
+	const info = await call<OpenInfo>('editor_open', { req });
+	sessionOf.set(info.handle, req.session_id);
+	return info;
 }
 
 export async function fetchTiles(handle: number, reqs: TileReq[]): Promise<TileBatch> {
@@ -65,11 +72,17 @@ export function idsInRect(handle: number, x0: number, y0: number, x1: number, y1
 }
 
 export function closeImage(handle: number): Promise<void> {
+	sessionOf.delete(handle);
 	return call('editor_close', { handle });
 }
 
 export function memStats(): Promise<MemStats> {
 	return call('editor_mem_stats', {});
+}
+
+/** Hear how far each store's image pyramids are built; callers ignore other handles. */
+export function onPyramidProgress(cb: (e: PyramidEvent) => void): Promise<UnlistenFn> {
+	return listen<PyramidEvent>(PYRAMID_EVENT, (e) => cb(e.payload));
 }
 
 /** Hear every store's cell-scan result; callers ignore other handles. */
@@ -97,6 +110,81 @@ export function edit(handle: number, op: EditOp): Promise<EditResult> {
  */
 export function runOp(handle: number, req: MenuOp): Promise<EditResult> {
 	return editCall('editor_run_op', { handle, req });
+}
+
+/** What an ROI import would do, before anything is applied (`editor_preview_import`). */
+export interface ImportPreview {
+	/** Names this preview for {@link importRois}. */
+	token: number;
+	mode: 'replace' | 'add';
+	/** The ROI file's name. */
+	file: string;
+	/** The summary in plain sentences. */
+	lines: string[];
+	summary: {
+		n_rois: number;
+		n_unchanged: number;
+		n_changed: number;
+		n_new: number;
+		n_removed: number;
+		n_losing: number;
+		n_skipped: number;
+		off_plane: number;
+		overlapped: number;
+		/** Of the redrawn cells, how many end up different from the current mask. */
+		changed_differ?: number;
+		/** Where the file came from, as far as the image's RoiSet sidecar tells. */
+		sidecar?: 'current' | 'earlier' | 'unknown' | '';
+	};
+}
+
+/**
+ * Step 1 of an ImageJ import (`.roi` or RoiSet `.zip`): what importing it as
+ * `replace` or `add` would do (cells that stay as they are, are redrawn, new,
+ * removed or lose pixels; ROIs left out and why). Nothing is applied. The
+ * path is checked by the desktop app before the engine reads the file.
+ */
+export function previewImport(handle: number, path: string, mode: 'replace' | 'add'): Promise<ImportPreview> {
+	return call('editor_preview_import', { handle, path, mode });
+}
+
+/**
+ * Step 2: apply the import previewed as `token`, as ONE undoable edit.
+ * Refused when the image or the file changed since the preview.
+ */
+export function importRois(handle: number, token: number): Promise<EditResult> {
+	return editCall('editor_import_rois', { handle, token });
+}
+
+/**
+ * Save, bring the RoiSet up to date and open the image with it in Fiji. The
+ * program is never named here: it is the one chosen with {@link chooseFiji}
+ * (kept by the desktop app per Windows user) or found in a usual install
+ * folder. Rejects `NotFound` when there is none, `Invalid` when the kept one
+ * may not be started.
+ */
+export function openInFiji(handle: number): Promise<void> {
+	return call('editor_open_in_fiji', { handle });
+}
+
+/** The program CellQuant starts as Fiji, as the desktop app keeps it. */
+export interface FijiStatus {
+	path: string | null;
+	/** `chosen` (in the dialog) or `found` (in a usual install folder). */
+	how: string | null;
+}
+
+/**
+ * Let the person choose Fiji's program in the native file dialog, which the
+ * desktop app opens itself, checks and keeps. `null` when cancelled.
+ */
+export function chooseFiji(): Promise<FijiStatus | null> {
+	return call('editor_choose_fiji', {});
+}
+
+/** The kept choice of Fiji (nothing is checked or started). */
+export function fijiStatus(): Promise<FijiStatus> {
+	return call('editor_fiji_status', {});
 }
 
 /**
@@ -145,18 +233,31 @@ export async function hasUnsaved(): Promise<boolean> {
 }
 
 /**
- * The session changed or closed: save every store that can be saved, then
- * close them all. What does not save stays in its journal for the next open.
+ * The session `sessionId` was left (another opened, or none): save every
+ * store that can be saved, then give up exactly that session's stores
+ * (`editor_close_session`), saved or not. A store the canvas opened meanwhile
+ * under the new session is not touched. What does not save stays in its
+ * journal for the next open.
  */
-export async function closeAll(): Promise<FlushReport> {
+export async function closeAll(sessionId: string): Promise<FlushReport> {
 	if (!isDesktop()) return { saved: 0, failed: [] };
 	let report: FlushReport = { saved: 0, failed: [] };
 	try {
 		report = await flushAll();
 	} finally {
-		await call<void>('editor_close_all', {}).catch(() => {});
+		for (const [h, s] of sessionOf) if (s === sessionId) sessionOf.delete(h);
+		await call<void>('editor_close_session', { sessionId }).catch(() => {});
 	}
 	return report;
+}
+
+/**
+ * "Undo recovered edits": take back, in one step, every edit the journal
+ * replayed when the image was opened (until the next edit). Resolves how many.
+ */
+export async function undoRecovery(handle: number): Promise<number> {
+	if (!isDesktop()) return 0;
+	return call('editor_undo_recovery', { handle });
 }
 
 /** Hear when a store's journal stops working: its edits are no longer protected against a crash. */

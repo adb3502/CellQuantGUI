@@ -52,8 +52,11 @@ class TestFailureRecordedWithoutListener:
 
         task_id = queue.submit("sess-tb", "segmentation", boom)
         task = _wait(queue, task_id)
-        assert task.error, "traceback must be retained for the user"
+        assert task.error, "the reason must be retained for the user"
         assert "null bytes" in task.error
+        # The traceback is kept for the log and the assistant, never shown on a screen.
+        assert "Traceback" not in task.error
+        assert task.trace and "Traceback" in task.trace and "null bytes" in task.trace
 
     def test_message_carries_the_reason(self):
         queue = TaskQueue(max_workers=1)

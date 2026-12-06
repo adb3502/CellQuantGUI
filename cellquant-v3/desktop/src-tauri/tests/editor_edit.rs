@@ -942,6 +942,29 @@ fn history_survives_close_and_reopen() {
 }
 
 #[test]
+fn undo_history_memory_is_counted_and_kept_for_a_closed_image() {
+    let dir = spaced_dir("cq edit history bytes ");
+    let mask = dir.path().join("A1_masks.npy");
+    let original = three_cells();
+    write_mask(&mask, "<u2", 600, 300, &original.px);
+    let (host, h, _) = open_ready(&mask, 600, 300, 1 << 30);
+    assert_eq!(host.mem_stats().history_bytes, 0);
+    host.edit(h, &delete(&[2])).unwrap();
+    let held = host.mem_stats().history_bytes;
+    assert!(held > 0, "the edit's diffs are counted");
+    host.undo(h).unwrap();
+    assert_eq!(host.mem_stats().history_bytes, held, "undo moves the entry, it does not copy it");
+    // Clean: the store goes on close, its history stays for a reopen (within the cache's limits).
+    host.close(h).unwrap();
+    assert!(host.store(h).is_err());
+    assert_eq!(host.mem_stats().history_bytes, held);
+    // No step was let go: "Nothing to undo" says just that.
+    let h2 = host.open(request("A1", false)).unwrap().handle;
+    host.store(h2).unwrap().stats.wait_ready().unwrap();
+    assert_eq!(host.undo(h2).unwrap().meta.message.as_deref(), Some("Nothing to undo"));
+}
+
+#[test]
 fn history_dropped_when_mask_changed_on_disk() {
     let dir = spaced_dir("cq edit changed ");
     let mask = dir.path().join("A1_masks.npy");

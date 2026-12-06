@@ -27,19 +27,21 @@ dependencies = [
     "scikit-image>=0.22",
     "scipy>=1.12",
     "Pillow>=10.2",
+    "openpyxl>=3.1",  # the Excel export (pandas' xlsx writer)
 ]
 
 [project.optional-dependencies]
 gpu = ["cellpose>=3.0", "torch>=2.1"]
 tracking = ["trackastra>=0.1"]
-napari = ["napari>=0.4.19", "pyqt5>=5.15"]
 nellie = ["nellie>=1.0"]
+# The AI assistant's production provider (imported only when an API key is configured).
+ai = ["anthropic>=2.16,<3"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "httpx>=0.26",
 ]
-all = ["cellquant[gpu,tracking,napari,nellie]"]
+all = ["cellquant[gpu,tracking,nellie,ai]"]
 
 [project.scripts]
 cellquant = "cellquant.cli:main"
@@ -50,5 +52,9 @@ packages = ["src/cellquant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-markers = ["slow: needs the built desktop engine (dist/engine); run with `-m slow`"]
-addopts = "-m 'not slow'"
+markers = [
+    "slow: needs the built desktop engine (dist/engine); run with `-m slow`",
+    "ai_live: calls a real model (CELLQUANT_AI_LIVE=cli|api); run with `-m ai_live`",
+    "perf: editor performance run against the built app (CELLQUANT_PERF=1)",
+]
+addopts = "-m 'not slow and not ai_live'"

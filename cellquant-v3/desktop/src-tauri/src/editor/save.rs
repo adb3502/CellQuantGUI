@@ -75,6 +75,9 @@ pub struct SaveEvent {
     pub message: Option<String>,
     /// When the store last saved.
     pub saved_at: Option<String>,
+    /// While saving: the percentage of the file written (100: written, the engine is committing it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
 }
 
 /// What [`EditorHost::save`] reports.
@@ -123,6 +126,11 @@ pub(crate) struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// A save conflict waits for the person (overwrite or discard).
+    pub(crate) fn in_conflict(&self) -> bool {
+        self.conflict
+    }
+
     pub(crate) fn new(fingerprint: Option<Fingerprint>) -> SaveSlot {
         SaveSlot {
             state: SaveState::Clean,
@@ -365,6 +373,11 @@ fn encode(dtype: LabelDtype, values: &[u32], out: &mut Vec<u8>) -> Result<(), Ed
 /// snapshot's `base` before and after each read, so the file written is never
 /// part old mask, part new. If the mask changed, this fails with `Conflict`.
 pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorError> {
+    write_npy_with(snapshot, path, &mut |_, _| {})
+}
+
+/// [`write_npy`], calling `progress(rows written, rows)` after each row of tiles.
+pub fn write_npy_with(snapshot: &StoreSnapshot, path: &Path, progress: &mut dyn FnMut(u32, u32)) -> Result<(), EditorError> {
     let (width, height) = (snapshot.width, snapshot.height);
     let dtype = output_dtype(snapshot.dtype, snapshot.max_id);
     let file = create_exclusive(path)?;
@@ -417,6 +430,7 @@ pub fn write_npy(snapshot: &StoreSnapshot, path: &Path) -> Result<(), EditorErro
         }
         encode(dtype, band, &mut bytes)?;
         out.write_all(&bytes)?;
+        progress(ty + 1, snapshot.rows);
     }
     out.flush()?;
     drop(out);
@@ -462,6 +476,7 @@ impl Store {
             state: slot.state,
             message: slot.message.clone(),
             saved_at: slot.saved_at.clone(),
+            progress: None,
         })
         .expect("a save event serialises")
     }
@@ -474,6 +489,18 @@ impl Store {
 impl EditorHost {
     fn emit_save(&self, store: &Store, slot: &SaveSlot) {
         (self.0.events)(SAVE_EVENT, store.event(slot));
+    }
+
+    /// How far the running save is (a large mask takes seconds): a saving event with `progress`.
+    fn emit_progress(&self, store: &Store, percent: u8) {
+        let slot = store.slot();
+        if slot.state != SaveState::Saving {
+            return;
+        }
+        let mut event = store.event(&slot);
+        drop(slot);
+        event["progress"] = percent.into();
+        (self.0.events)(SAVE_EVENT, event);
     }
 
     fn now(&self) -> Instant {
@@ -603,7 +630,8 @@ impl EditorHost {
         // The journal keeps only what the file does not hold (and deletes the
         // copies of the old base it kept).
         if let Some(journal) = store.journal() {
-            if let Err(e) = journal.committed(committed.fingerprint, snapshot.journal_pos) {
+            let live = super::journal::Live::new(store, &history);
+            if let Err(e) = journal.committed(committed.fingerprint, snapshot.journal_pos, &live) {
                 self.journal_failed(store, &journal, &e);
             }
         }
@@ -677,19 +705,41 @@ impl EditorHost {
             .ok_or_else(|| EditorError::Invalid("the mask's file name is not valid text".into()))?
             .to_string();
         let outcome = (|| {
-            write_npy(snapshot, &tmp).map_err(|e| match e {
+            // Every 5 % written, and when the file is complete (the engine's commit follows).
+            let mut shown = 0u8;
+            let mut progress = |done: u32, rows: u32| {
+                let percent = (u64::from(done) * 100 / u64::from(rows.max(1))) as u8;
+                if percent >= shown.saturating_add(5) || done == rows {
+                    shown = percent;
+                    self.emit_progress(store, percent);
+                }
+            };
+            write_npy_with(snapshot, &tmp, &mut progress).map_err(|e| match e {
                 EditorError::Conflict(_) if force => EditorError::Conflict(CANNOT_KEEP.into()),
                 e => e,
             })?;
             // What was written: `os.replace` keeps size and mtime, so the mask
             // has exactly this fingerprint if the engine committed it.
             let written = super::labels::fingerprint_of(&tmp)?;
+            // A store given up (its session closed) never commits again: the
+            // image's journal may be another session's by now.
+            if store.closed.load(Ordering::SeqCst) {
+                return Err(EditorError::NotFound("this image was closed".into()));
+            }
             // If the app dies after the replace and before the journal is
             // rewritten, this tells recovery which records the mask holds.
             if let (Some(journal), Some(w)) = (store.journal(), written) {
-                if let Err(e) = journal.append_saving(w, snapshot.journal_pos) {
-                    self.journal_failed(store, &journal, &e);
+                match journal.append_saving(w, snapshot.journal_pos) {
+                    Err(EditorError::NotFound(m)) => return Err(EditorError::NotFound(m)), // given up meanwhile
+                    Err(e) => self.journal_failed(store, &journal, &e),
+                    Ok(()) => {}
                 }
+            }
+            // Given up between the check above and the marker (`abandon` sets
+            // `closed` before it takes the journal away): no commit. A marker
+            // written for a file that never lands is ignored by recovery.
+            if store.closed.load(Ordering::SeqCst) {
+                return Err(EditorError::NotFound(super::journal::CLOSED_MID_SAVE.into()));
             }
             store.labels.begin_commit();
             let _window = CommitWindow(&store.labels);
@@ -892,8 +942,11 @@ fn ensure_base_copy(store: &Arc<Store>) {
     let spawned = std::thread::Builder::new().name("editor base copy".into()).spawn(move || {
         let store = copier;
         let made = base_copy::make_copy(&source, &store.prepared.staged_dir);
-        let open = !store.closed.load(Ordering::SeqCst);
         let mut state = store.base_copy();
+        // Read under the copy's lock: a close sets `closed` before it takes this lock to drop the
+        // copy and remove the journal, so a copy is either recorded before the journal goes or not
+        // at all (recorded after, it would start a new journal for an image with nothing unsaved).
+        let open = !store.closed.load(Ordering::SeqCst);
         let moved_on = match made {
             // Still the store's base, and the store still open: keep it.
             Ok(copy) if open && store.labels.fingerprint() == Some(copy.base) => {

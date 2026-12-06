@@ -47,9 +47,6 @@ class Session:
     dark_master: Optional[np.ndarray] = None
     flat_norm: Optional[np.ndarray] = None
 
-    # Edit history (undo system) — initialized lazily
-    _edit_history: Optional[any] = field(default=None, repr=False)
-
     # Training data collector — initialized lazily
     _training_collector: Optional[any] = field(default=None, repr=False)
 
@@ -69,14 +66,6 @@ class Session:
 
     # SA-beta-gal analytics
     sabetagal_df: Optional[pd.DataFrame] = None
-
-    @property
-    def edit_history(self):
-        """Lazy-init edit history."""
-        if self._edit_history is None:
-            from cellquant.core.segmentation.edit_history import EditHistory
-            self._edit_history = EditHistory(self.directory)
-        return self._edit_history
 
     @property
     def training_collector(self):
@@ -110,11 +99,6 @@ class Session:
 
     def get_render_dir(self, condition: str, base_name: str) -> Path:
         p = self.cache_root / "renders" / condition / base_name
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-
-    def get_tile_dir(self, condition: str, base_name: str, channel: str) -> Path:
-        p = self.cache_root / "tiles" / condition / base_name / channel
         p.mkdir(parents=True, exist_ok=True)
         return p
 
@@ -164,12 +148,17 @@ class Session:
             json.dump(state, f, indent=2)
 
     def save_results(self):
-        """Save results DataFrame as Parquet and update the live CSV."""
+        """Save results DataFrame as Parquet and update the live CSV.
+
+        Each file is replaced in one step (an exclusively created temp file,
+        then ``os.replace``): another window reading the results meanwhile
+        sees the old table or the new one, never part of each."""
         if self.results_df is not None and len(self.results_df) > 0:
-            self.results_df.to_parquet(self.get_results_path(), index=False)
+            from cellquant.tasks.frames import parquet_bytes, write_bytes_atomically
+            write_bytes_atomically(self.get_results_path(), parquet_bytes(self.results_df))
             # Also keep a live CSV so users can open it without triggering an export
             csv_path = self.directory / "results" / "cellquant_results.csv"
-            self.results_df.to_csv(csv_path, index=False)
+            write_bytes_atomically(csv_path, self.results_df.to_csv(index=False).encode("utf-8"))
 
     def load_results(self) -> Optional[pd.DataFrame]:
         """Load results from Parquet if available, falling back to nellie standalone CSV."""

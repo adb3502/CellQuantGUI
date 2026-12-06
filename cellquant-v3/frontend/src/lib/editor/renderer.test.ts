@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultDisplay } from './display';
 import type { OpenInfo, Tile } from './protocol';
-import { EditorRenderer } from './renderer';
+import { EditorRenderer, UPLOAD_BUDGET_BYTES } from './renderer';
 import { tileKey } from './tilecache';
 
 /**
@@ -46,7 +46,7 @@ const info: OpenInfo = {
 	height: 100,
 	tile: 512,
 	levels: 1,
-	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20 }],
+	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 0 }],
 	editable: true,
 	view_only_reason: null,
 	available_kinds: ['cell'],
@@ -141,5 +141,62 @@ describe('EditorRenderer context loss', () => {
 		const lost = new Event('webglcontextlost', { cancelable: true });
 		canvas.dispatchEvent(lost);
 		expect(lost.defaultPrevented).toBe(false);
+	});
+});
+
+describe('EditorRenderer upload budget', () => {
+	it('uploads at most the budget per frame (the coarsest level always) and asks for more frames until done', () => {
+		const { gl, log } = fakeGl();
+		const r = new EditorRenderer(canvasWith(gl));
+		const big: OpenInfo = { ...info, width: 2048, height: 2048, levels: 3 };
+		const source = new Map<string, Tile>();
+		const tile = (level: number, tx: number, ty: number, w = 512): Tile => ({
+			layer: 1, level, tx, ty, w, h: w, apron: 0, data: new Uint16Array(w * w)
+		});
+		for (let ty = 0; ty < 4; ty++) for (let tx = 0; tx < 4; tx++) source.set(tileKey(1, 0, tx, ty), tile(0, tx, ty));
+		source.set(tileKey(1, 2, 0, 0), tile(2, 0, 0));
+		r.setTileSource((k) => source.get(k));
+		r.setImage(big);
+		r.setDisplay(defaultDisplay(big));
+		const v = { cx: 1024, cy: 1024, zoom: 1, width: 2048, height: 2048 }; // all 16 level-0 tiles in view
+		const tiles = new Set([...source.values()].map((t) => t.data));
+		const uploads = () => log.filter(([name, args]) => name === 'texImage2D' && tiles.has(args[8] as Uint16Array)).length;
+		const perTile = 512 * 512 * 2;
+		const counts: number[] = [];
+		let frames = 0;
+		do {
+			const before = uploads();
+			r.draw(v);
+			counts.push(uploads() - before);
+		} while (r.uploadsDeferred && ++frames < 50);
+		expect(r.uploadsDeferred).toBe(false);
+		for (const n of counts) expect(n * perTile).toBeLessThanOrEqual(UPLOAD_BUDGET_BYTES + perTile); // + the coarsest
+		for (let ty = 0; ty < 4; ty++) for (let tx = 0; tx < 4; tx++) expect(r.has(tileKey(1, 0, tx, ty))).toBe(true);
+		expect(counts.length).toBeGreaterThan(1);
+		expect(r.has(tileKey(1, 2, 0, 0))).toBe(true); // drawn in the waiting tiles' place from the first frame
+	});
+});
+
+describe('EditorRenderer upload budget, large tiles', () => {
+	it('a tile larger than the budget still goes up, one a frame, and the draw completes', () => {
+		const { gl } = fakeGl();
+		const r = new EditorRenderer(canvasWith(gl));
+		const big: OpenInfo = { ...info, width: 1024, height: 1024, levels: 2 };
+		const side = Math.ceil(Math.sqrt(UPLOAD_BUDGET_BYTES / 2)) + 64; // u16: more bytes than the budget
+		const tile = (level: number, tx: number, ty: number): Tile => ({
+			layer: 1, level, tx, ty, w: side, h: side, apron: 0, data: new Uint16Array(side * side)
+		});
+		const source = new Map<string, Tile>();
+		for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) source.set(tileKey(1, 0, tx, ty), tile(0, tx, ty));
+		source.set(tileKey(1, 1, 0, 0), tile(1, 0, 0));
+		r.setTileSource((k) => source.get(k));
+		r.setImage(big);
+		r.setDisplay(defaultDisplay(big));
+		const v = { cx: 512, cy: 512, zoom: 1, width: 1024, height: 1024 };
+		let frames = 0;
+		do r.draw(v);
+		while (r.uploadsDeferred && ++frames < 20);
+		expect(frames).toBeLessThan(20);
+		for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) expect(r.has(tileKey(1, 0, tx, ty))).toBe(true);
 	});
 });

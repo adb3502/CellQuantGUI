@@ -2,10 +2,12 @@
 	import { goto } from '$app/navigation';
 	import { login, getMe, getSetupStatus, setupAdmin, importDb, apiErrorMessage } from '$api/client';
 	import { setToken, clearAuth, authUser } from '$stores/auth';
-	import { theme } from '$stores/ui';
 	import { engine, isDesktop } from '$api/base';
 	import { pickFile } from '$lib/desktop';
-	import { Microscope } from 'lucide-svelte';
+	import { markShell } from '$lib/shell/perf';
+	import PlateLayout from '$lib/art/PlateLayout.svelte';
+	import { PLATES } from '$lib/art/catalog';
+	import { bootDrawn } from '$lib/art/boot';
 
 	const MIN_PASSWORD = 8;
 
@@ -30,6 +32,14 @@
 
 	const desktop = isDesktop();
 	let ready = $derived($engine.state === 'Ready');
+
+	// The form is usable once the engine is Ready and the setup check has answered.
+	let usableMarked = false;
+	$effect(() => {
+		if (usableMarked || !ready || !statusChecked) return;
+		usableMarked = true;
+		markShell('login-usable');
+	});
 
 	$effect(() => {
 		if (!ready || asked) return;
@@ -136,31 +146,25 @@
 	<title>CellQuant — Sign In</title>
 </svelte:head>
 
-<div class="login-page">
+<!-- The sign-in plate: the launch micrograph, its outlines finished once the engine is Ready. -->
+<PlateLayout id={PLATES.launch} motif={ready ? 'static' : 'progress'} progress={$bootDrawn} data-testid="login-page">
 	<div class="login-card">
-		<div class="login-brand">
-			<div class="brand-icon">
-				<Microscope size={32} />
-			</div>
-			<h1 class="brand-title font-display">CellQuant</h1>
-			<p class="brand-sub font-ui">High-throughput cell quantification</p>
-		</div>
 
 		{#if needsSetup}
 			<form class="login-form" onsubmit={handleSetup}>
-				<h2 class="form-title font-ui">Create the administrator account</h2>
+				<h2 class="form-title">Create the administrator account</h2>
 				{#if notice}
-					<div class="login-notice font-ui" role="status">{notice}</div>
+					<div class="login-notice" role="status">{notice}</div>
 				{/if}
 				{#if error}
-					<div class="login-error font-ui" role="alert">{error}</div>
+					<div class="login-error" role="alert">{error}</div>
 				{/if}
 
 				<div class="field">
-					<label class="field-label font-ui" for="username">Username</label>
+					<label class="field-label" for="username">Username</label>
 					<input
 						id="username"
-						class="field-input font-ui"
+						class="field-input"
 						type="text"
 						bind:value={username}
 						autocomplete="username"
@@ -171,10 +175,10 @@
 				</div>
 
 				<div class="field">
-					<label class="field-label font-ui" for="email">Email</label>
+					<label class="field-label" for="email">Email</label>
 					<input
 						id="email"
-						class="field-input font-ui"
+						class="field-input"
 						type="email"
 						bind:value={email}
 						autocomplete="email"
@@ -185,10 +189,10 @@
 				</div>
 
 				<div class="field">
-					<label class="field-label font-ui" for="password">Password</label>
+					<label class="field-label" for="password">Password</label>
 					<input
 						id="password"
-						class="field-input font-ui"
+						class="field-input"
 						type="password"
 						bind:value={password}
 						autocomplete="new-password"
@@ -199,10 +203,10 @@
 				</div>
 
 				<div class="field">
-					<label class="field-label font-ui" for="confirm">Confirm password</label>
+					<label class="field-label" for="confirm">Confirm password</label>
 					<input
 						id="confirm"
-						class="field-input font-ui"
+						class="field-input"
 						type="password"
 						bind:value={confirm}
 						autocomplete="new-password"
@@ -212,13 +216,13 @@
 					/>
 				</div>
 
-				<button class="login-btn font-ui" type="submit" disabled={submitting || !ready}>
+				<button class="login-btn" type="submit" disabled={submitting || !ready}>
 					{submitting ? 'Creating…' : 'Create account'}
 				</button>
 
 				{#if desktop}
 					<button
-						class="link-btn font-ui"
+						class="link-btn"
 						type="button"
 						onclick={handleImport}
 						disabled={submitting || importing || !ready}
@@ -230,28 +234,29 @@
 		{:else}
 			{#if notRemembered}
 				<div class="login-form">
-					<div class="login-error font-ui" role="alert">
+					<div class="login-error" role="alert">
 						You are signed in, but this sign-in could not be remembered on this Windows account.
 						You will need to sign in again next time.
 					</div>
-					<button class="login-btn font-ui" type="button" onclick={() => goto('/experiment')}>
+					<button class="login-btn" type="button" onclick={() => goto('/experiment')}>
 						Continue
 					</button>
 				</div>
 			{:else}
-			<form class="login-form" onsubmit={handleSignIn}>
+			<form class="login-form" onsubmit={handleSignIn} aria-busy={!ready}>
+				<h2 class="form-title">Sign in</h2>
 				{#if notice}
-					<div class="login-notice font-ui" role="status">{notice}</div>
+					<div class="login-notice" role="status">{notice}</div>
 				{/if}
 				{#if error}
-					<div class="login-error font-ui" role="alert">{error}</div>
+					<div class="login-error" role="alert">{error}</div>
 				{/if}
 
 				<div class="field">
-					<label class="field-label font-ui" for="username">Username</label>
+					<label class="field-label" for="username">Username</label>
 					<input
 						id="username"
-						class="field-input font-ui"
+						class="field-input"
 						type="text"
 						bind:value={username}
 						autocomplete="username"
@@ -262,10 +267,10 @@
 				</div>
 
 				<div class="field">
-					<label class="field-label font-ui" for="password">Password</label>
+					<label class="field-label" for="password">Password</label>
 					<input
 						id="password"
-						class="field-input font-ui"
+						class="field-input"
 						type="password"
 						bind:value={password}
 						autocomplete="current-password"
@@ -277,23 +282,23 @@
 
 				{#if desktop}
 					<div class="remember">
-						<label class="remember-row font-ui" for="remember">
+						<label class="remember-row" for="remember">
 							<input id="remember" type="checkbox" bind:checked={remember} disabled={submitting} />
 							Stay signed in on this Windows account
 						</label>
-						<p class="remember-help font-ui">Leave off if other people use this Windows account.</p>
+						<p class="remember-help">Leave off if other people use this Windows account.</p>
 					</div>
 				{/if}
 
 				{#if statusFailed}
-					<div class="login-error font-ui" role="alert">
+					<div class="login-error" role="alert">
 						Could not check this installation.
-						<button class="link-btn font-ui" type="button" onclick={refreshSetupStatus}>Try again</button>
+						<button class="link-btn" type="button" onclick={refreshSetupStatus}>Try again</button>
 					</div>
 				{/if}
 
 				<button
-					class="login-btn font-ui"
+					class="login-btn"
 					type="submit"
 					disabled={submitting || !ready || !statusChecked}
 				>
@@ -303,241 +308,125 @@
 			{/if}
 		{/if}
 
-		<div class="login-footer font-mono">v3.0.0</div>
+		{#if !ready}
+			<p class="starting" aria-hidden="true">Starting the analysis engine…</p>
+		{/if}
 	</div>
-
-	<button
-		class="theme-toggle-login"
-		onclick={() => theme.toggle()}
-		aria-label="Toggle theme"
-		title="Toggle light/dark"
-	>
-		{#if $theme === 'dark'}☀{:else}◑{/if}
-	</button>
-</div>
+</PlateLayout>
 
 <style>
-	.login-page {
-		min-height: 100vh;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		background: var(--bg);
-		padding: 24px;
-		position: relative;
-	}
-
+	/* The form sits in the plate's ruled column (PlateLayout); no card of its own. */
 	.login-card {
-		width: 100%;
-		max-width: 380px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-card);
-		padding: 40px 36px 28px;
 		display: flex;
 		flex-direction: column;
-		gap: 28px;
 	}
-
-	:global(.dark) .login-card {
-		box-shadow: none;
-		border-color: var(--border-strong);
-	}
-
-	.login-brand {
-		text-align: center;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.brand-icon {
-		color: var(--accent);
-		margin-bottom: 4px;
-	}
-
-	.brand-title {
-		font-size: 26px;
-		font-weight: 700;
-		color: var(--accent);
-		margin: 0;
-	}
-
-	:global(.dark) .brand-title {
-		font-weight: 400;
-		font-size: 22px;
-	}
-
-	.brand-sub {
-		font-size: 12px;
-		color: var(--text-muted);
-		margin: 0;
-		font-style: italic;
-	}
-
-	:global(.dark) .brand-sub {
-		font-style: normal;
-	}
-
 	.login-form {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: var(--cq-s5);
 	}
-
 	.form-title {
-		color: var(--text);
-		font-size: 15px;
+		margin: 0 0 var(--cq-s2);
+		font-size: var(--cq-fs-lg);
 		font-weight: 600;
-		margin: 0;
+		color: var(--cq-ink);
 	}
-
+	.login-notice,
+	.login-error {
+		padding: var(--cq-s4) var(--cq-s5);
+		border-radius: var(--cq-r-md);
+		font-size: var(--cq-fs-base);
+		line-height: 1.4;
+	}
 	.login-notice {
-		background: var(--success-soft);
-		border: 1px solid var(--success);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 13px;
-		padding: 10px 14px;
+		background: var(--cq-sel-soft);
+		color: var(--cq-ink);
 	}
-
+	.login-error {
+		background: var(--cq-bad-soft);
+		color: var(--cq-bad);
+	}
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: var(--cq-s2);
+	}
+	.field-label {
+		color: var(--cq-muted);
+		font-size: var(--cq-fs-base);
+	}
+	.field-input {
+		height: 26px;
+		padding: 0 var(--cq-s4);
+		background: var(--cq-p0);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-sm);
+		color: var(--cq-ink);
+		font-size: var(--cq-fs-md);
+	}
+	.field-input::placeholder {
+		color: var(--cq-faint-aa);
+	}
+	.field-input:focus-visible {
+		border-color: var(--cq-sel);
+		outline-offset: 0;
+	}
+	.field-input:disabled {
+		color: var(--cq-faint);
+	}
 	.remember {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 	}
-
 	.remember-row {
-		align-items: center;
-		color: var(--text);
-		cursor: pointer;
 		display: flex;
-		font-size: 13px;
-		gap: 8px;
+		align-items: center;
+		gap: var(--cq-s3);
+		color: var(--cq-ink);
+		user-select: none;
 	}
-
+	.remember-row input {
+		accent-color: var(--cq-accent);
+	}
 	.remember-help {
-		color: var(--text-muted);
-		font-size: 12px;
-		margin: 0 0 0 24px;
+		margin: 0 0 0 19px;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-xs);
 	}
-
-	.link-btn {
-		background: none;
-		border: none;
-		color: var(--accent);
-		cursor: pointer;
-		font-size: 13px;
-		padding: 4px 0;
-		text-decoration: underline;
-	}
-
-	.link-btn:disabled {
-		cursor: not-allowed;
-		opacity: 0.55;
-	}
-
-	.login-error {
-		background: var(--error-soft);
-		border: 1px solid var(--error);
-		border-radius: var(--radius-sm);
-		color: var(--error);
-		font-size: 13px;
-		padding: 10px 14px;
-	}
-
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-
-	.field-label {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--text-muted);
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-	}
-
-	.field-input {
-		background: var(--bg-sunken);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-size: 14px;
-		padding: 10px 12px;
-		transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-		outline: none;
-		width: 100%;
-	}
-
-	.field-input:focus {
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px var(--accent-soft);
-	}
-
-	.field-input::placeholder {
-		color: var(--text-faint);
-	}
-
-	.field-input:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-
 	.login-btn {
-		background: var(--accent);
-		border: none;
-		border-radius: var(--radius-sm);
-		color: #fff;
-		cursor: pointer;
-		font-size: 14px;
+		height: 28px;
+		margin-top: var(--cq-s2);
+		border: 0;
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-accent);
+		color: var(--cq-on-accent);
 		font-weight: 600;
-		letter-spacing: 0.02em;
-		margin-top: 4px;
-		padding: 11px 0;
-		transition: background var(--transition-fast), opacity var(--transition-fast);
-		width: 100%;
+		font-size: var(--cq-fs-md);
+		cursor: default;
 	}
-
 	.login-btn:hover:not(:disabled) {
-		background: var(--accent-hover);
+		background: color-mix(in srgb, var(--cq-accent), var(--cq-ink) 14%);
 	}
-
 	.login-btn:disabled {
-		opacity: 0.55;
-		cursor: not-allowed;
+		opacity: 0.5;
 	}
-
-	.login-footer {
-		text-align: center;
-		font-size: 10px;
-		color: var(--text-faint);
+	.link-btn {
+		align-self: flex-start;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--cq-sel);
+		font-size: var(--cq-fs-base);
+		text-decoration: underline;
+		cursor: default;
 	}
-
-	.theme-toggle-login {
-		position: fixed;
-		top: 16px;
-		right: 20px;
-		background: var(--bg-elevated);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-pill);
-		color: var(--text-muted);
-		cursor: pointer;
-		font-size: 16px;
-		height: 34px;
-		width: 34px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		transition: all var(--transition-fast);
+	.link-btn:disabled {
+		color: var(--cq-faint);
 	}
-
-	.theme-toggle-login:hover {
-		background: var(--accent-soft);
-		color: var(--accent);
+	.starting {
+		margin: var(--cq-s5) 0 0;
+		color: var(--cq-faint-aa);
+		font-size: var(--cq-fs-base);
 	}
 </style>

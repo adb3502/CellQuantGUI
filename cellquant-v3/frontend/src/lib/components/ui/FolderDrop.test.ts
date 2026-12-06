@@ -92,21 +92,22 @@ describe('FolderDrop', () => {
 	});
 
 	it('asks first while an analysis is running, and only opens on confirmation', () => {
+		// The confirmation renders in the top-level dialog layer, not inside the drop target.
 		quantRunning.set(true);
 		drop.handler!('D:\\test dataset');
 		flushSync();
 		expect(gotoMock).not.toHaveBeenCalled();
-		expect(target.textContent).toContain('Open a different experiment?');
+		expect(document.body.textContent).toContain('Open a different experiment?');
 
-		const buttons = [...target.querySelectorAll('button')];
+		const buttons = [...document.querySelectorAll('button')];
 		buttons.find((b) => b.textContent?.includes('Keep working'))!.click();
 		flushSync();
 		expect(get(pendingScanFolder)).toBeNull();
-		expect(target.textContent).not.toContain('Open a different experiment?');
+		expect(document.body.textContent).not.toContain('Open a different experiment?');
 
 		drop.handler!('D:\\test dataset');
 		flushSync();
-		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Open folder'))!.click();
+		[...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Open folder'))!.click();
 		expect(get(pendingScanFolder)).toBe('D:\\test dataset');
 		expect(gotoMock).toHaveBeenCalledWith('/experiment');
 	});

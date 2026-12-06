@@ -64,8 +64,8 @@ export interface ChannelRole {
 	useForSegmentation: boolean;
 	quantify: boolean;
 	isMitochondrial: boolean;
-	isNuclearQuant: boolean;   // quantify nuclear channel (for nuclear intensity)
-	isCytoQuant: boolean;      // quantify cyto-only region (whole cell - nuclear)
+	isNuclearQuant: boolean;   // also measure this channel inside the nucleus ({marker}_Nuc_*)
+	isCytoQuant: boolean;      // also measure it in the cell outside the nucleus ({marker}_Cyto_*)
 	excluded: boolean;
 }
 
@@ -86,7 +86,8 @@ export interface SegmentationParams {
 	min_size: number;
 	channels: [number, number];
 	use_gpu: boolean;
-	batch_size: number;
+	/** No longer sent: it never changed how segmentation ran. Old saved settings may hold it. */
+	batch_size?: number;
 	skip_existing?: boolean;
 	custom_model_path?: string | null;
 	segmentation_suffixes?: string[] | null;
@@ -99,8 +100,10 @@ export interface SegmentationStatus {
 	message: string;
 	elapsed_seconds: number;
 	result?: { total_cells?: number; images_processed?: number };
-	/** Full traceback when status is 'error'. */
+	/** Why the task failed, one plain sentence, when status is 'error'. */
 	error?: string | null;
+	/** `gpu`: the GPU failed (the page offers the CPU); `memory`; or null. */
+	error_code?: string | null;
 }
 
 // ── Tracking ─────────────────────────────────────────────
@@ -139,6 +142,12 @@ export interface QCFilterParams {
 	max_eccentricity: number | null;
 	min_circularity: number | null;
 	max_aspect_ratio: number | null;
+	/** The checkboxes: a ticked filter applies at its value, whatever it is. */
+	use_area_iqr?: boolean;
+	use_solidity?: boolean;
+	use_eccentricity?: boolean;
+	use_circularity?: boolean;
+	use_aspect_ratio?: boolean;
 }
 
 export interface QuantificationParams {
@@ -150,6 +159,13 @@ export interface QuantificationParams {
 	negative_control_path?: string | null;
 	manual_background_value?: number | null;
 	outlier_threshold?: number;
+	/** The Segmentation page's "Use GPU" box: used by the nuclei pass of the mito correction. */
+	use_gpu?: boolean;
+	/** Markers also measured inside the nucleus / in the cytoplasm (channel table; need a nuclear channel). */
+	nuclear_quant_markers?: string[];
+	cyto_quant_markers?: string[];
+	/** Background away from every segmented object ('all_objects', what the app sends) or the kept cells only (omitted). */
+	background_scope?: 'all_objects' | 'kept_cells';
 }
 
 export interface ResultsPage {
@@ -159,6 +175,10 @@ export interface ResultsPage {
 	total_pages: number;
 	columns: string[];
 	data: Record<string, unknown>[];
+	/** With a view query: each row's position in the full table (a stable key), the rows before filtering, and the results' version. */
+	row_ids?: number[];
+	unfiltered_rows?: number;
+	version?: string;
 }
 
 export interface ResultsSummary {
@@ -188,6 +208,8 @@ export interface MaskStatusResponse {
 	is_complete: boolean;
 	has_results: boolean;
 	results_n_cells: number;
+	/** Some image set has a saved nucleus mask (never counted in `total_masks`). */
+	has_nuclear?: boolean;
 }
 
 // ── Progress / WebSocket ─────────────────────────────────
@@ -209,7 +231,10 @@ export interface ProgressMessage {
 	message?: string;
 	elapsed_seconds?: number;
 	data?: Record<string, unknown>;
+	/** Why the task failed: one plain sentence (the traceback stays in the engine log). */
 	error?: string;
+	/** `gpu`: the GPU failed (the page offers the CPU); `memory`; or null. */
+	error_code?: string | null;
 	logs?: string[];
 }
 
@@ -219,7 +244,10 @@ export interface ImageMetadata {
 	width: number;
 	height: number;
 	n_channels: number;
+	/** The pixel type stored in the file (the Inspector's bit depth). */
 	dtype: string;
+	/** The type CellQuant measures on: uint16 kept, anything else converted to float32. */
+	working_dtype?: string;
 	tile_levels: number;
 }
 
@@ -242,4 +270,26 @@ export interface CustomModelInfo {
 	n_training_images: number;
 	created_at: number;
 	final_loss?: number;
+}
+
+// ── System status (Studio Panels status area) ─────────────
+
+export type JobState = 'queued' | 'waiting_gpu' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface TaskStatusItem {
+	task_id: string;
+	session_id: string;
+	kind: string;
+	state: JobState;
+	progress: number | null;
+	message: string | null;
+	/** ISO time the job started working (after any GPU wait); null while queued. */
+	started_at: string | null;
+}
+
+export interface SystemStatus {
+	gpu: { name: string | null; available: boolean };
+	/** The login holding the GPU (any engine on this machine), or null. */
+	gpu_holder: string | null;
+	tasks: TaskStatusItem[];
 }

@@ -9,15 +9,21 @@
 		sessionId,
 		condition,
 		images = [],
+		current,
 		onSelect = () => {}
 	}: {
 		sessionId: string;
 		condition: string;
 		images?: string[];
+		/** The image open now, when the caller tracks it (it can change without a click: keyboard steps). */
+		current?: string | null;
 		onSelect?: (baseName: string) => void;
 	} = $props();
 
 	let selected = $state<string | null>(null);
+	$effect(() => {
+		if (current !== undefined) selected = current;
+	});
 </script>
 
 <div class="thumbnail-grid">
@@ -25,7 +31,7 @@
 		<button
 			class="thumb-card"
 			class:selected={selected === img}
-			onclick={() => { selected = img; onSelect(img); }}
+			onclick={() => { if (current === undefined) selected = img; onSelect(img); }}
 		>
 			<img
 				src={thumbnailUrl(sessionId, condition, img)}

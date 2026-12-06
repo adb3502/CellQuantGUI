@@ -1,30 +1,15 @@
-"""Mask viewing and editing endpoints."""
+"""Mask read endpoints: cell statistics and the rendered overlay.
 
-import io
+Mask edits go through the desktop editor (``api/routers/editor.py``)."""
+
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from cellquant.api.dependencies import get_session
-from cellquant.api.schemas.masks import (
-    DeleteCellRequest,
-    MergeCellsRequest,
-    AddCellPolygonRequest,
-    AddCellFloodRequest,
-    DilateCellsRequest,
-    ErodeCellsRequest,
-    SmoothRequest,
-    FillHolesRequest,
-    CleanSmallRequest,
-    MaskStatsResponse,
-    MaskEditResponse,
-)
+from cellquant.api.schemas.masks import MaskStatsResponse
 
 router = APIRouter(prefix="/masks", tags=["masks"])
-
-
-# ── Read endpoints ────────────────────────────────────────
 
 
 @router.get("/{session_id}/{condition}/{base_name}/stats", response_model=MaskStatsResponse)
@@ -54,73 +39,8 @@ async def get_mask_stats(session_id: str, condition: str, base_name: str):
     )
 
 
-@router.get("/{session_id}/{condition}/{base_name}/tiff")
-async def get_mask_tiff(session_id: str, condition: str, base_name: str):
-    """Serve the mask as a 16-bit TIFF for ImageJ.JS."""
-    import numpy as np
-    from PIL import Image
-
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    # Convert to 16-bit for ImageJ compatibility
-    mask_16 = masks.astype(np.uint16)
-    pil_img = Image.fromarray(mask_16)
-
-    buf = io.BytesIO()
-    pil_img.save(buf, format="TIFF")
-    buf.seek(0)
-
-    return StreamingResponse(
-        buf,
-        media_type="image/tiff",
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-@router.get("/{session_id}/{condition}/{base_name}/png")
-async def get_mask_png(session_id: str, condition: str, base_name: str):
-    """Serve the mask as a 16-bit PNG for ImageJ.JS."""
-    import numpy as np
-    from PIL import Image
-
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    mask_16 = masks.astype(np.uint16)
-    pil_img = Image.fromarray(mask_16)
-
-    buf = io.BytesIO()
-    pil_img.save(buf, format="PNG")
-    buf.seek(0)
-
-    return StreamingResponse(
-        buf,
-        media_type="image/png",
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-@router.put("/{session_id}/{condition}/{base_name}/tiff")
-async def put_mask_tiff(session_id: str, condition: str, base_name: str, request: Request):
-    """Upload an edited mask TIFF from ImageJ.JS."""
-    import numpy as np
-    from PIL import Image
-
-    session = get_session(session_id)
-    body = await request.body()
-    buf = io.BytesIO(body)
-    pil_img = Image.open(buf)
-    new_masks = np.array(pil_img).astype(np.int32)
-
-    _save_masks(session, condition, base_name, new_masks, "imagej_edit")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return {"success": True, "n_cells": n_cells}
-
-
 @router.get("/{session_id}/{condition}/{base_name}/render")
-async def render_mask_overlay(
+def render_mask_overlay(
     session_id: str,
     condition: str,
     base_name: str,
@@ -197,10 +117,11 @@ async def render_mask_overlay(
         pil_img = Image.fromarray(overlay, mode="RGB")
         if max(pil_img.size) > size:
             pil_img.thumbnail((size, size), Image.LANCZOS)
+        from cellquant.tiles.thumbnail import save_atomically
         if style == "outline":
-            pil_img.save(cache_path, "PNG")
+            save_atomically(pil_img, cache_path, "PNG")
         else:
-            pil_img.save(cache_path, "JPEG", quality=90)
+            save_atomically(pil_img, cache_path, "JPEG", quality=90)
 
     media_type = "image/png" if style == "outline" else "image/jpeg"
     return FileResponse(
@@ -208,200 +129,6 @@ async def render_mask_overlay(
         media_type=media_type,
         headers={"Cache-Control": "public, max-age=60"},
     )
-
-
-@router.get("/{session_id}/{condition}/{base_name}/tile/{level}/{col}_{row}.png")
-async def get_mask_tile(
-    session_id: str, condition: str, base_name: str, level: int, col: int, row: int
-):
-    """Serve a mask overlay tile (RGBA PNG)."""
-    # OpenLayers may send negative y coords; convert to positive row index
-    if row < 0:
-        row = -(row + 1)
-    session = get_session(session_id)
-    tile_dir = session.get_tile_dir(condition, base_name, "_mask")
-    tile_path = tile_dir / str(level) / f"{col}_{row}.png"
-
-    if not tile_path.exists():
-        masks = _get_masks(session, condition, base_name)
-        from cellquant.tiles.converter import generate_mask_tiles
-        generate_mask_tiles(masks, tile_dir)
-
-    if tile_path.exists():
-        return FileResponse(tile_path, media_type="image/png")
-    raise HTTPException(404, "Mask tile not found")
-
-
-@router.get("/{session_id}/{condition}/{base_name}/cell-at/{row}/{col}")
-async def get_cell_at(session_id: str, condition: str, base_name: str, row: int, col: int):
-    """Get cell ID at a given pixel coordinate."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    if 0 <= row < masks.shape[0] and 0 <= col < masks.shape[1]:
-        cell_id = int(masks[row, col])
-        return {"cell_id": cell_id}
-    return {"cell_id": 0}
-
-
-# ── Edit endpoints ────────────────────────────────────────
-
-
-@router.put("/{session_id}/{condition}/{base_name}/delete-cell", response_model=MaskEditResponse)
-async def delete_cell(session_id: str, condition: str, base_name: str, req: DeleteCellRequest):
-    """Delete a cell from the mask."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import remove_cell
-    import numpy as np
-
-    new_masks = remove_cell(masks, req.cell_id)
-    _save_masks(session, condition, base_name, new_masks, "delete_cell")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/merge-cells", response_model=MaskEditResponse)
-async def merge_cells(session_id: str, condition: str, base_name: str, req: MergeCellsRequest):
-    """Merge multiple cells into one."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import merge_cells as merge_fn
-    import numpy as np
-
-    new_masks = merge_fn(masks, req.cell_ids)
-    _save_masks(session, condition, base_name, new_masks, "merge_cells")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/add-cell", response_model=MaskEditResponse)
-async def add_cell(session_id: str, condition: str, base_name: str, req: AddCellPolygonRequest):
-    """Add a new cell from polygon coordinates."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import add_cell as add_cell_fn
-    import numpy as np
-
-    coords = np.array(req.polygon_coords)
-    new_masks = add_cell_fn(masks, coords, overwrite_existing=req.overwrite)
-    _save_masks(session, condition, base_name, new_masks, "add_cell")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/add-cell-flood", response_model=MaskEditResponse)
-async def add_cell_flood(session_id: str, condition: str, base_name: str, req: AddCellFloodRequest):
-    """Add a new cell by flood-filling from a click point."""
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-
-    from cellquant.core.segmentation.mask_utils import add_cell_from_click
-    import numpy as np
-
-    image = _load_intensity_image(session, condition, base_name)
-    new_masks = add_cell_from_click(masks, image, (req.row, req.col), req.threshold)
-    _save_masks(session, condition, base_name, new_masks, "add_cell_flood")
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/dilate", response_model=MaskEditResponse)
-async def dilate_cells(session_id: str, condition: str, base_name: str, req: DilateCellsRequest):
-    """Dilate selected cells."""
-    return await run_in_threadpool(_run_op, session_id, condition, base_name, "dilate", req.cell_ids,
-                   iterations=req.iterations)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/erode", response_model=MaskEditResponse)
-async def erode_cells(session_id: str, condition: str, base_name: str, req: ErodeCellsRequest):
-    """Erode selected cells."""
-    return await run_in_threadpool(_run_op, session_id, condition, base_name, "erode", req.cell_ids,
-                   iterations=req.iterations)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/smooth", response_model=MaskEditResponse)
-async def smooth_masks(session_id: str, condition: str, base_name: str, req: SmoothRequest):
-    """Smooth cell boundaries."""
-    return await run_in_threadpool(_run_op, session_id, condition, base_name, "smooth", req.cell_ids or [],
-                   sigma=req.sigma)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/fill-holes", response_model=MaskEditResponse)
-async def fill_holes_endpoint(session_id: str, condition: str, base_name: str, req: FillHolesRequest):
-    """Fill holes within cells."""
-    return await run_in_threadpool(_run_op, session_id, condition, base_name, "fill_holes", [],
-                   max_hole_size=req.max_hole_size)
-
-
-@router.put("/{session_id}/{condition}/{base_name}/clean-small", response_model=MaskEditResponse)
-async def clean_small(session_id: str, condition: str, base_name: str, req: CleanSmallRequest):
-    """Remove cells smaller than min_size."""
-    return await run_in_threadpool(_run_op, session_id, condition, base_name, "clean_small", [],
-                   min_size=req.min_size)
-
-
-def _run_op(session_id: str, condition: str, base_name: str, op: str,
-            cell_ids: list, **params) -> MaskEditResponse:
-    """Apply an ``editor.ops`` operation to the session mask and save it."""
-    import numpy as np
-    from cellquant.editor.ops import apply_op
-
-    session = get_session(session_id)
-    masks = _get_masks(session, condition, base_name)
-    new_masks = apply_op(masks, op, cell_ids, **params)
-    _save_masks(session, condition, base_name, new_masks, op)
-
-    n_cells = len(np.unique(new_masks)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-# ── Undo endpoints ────────────────────────────────────────
-
-
-@router.post("/{session_id}/{condition}/{base_name}/undo", response_model=MaskEditResponse)
-async def undo_edit(session_id: str, condition: str, base_name: str):
-    """Undo the last mask edit for this image."""
-    session = get_session(session_id)
-    import numpy as np
-
-    previous = session.edit_history.pop(condition, base_name)
-    if previous is None:
-        raise HTTPException(400, "Nothing to undo")
-
-    session.masks[condition][base_name] = previous
-    np.save(session.get_mask_path(condition, base_name), previous)
-    _invalidate_mask_tiles(session, condition, base_name)
-    _invalidate_render_cache(session, condition, base_name)
-
-    n_cells = len(np.unique(previous)) - 1
-    return MaskEditResponse(success=True, n_cells=n_cells)
-
-
-@router.get("/{session_id}/edit-status")
-async def get_edit_status(session_id: str):
-    """Get which images have been edited in this session."""
-    session = get_session(session_id)
-    return {
-        "edited_images": session.edit_history.edited_images(),
-    }
-
-
-@router.get("/{session_id}/{condition}/{base_name}/undo-depth")
-async def get_undo_depth(session_id: str, condition: str, base_name: str):
-    """Get the number of undoable operations for this image."""
-    session = get_session(session_id)
-    return {
-        "depth": session.edit_history.undo_depth(condition, base_name),
-        "can_undo": session.edit_history.can_undo(condition, base_name),
-    }
 
 
 # ── Helpers ───────────────────────────────────────────────
@@ -423,54 +150,3 @@ def _get_masks(session, condition: str, base_name: str):
         return masks
 
     raise HTTPException(404, f"No masks for {condition}/{base_name}")
-
-
-def _save_masks(session, condition: str, base_name: str, new_masks,
-                operation: str = "edit"):
-    """Push undo snapshot, save masks to session memory and disk, invalidate caches."""
-    import numpy as np
-
-    # Push undo snapshot BEFORE overwriting
-    old_masks = session.masks.get(condition, {}).get(base_name)
-    if old_masks is not None:
-        session.edit_history.push(condition, base_name, operation, old_masks)
-
-    session.masks[condition][base_name] = new_masks
-    np.save(session.get_mask_path(condition, base_name), new_masks)
-    _invalidate_mask_tiles(session, condition, base_name)
-    _invalidate_render_cache(session, condition, base_name)
-
-
-def _invalidate_mask_tiles(session, condition: str, base_name: str):
-    """Delete cached mask tiles after an edit."""
-    import shutil
-    tile_dir = session.get_tile_dir(condition, base_name, "_mask")
-    if tile_dir.exists():
-        shutil.rmtree(tile_dir, ignore_errors=True)
-
-
-def _invalidate_render_cache(session, condition: str, base_name: str):
-    """Delete cached mask renders after an edit."""
-    import shutil
-    render_dir = session.cache_root / "renders" / condition / base_name
-    if render_dir.exists():
-        shutil.rmtree(render_dir, ignore_errors=True)
-
-
-def _load_intensity_image(session, condition: str, base_name: str):
-    """Load the intensity image for flood-fill operations."""
-    import numpy as np
-    from cellquant.core.io.image_loader import load_image
-
-    cond_data = session.conditions.get(condition, {})
-    image_sets = cond_data.get("image_sets", {})
-    channels = image_sets.get(base_name, {})
-    if not channels:
-        raise HTTPException(404, f"No channels found: {condition}/{base_name}")
-
-    # Use the first available channel as intensity reference
-    for suffix, ch_path in channels.items():
-        if ch_path and Path(ch_path).exists():
-            return load_image(ch_path)
-
-    raise HTTPException(404, f"No intensity image found: {condition}/{base_name}")

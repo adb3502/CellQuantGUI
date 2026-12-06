@@ -1,7 +1,7 @@
 """Pydantic schemas for segmentation endpoints."""
 
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 
 class ConditionOverride(BaseModel):
@@ -24,11 +24,16 @@ class SegmentationRequest(BaseModel):
     min_size: int = 15
     channels: List[int] = [0, 0]
     use_gpu: bool = True
+    # Accepted from older clients and ignored: the worker segments one image
+    # at a time, so this never changed a run. The app no longer offers it.
     batch_size: int = 4
     skip_existing: bool = False
     custom_model_path: Optional[str] = None
     segmentation_suffixes: Optional[List[str]] = None
     condition_overrides: Optional[Dict[str, ConditionOverride]] = None
+    # What to do, for this run only, with images whose masks were edited in
+    # the editor. None: answer 409 listing them when there are any.
+    edited: Optional[Literal["overwrite", "skip"]] = None
 
 
 class SegmentationStatusResponse(BaseModel):
@@ -38,9 +43,12 @@ class SegmentationStatusResponse(BaseModel):
     message: str
     elapsed_seconds: float = 0.0
     result: Optional[dict] = None
-    # The full traceback. Without it a client that missed the websocket
-    # event has no way to learn why the task failed.
+    # Why the task failed, as one plain sentence (the traceback is in the engine
+    # log). Without it a client that missed the websocket event has no way to
+    # learn why the task failed.
     error: Optional[str] = None
+    # "gpu": the GPU failed and the page offers the CPU; "memory"; or None.
+    error_code: Optional[str] = None
 
 
 class TaskResponse(BaseModel):

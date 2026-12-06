@@ -434,12 +434,12 @@ class BatchPipeline:
             df["circularity"] = morphology.circularities
             df["is_border"] = morphology.is_border
 
-        # ── 11. Outlier flags (per condition, MAD-based) ──────────────
-        df = flag_outliers_in_dataframe(df)
-
-        # ── 12. JC-1 ratio (optional) ─────────────────────────────────
+        # ── 11. JC-1 ratio (optional); its removed cells must not move the outlier flags ──
         if config.jc1_config is not None:
             df = add_jc1_ratio_column(df, config.jc1_config)
+
+        # ── 12. Outlier flags (per condition, MAD-based) ──────────────
+        df = flag_outliers_in_dataframe(df)
 
         return df
 
@@ -614,10 +614,10 @@ class BatchPipeline:
                     image_set=base_name
                 )
 
-                df = flag_outliers_in_dataframe(df)
-
                 if config.jc1_config is not None:
                     df = add_jc1_ratio_column(df, config.jc1_config)
+
+                df = flag_outliers_in_dataframe(df)
 
                 if len(df) > 0:
                     all_results.append(df)

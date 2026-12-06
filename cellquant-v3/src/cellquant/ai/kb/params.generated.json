@@ -1,0 +1,828 @@
+[
+ {
+  "choices": null,
+  "default": 8,
+  "id": "editor.brush_radius",
+  "nullable": false,
+  "source": "frontend:lib/editor/tools.ts BRUSH_DEFAULT",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.color",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.color",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "experiment.channel.excluded",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.excluded",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.isCytoQuant",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.isCytoQuant",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "experiment.channel.isMitochondrial",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.isMitochondrial",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.isNuclearQuant",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.isNuclearQuant",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.name",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.name",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.quantify",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.quantify",
+  "type": "bool"
+ },
+ {
+  "choices": [
+   "nuclear",
+   "whole_cell",
+   "marker"
+  ],
+  "default": null,
+  "id": "experiment.channel.role",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.role",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.channel.useForSegmentation",
+  "nullable": false,
+  "source": "frontend:lib/api/types.ts ChannelRole.useForSegmentation",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.cyto_suffix",
+  "nullable": true,
+  "source": "cellquant.api.schemas.experiments.ChannelConfigSchema.cyto_suffix",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "experiment.marker_names",
+  "nullable": false,
+  "source": "cellquant.api.schemas.experiments.ChannelConfigSchema.marker_names",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "experiment.marker_suffixes",
+  "nullable": false,
+  "source": "cellquant.api.schemas.experiments.ChannelConfigSchema.marker_suffixes",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "experiment.mitochondrial_markers",
+  "nullable": false,
+  "source": "cellquant.api.schemas.experiments.ChannelConfigSchema.mitochondrial_markers",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "experiment.nuclear_suffix",
+  "nullable": true,
+  "source": "cellquant.api.schemas.experiments.ChannelConfigSchema.nuclear_suffix",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 0,
+  "id": "nellie.channel_index",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.channel_index",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": "",
+  "id": "nellie.channel_suffix",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.channel_suffix",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": "auto",
+  "id": "nellie.device",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.device",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": [
+   "organelle",
+   "branch"
+  ],
+  "id": "nellie.include_levels",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.include_levels",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "nellie.low_memory",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.low_memory",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "nellie.otsu_thresh_intensity",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.otsu_thresh_intensity",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "nellie.pixel_size_xy",
+  "nullable": true,
+  "source": "cellquant.api.schemas.nellie.NellieParams.pixel_size_xy",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "nellie.pixel_size_z",
+  "nullable": true,
+  "source": "cellquant.api.schemas.nellie.NellieParams.pixel_size_z",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "nellie.remove_edges",
+  "nullable": false,
+  "source": "cellquant.api.schemas.nellie.NellieParams.remove_edges",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "nellie.threshold",
+  "nullable": true,
+  "source": "cellquant.api.schemas.nellie.NellieParams.threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "nellie.time_interval",
+  "nullable": true,
+  "source": "cellquant.api.schemas.nellie.NellieParams.time_interval",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "preprocessing.dark_frame_paths",
+  "nullable": false,
+  "source": "cellquant.api.schemas.experiments.PreprocessingRequest.dark_frame_paths",
+  "type": "list[path]"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "preprocessing.flat_field_paths",
+  "nullable": false,
+  "source": "cellquant.api.schemas.experiments.PreprocessingRequest.flat_field_paths",
+  "type": "list[path]"
+ },
+ {
+  "choices": [
+   "annular_ring",
+   "masked_annular_ring",
+   "voronoi",
+   "rolling_ball",
+   "white_tophat",
+   "polynomial_surface",
+   "global_roi",
+   "auto"
+  ],
+  "default": "auto",
+  "id": "quantification.background_method",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.background_method",
+  "type": "str"
+ },
+ {
+  "choices": [
+   "all_objects",
+   "kept_cells"
+  ],
+  "default": null,
+  "id": "quantification.background_scope",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.background_scope",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "quantification.cyto_quant_markers",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.cyto_quant_markers",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "quantification.jc1.enabled",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.JC1Params.enabled",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": "JC1_Green",
+  "id": "quantification.jc1.green_marker",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.JC1Params.green_marker",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 50,
+  "id": "quantification.jc1.min_area",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.JC1Params.min_area",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": "JC1_Red",
+  "id": "quantification.jc1.red_marker",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.JC1Params.red_marker",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": true,
+  "id": "quantification.jc1.require_positive",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.JC1Params.require_positive",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.manual_background_value",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.manual_background_value",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "quantification.marker_names",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.marker_names",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "quantification.marker_suffixes",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.marker_suffixes",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "quantification.mitochondrial_markers",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.mitochondrial_markers",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.negative_control_path",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.negative_control_path",
+  "type": "path"
+ },
+ {
+  "choices": null,
+  "default": [],
+  "id": "quantification.nuclear_quant_markers",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.nuclear_quant_markers",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": 3.5,
+  "id": "quantification.outlier_threshold",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.outlier_threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 1.5,
+  "id": "quantification.qc.area_iqr_factor",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.area_iqr_factor",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": true,
+  "id": "quantification.qc.enabled",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.enabled",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.max_area",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.max_area",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.max_aspect_ratio",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.max_aspect_ratio",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.max_eccentricity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.max_eccentricity",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.min_area",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.min_area",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.min_circularity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.min_circularity",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.min_solidity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.min_solidity",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": true,
+  "id": "quantification.qc.remove_border_objects",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.remove_border_objects",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.use_area_iqr",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.use_area_iqr",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.use_aspect_ratio",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.use_aspect_ratio",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.use_circularity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.use_circularity",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.use_eccentricity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.use_eccentricity",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "quantification.qc.use_solidity",
+  "nullable": true,
+  "source": "cellquant.api.schemas.quantification.QCFilterParams.use_solidity",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": true,
+  "id": "quantification.use_gpu",
+  "nullable": false,
+  "source": "cellquant.api.schemas.quantification.QuantificationRequest.use_gpu",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": 30.0,
+  "id": "sabetagal.diameter",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.diameter",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 10,
+  "id": "sabetagal.min_area",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.min_area",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "sabetagal.threshold",
+  "nullable": true,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 95.0,
+  "id": "sabetagal.white_percentile",
+  "nullable": false,
+  "source": "cellquant.api.schemas.sabetagal.SABetaGalRunRequest.white_percentile",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 4,
+  "id": "segmentation.batch_size",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.batch_size",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": 0.0,
+  "id": "segmentation.cellprob_threshold",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.cellprob_threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 30.0,
+  "id": "segmentation.diameter",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.diameter",
+  "type": "float"
+ },
+ {
+  "choices": [
+   "overwrite",
+   "skip"
+  ],
+  "default": null,
+  "id": "segmentation.edited",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.edited",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 0.4,
+  "id": "segmentation.flow_threshold",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.flow_threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 15,
+  "id": "segmentation.min_size",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.min_size",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": "cpsam",
+  "id": "segmentation.model_type",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.model_type",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.cellprob_threshold",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.cellprob_threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.diameter",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.diameter",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.flow_threshold",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.flow_threshold",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.min_size",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.min_size",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.model_type",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.model_type",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.pre_smooth_sigma",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.pre_smooth_sigma",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.override.segmentation_suffixes",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.ConditionOverride.segmentation_suffixes",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "segmentation.segmentation_suffixes",
+  "nullable": true,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.segmentation_suffixes",
+  "type": "list[str]"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "segmentation.skip_existing",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.skip_existing",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": true,
+  "id": "segmentation.use_gpu",
+  "nullable": false,
+  "source": "cellquant.api.schemas.segmentation.SegmentationRequest.use_gpu",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": "automatic",
+  "id": "tracking.device",
+  "nullable": false,
+  "source": "cellquant.api.schemas.tracking.TrackingRequest.device",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": "greedy",
+  "id": "tracking.mode",
+  "nullable": false,
+  "source": "cellquant.api.schemas.tracking.TrackingRequest.mode",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": "general_2d",
+  "id": "tracking.model",
+  "nullable": false,
+  "source": "cellquant.api.schemas.tracking.TrackingRequest.model",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": "cpsam",
+  "id": "training.base_model",
+  "nullable": false,
+  "source": "cellquant.api.schemas.training.FinetuneRequest.base_model",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 2,
+  "id": "training.batch_size",
+  "nullable": false,
+  "source": "cellquant.api.schemas.training.FinetuneRequest.batch_size",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": 1e-05,
+  "id": "training.learning_rate",
+  "nullable": false,
+  "source": "cellquant.api.schemas.training.FinetuneRequest.learning_rate",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": "custom_senescent",
+  "id": "training.model_name",
+  "nullable": false,
+  "source": "cellquant.api.schemas.training.FinetuneRequest.model_name",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 100,
+  "id": "training.n_epochs",
+  "nullable": false,
+  "source": "cellquant.api.schemas.training.FinetuneRequest.n_epochs",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": 0.1,
+  "id": "video.baseline_fraction",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.baseline_fraction",
+  "type": "float"
+ },
+ {
+  "choices": [
+   "fraction",
+   "stim_frame",
+   "auto"
+  ],
+  "default": "fraction",
+  "id": "video.baseline_mode",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.baseline_mode",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": false,
+  "id": "video.detrend",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.detrend",
+  "type": "bool"
+ },
+ {
+  "choices": null,
+  "default": 30.0,
+  "id": "video.diameter",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.diameter",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": 5,
+  "id": "video.event_refractory_frames",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.event_refractory_frames",
+  "type": "int"
+ },
+ {
+  "choices": null,
+  "default": 3.0,
+  "id": "video.event_threshold_sigma",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.event_threshold_sigma",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "video.interval_s",
+  "nullable": true,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.interval_s",
+  "type": "float"
+ },
+ {
+  "choices": [
+   "static_roi",
+   "whole_field"
+  ],
+  "default": "static_roi",
+  "id": "video.mode",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.mode",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": "cpsam",
+  "id": "video.model_type",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.model_type",
+  "type": "str"
+ },
+ {
+  "choices": [
+   "max",
+   "percentile",
+   "std",
+   "mean"
+  ],
+  "default": "max",
+  "id": "video.projection",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.projection",
+  "type": "str"
+ },
+ {
+  "choices": null,
+  "default": 99.0,
+  "id": "video.projection_percentile",
+  "nullable": false,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.projection_percentile",
+  "type": "float"
+ },
+ {
+  "choices": null,
+  "default": null,
+  "id": "video.stim_frame",
+  "nullable": true,
+  "source": "cellquant.api.schemas.video.VideoRunRequest.stim_frame",
+  "type": "int"
+ }
+]

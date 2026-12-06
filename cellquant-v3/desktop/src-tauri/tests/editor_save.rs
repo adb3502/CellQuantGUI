@@ -306,8 +306,20 @@ impl Fixture {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(name, _)| name == SAVE_EVENT)
+            .filter(|(name, e)| name == SAVE_EVENT && e.get("progress").is_none())
             .map(|(_, e)| e["state"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The progress (percent written) of the saving events, in order.
+    fn progress(&self) -> Vec<u64> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, e)| name == SAVE_EVENT && e.get("progress").is_some())
+            .inspect(|(_, e)| assert_eq!(e["state"], "saving"))
+            .map(|(_, e)| e["progress"].as_u64().unwrap())
             .collect()
     }
 
@@ -485,6 +497,22 @@ fn save_during_edit_writes_a_consistent_snapshot() {
 // ── autosave, retries, conflicts ─────────────────────────
 
 #[test]
+fn a_save_reports_how_much_of_the_file_is_written() {
+    // 1100 x 1100: three rows of tiles, so 33 %, 66 % and 100 % (written; the commit follows).
+    let mut model = Labels::new(1100, 1100);
+    for (k, y) in [10u32, 600, 1050].into_iter().enumerate() {
+        model = model.rect((10, y, 40, y + 30), k as u32 + 1);
+    }
+    let f = fixture("cq save progress ", &model);
+    f.delete(1);
+    f.host.save(f.handle).unwrap();
+    assert_eq!(f.progress(), [33, 66, 100]);
+    assert_eq!(f.states(), ["dirty", "saving", "saved"]);
+    // The saved event carries no progress: the indicator says "Saved".
+    assert!(f.last_save_event().get("progress").is_none());
+}
+
+#[test]
 fn autosave_after_two_seconds_idle() {
     let mut model = four_cells();
     let f = fixture("cq save idle ", &model);
@@ -598,7 +626,8 @@ fn conflict_stops_retries_and_reports() {
     for _ in 0..5 {
         assert_eq!(g.tick_at(Duration::from_secs(60)), 0);
     }
-    g.delete(2);
+    // An edit is refused while the conflict waits for the person.
+    assert!(matches!(g.host.edit(g.handle, &EditOp::Delete { ids: vec![2] }), Err(EditorError::ViewOnly(_))));
     assert_eq!(g.tick_at(Duration::from_secs(60)), 0);
     assert!(matches!(g.host.save(g.handle), Err(EditorError::Conflict(_))));
     assert_eq!(g.commits(), 1);
@@ -1311,16 +1340,18 @@ fn rebase_uses_the_commit_answer_not_a_fresh_look() {
     assert_eq!(store.labels.resident(0, 0).unwrap().ids[(30 + 1) * 514 + 30 + 1], 0, "1 is deleted in memory");
 }
 
-/// M4: a store in conflict that is undone back to the file and closed does
-/// not leave "unsaved" behind it.
+/// M4, under the later ruling that a store in conflict refuses every edit
+/// (undo included): it cannot be undone back to the file meanwhile; once the
+/// person discards, the closed store leaves no "unsaved" behind it.
 #[test]
 fn a_store_closed_in_conflict_after_undoing_everything_reports_clean() {
     let model = four_cells();
     let mut other = model.clone();
     other.merge(&[2, 4]);
     let f = conflicted("cq save conflict closed clean ", &model, &other);
-    f.host.undo(f.handle).unwrap();
-    f.host.undo(f.handle).unwrap();
+    assert!(matches!(f.host.undo(f.handle), Err(EditorError::ViewOnly(_))), "refused in conflict");
+    assert!(f.dirty());
+    f.host.resolve_conflict(f.handle, "discard").unwrap();
     assert!(!f.dirty());
     f.host.close(f.handle).unwrap();
     assert!(f.host.store(f.handle).is_err());

@@ -110,6 +110,11 @@ impl OpenStroke {
     pub(crate) fn stroke_id(&self) -> u32 {
         self.stroke_id
     }
+
+    /// The serial of the history entry the stroke is growing, once it has one.
+    pub(crate) fn serial(&self) -> Option<u64> {
+        self.serial
+    }
 }
 
 /// The JSON part of an edit result (see [`protocol::encode_edit_result`]).
@@ -346,7 +351,10 @@ fn over_tiles(store: &Store, bbox: [u32; 4], mut f: impl FnMut(&mut Region)) -> 
 /// Undo the last edit.
 pub(crate) fn undo(store: &Store, history: &mut History, edit_ids: &AtomicU64) -> Result<EditResult, EditorError> {
     store.end_stroke();
-    let Some(entry) = history.pop_undo() else { return Ok(nothing(store, history, "Nothing to undo")) };
+    let Some(entry) = history.pop_undo() else {
+        let message = history.nothing_to_undo();
+        return Ok(nothing(store, history, message));
+    };
     match replay(store, &entry, true) {
         Ok(mut applied) => {
             let label = entry.label.clone();
@@ -1137,24 +1145,33 @@ fn flood_add(store: &Store, x: u32, y: u32, threshold: f32, channel: u8) -> Resu
     if Tiles::new(store).value(x, y)? != 0 {
         return Ok(Plan::Nothing("Click on the background to add a cell".into()));
     }
-    let window = raster::flood_window(x, y, width, height);
     let t = raster::threshold_f64(threshold);
-    let found = match pyr.dtype {
-        PixelType::U16 => {
-            let plane = window_plane(pyr, window, |d| match d {
-                TileData::U16(v) => Some(v),
-                TileData::F32(_) => None,
-            })?;
-            raster::flood(&plane, window, (x, y), t, width, height)
-        }
-        PixelType::F32 => {
-            let plane = window_plane(pyr, window, |d| match d {
-                TileData::F32(v) => Some(v),
-                TileData::U16(_) => None,
-            })?;
-            raster::flood(&plane, window, (x, y), t, width, height)
-        }
+    let search = |window: [u32; 4]| -> Result<raster::Flood, EditorError> {
+        Ok(match pyr.dtype {
+            PixelType::U16 => {
+                let plane = window_plane(pyr, window, |d| match d {
+                    TileData::U16(v) => Some(v),
+                    TileData::F32(_) => None,
+                })?;
+                raster::flood(&plane, window, (x, y), t, width, height)
+            }
+            PixelType::F32 => {
+                let plane = window_plane(pyr, window, |d| match d {
+                    TileData::F32(v) => Some(v),
+                    TileData::U16(_) => None,
+                })?;
+                raster::flood(&plane, window, (x, y), t, width, height)
+            }
+        })
     };
+    // A small window first: a flood that never reaches its inner edges is the
+    // whole connected region, exactly what the full window gives.
+    let full = raster::flood_window(x, y, width, height);
+    let first = raster::flood_window_sized(x, y, width, height, raster::FLOOD_FIRST);
+    let mut found = search(first)?;
+    if found.cut_off && first != full {
+        found = search(full)?;
+    }
     let Some(bbox) = raster::spans_bbox(&found.spans) else {
         return Ok(Plan::Nothing("Nothing to add here".into()));
     };
@@ -1260,7 +1277,7 @@ impl Merged {
 /// Make the store's labels the staged mask `staged`, as ONE undoable edit
 /// named `label`: one change per level-0 tile, covering the pixels that
 /// differ. The result must have been computed from the file the store reads
-/// (`base`) with nothing unsaved on it, which is checked here under the
+/// (`base`; `None`: there is no mask file yet) with nothing unsaved on it, which is checked here under the
 /// history lock: if the person edited meanwhile, nothing is changed.
 /// `empty` is the message when the result equals the labels.
 ///
@@ -1272,13 +1289,13 @@ pub(crate) fn apply_staged(
     store: &Store,
     history: &mut History,
     staged: &StagedMask,
-    base: super::engine_api::Fingerprint,
+    base: Option<super::engine_api::Fingerprint>,
     label: String,
     empty: &str,
     edit_ids: &AtomicU64,
 ) -> Result<Edited, EditorError> {
     store.end_stroke();
-    if history.is_dirty() || store.labels.fingerprint() != Some(base) {
+    if history.is_dirty() || store.labels.fingerprint() != base {
         return Err(EditorError::Invalid(
             "The image changed while the operation ran, so its result was not applied. Run it again.".into(),
         ));
@@ -1297,6 +1314,10 @@ pub(crate) fn apply_staged(
                         super::save::message_of(&second)
                     )));
                 }
+                // Taken back, those tiles equal the file again (nothing was unsaved before: checked
+                // above): unpin them, or a refused operation would keep its memory until a save.
+                let tiles: Vec<(u32, u32)> = written.diffs.iter().map(|d| (d.tx, d.ty)).collect();
+                store.labels.unpin_restored(&tiles);
             }
             return Err(e);
         }
@@ -1332,6 +1353,12 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
     let mut band: Vec<u32> = Vec::new();
     let mut pending: Vec<(TileChange, Arc<LabelTile>)> = Vec::new();
     let mut pending_px = 0usize;
+    // Changed tiles are pinned in memory until saved, and the undo record keeps each change's old
+    // and new pixels. Refuse before the two would pass the label memory cap, rather than hold more
+    // than it (the caller takes back what was written): counting the pins alone let a refused 16k
+    // Dilate reach 3.2 GB.
+    let room = store.labels.pin_room();
+    let mut held = 0u64;
     for ty in 0..rows {
         let (y0, bh) = (ty * TILE, (height - ty * TILE).min(TILE));
         band.resize(width as usize * bh as usize, 0);
@@ -1339,6 +1366,13 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
         for tx in 0..cols {
             let tile = store.labels.tile(0, tx, ty)?;
             let Some(change) = tile_change(&tile, tx, ty, &band, width as usize)? else { continue };
+            if !store.labels.is_dirty(tx, ty) {
+                held += tile.bytes();
+            }
+            held += (change.old.len() + change.new.len()) as u64 * 4;
+            if held > room {
+                return Err(EditorError::Invalid(too_big_message(room)));
+            }
             pending_px += change.old.len();
             pending.push((change, tile));
             if pending_px >= STAGE_BATCH_PX.load(Ordering::Relaxed) {
@@ -1348,6 +1382,16 @@ fn diff_into(store: &Store, staged: &StagedMask, merged: &mut Merged) -> Result<
         }
     }
     flush(store, &mut pending, merged)
+}
+
+/// A whole-image result that would pin more label memory than the cap allows.
+pub const TOO_BIG: &str = "changes more of this image than the editor can hold unsaved";
+
+fn too_big_message(room: u64) -> String {
+    format!(
+        "This operation {TOO_BIG} (more than {} MB), so nothing was changed. Select the cells to change and run it on them.",
+        room / (1024 * 1024)
+    )
 }
 
 fn flush(store: &Store, pending: &mut Vec<(TileChange, Arc<LabelTile>)>, merged: &mut Merged) -> Result<(), EditorError> {

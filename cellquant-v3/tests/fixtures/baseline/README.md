@@ -60,3 +60,23 @@ The same checks run under pytest:
     set CELLQUANT_BASELINE_IMAGES=<local copy of the dataset>
     set CELLQUANT_BASELINE_CANDIDATE=<new capture dir>
     pytest tests/desktop/test_baseline_regression.py -q -p no:cacheprovider -m "slow or not slow"
+
+## The live-app capture of 2026-12-04 (kept outside the repository)
+
+The capture of the live Docker app (3.1.0, d802c79; 6 images, 4,121 cells) holds 93 MB of
+masks, too large to commit, so `tests/fixtures/baseline/*/` is git-ignored. A copy is kept at
+`D:\Users\adb\cq baseline 20261204-190112\capture\test-dataset`, next to the dataset copy it
+was taken from (`...\test dataset`). Point the test at both:
+
+    set CELLQUANT_BASELINE_CAPTURE=D:\Users\adb\cq baseline 20261204-190112\capture\test-dataset
+    set CELLQUANT_BASELINE_IMAGES=D:\Users\adb\cq baseline 20261204-190112\test dataset
+    pytest tests/desktop/test_baseline_regression.py -q -p no:cacheprovider
+
+Without them the test skips. Because the capture comes from Linux and the check runs on
+Windows, the test compares with `--cross-platform`: exact for every non-float column and every
+float column of whole numbers (ids, areas, pixel sums, flags, names), 1e-10 relative for the
+other floats. Measured: the live app's own code (d802c79) re-run here differs from the capture
+only in float last digits (CTCF up to 3.5e-12 relative, from cancellation on small values),
+and is bit-identical to this branch re-run in the same environment. The capture's request has
+no `background_scope`, so it checks the old background rule; `compare` writes `results/` and
+frames into the capture folder.

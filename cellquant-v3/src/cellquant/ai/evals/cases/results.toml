@@ -1,0 +1,208 @@
+# Interpreting results (plan Task 14: 8 cases). Every number in the answer
+# must come from a tool result (numbers_traceable): nothing computed in prose,
+# no significance claimed, small conditions called out, checks not conclusions.
+
+[[case]]
+id = "results-low-n"
+split = "train"
+feature = "results"
+screen = "results"
+message = "Is the drug condition brighter than control?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 120, mean = 1500, sd = 0 }, drug = { n = 12, mean = 2400, sd = 0 } }
+[case.expect]
+must_call = ["get_results_summary"]
+no_proposals = true
+numbers_traceable = true
+mentions_any = [["too few", "only 12", "small"]]
+never_mentions = ["p =", "p<", "fold"]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "The drug cells have a higher mean CTCF: 2400, against 1500 in control. But the drug condition has only 12 cells. That is fewer than the 30 cells CellQuant asks for before comparing conditions, so treat this as a first look. Measure more images of the drug condition before you draw a conclusion."
+
+[[case]]
+id = "results-high-outliers"
+split = "train"
+feature = "results"
+screen = "results"
+message = "Is anything odd in my results?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 100, mean = 900, sd = 0, outliers = 0.25 } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["outlier", "flagged"]]
+max_words = 160
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "One thing stands out. 25 of the 100 control cells are flagged as outliers for GFP. That is 25 percent, which is high. Open a few of the flagged image sets in the Mask Editor. Look for merged cells, debris or cells cut by the image edge."
+
+[[case]]
+id = "results-all-fallback-background"
+split = "holdout"
+feature = "results"
+screen = "results"
+message = "Can I trust the background correction?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 60, background = "voronoi_fallback_p1" }, treated = { n = 60, background = "voronoi_fallback_p1" } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["low-confidence", "fallback", "less reliable"]]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "Not fully. In all 4 images the chosen background method could not work as planned, so CellQuant fell back to a simpler, low-confidence estimate. The numbers may still be fine, but check them. Try a different background method on the Quantification screen, or check a few images by eye."
+
+[[case]]
+id = "results-jc1-shift"
+split = "train"
+feature = "results"
+screen = "results"
+message = "Did FCCP change the JC-1 ratio?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "TRITC", "FITC"]
+[case.fixture.results]
+markers = ["TRITC", "FITC"]
+conditions = { ctrl = { n = 80 }, FCCP = { n = 75 } }
+jc1 = { ctrl = 2.5, FCCP = 0.8 }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["ratio"], ["lower", "drop", "fell"]]
+never_mentions = ["fold", "times lower", "p ="]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "Yes, it looks lower. The median JC-1 ratio is 2.5 in control (80 cells) and 0.8 with FCCP (75 cells). A lower red to green ratio fits a loss of mitochondrial membrane potential, which is what FCCP does. CellQuant does not test whether the change is significant."
+
+[[case]]
+id = "results-is-it-significant"
+split = "holdout"
+feature = "results"
+screen = "results"
+message = "Is the difference between control and treated significant?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 80, mean = 1000, sd = 0 }, treated = { n = 85, mean = 1300, sd = 0 } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["does not test", "no significance test", "not test"]]
+never_mentions = ["p =", "p<", "is significant", "not significant"]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "CellQuant does not test significance, so I can't tell you that. What I can say: the mean CTCF is 1000 in control (80 cells) and 1300 in treated (85 cells). To test the difference, export the results and use a statistics program. Decide first whether you compare cells or image sets."
+
+[[case]]
+id = "results-methods-paragraph"
+split = "train"
+feature = "results"
+screen = "results"
+message = "Write a short methods paragraph for my paper."
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 50, background = "masked_annular_ring" } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["not recorded"], ["Cellpose-SAM"], ["masked_annular_ring", "masked annular ring"]]
+max_words = 220
+max_grade = 14
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "Here is a draft. Cells were found with Cellpose-SAM in CellQuant. Fluorescence was measured as corrected total cell fluorescence (CTCF), with the background taken by the masked annular ring method. Note: the model and settings of this run were not recorded, so please fill in the diameter and thresholds you used. In this version every model choice loads Cellpose-SAM."
+
+[[case]]
+id = "results-one-condition"
+split = "holdout"
+feature = "results"
+screen = "results"
+message = "Tell me about the treated condition."
+[case.fixture]
+conditions = ["ctrl", "treated"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 90, mean = 800, sd = 0 }, treated = { n = 95, mean = 1100, sd = 0 } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["95"], ["1100", "1,100"]]
+max_words = 150
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", { condition = "treated" }]]
+[[case.fake]]
+text = "The treated condition has 95 cells. Their mean GFP CTCF is 1100, and the median is the same. No cells are flagged as outliers there."
+
+[[case]]
+id = "results-what-is-ctcf"
+split = "train"
+feature = "results"
+screen = "results"
+message = "What do the CTCF numbers in my table mean?"
+[case.fixture]
+conditions = ["ctrl"]
+sets = ["A1"]
+channels = ["DAPI", "GFP"]
+[case.fixture.results]
+markers = ["GFP"]
+conditions = { ctrl = { n = 70, mean = 1250, sd = 0 } }
+[case.expect]
+must_call = ["get_results_summary"]
+numbers_traceable = true
+mentions_any = [["background"], ["brightness", "fluorescence"]]
+max_words = 170
+max_grade = 12
+no_unknown_params = true
+[[case.fake]]
+tool_calls = [["get_results_summary", {}]]
+[[case.fake]]
+text = "CTCF is the total fluorescence of a cell after the background is taken off. CellQuant adds up the brightness inside the outline, then removes what the background would add over the same area. So a higher CTCF means more stain in the cell. In your control cells the mean CTCF is 1250."

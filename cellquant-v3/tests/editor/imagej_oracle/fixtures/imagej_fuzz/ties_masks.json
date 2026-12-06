@@ -1,0 +1,1 @@
+{"imagej": "ij-1.54p", "seed": 7, "rois": [{"name": "fuzz 833", "bounds": [20, 12, 37, 31], "mask_sha1": "dc8ec366ef894aa8a23c266465fadaffe549fb95"}, {"name": "fuzz 3023", "bounds": [7, 23, 36, 30], "mask_sha1": "13f4357c91adda50ba929b77aa870c0774ae4b17"}, {"name": "fuzz 3929", "bounds": [7, 16, 38, 29], "mask_sha1": "654b89d665374465e3797bb9e9200b8ef1661128"}]}

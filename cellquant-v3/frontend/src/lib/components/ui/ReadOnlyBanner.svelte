@@ -19,9 +19,9 @@
 		<Lock size={15} />
 		<span class="read-only-text">
 			{#if $projectAccess.lockedBy}
-				Read-only — this project is open in another CellQuant window (<strong>{$projectAccess.lockedBy}</strong>). You can look, but changes are disabled.
+				Read-only: this project is open in another CellQuant window (<strong>{$projectAccess.lockedBy}</strong>). You can look, but changes are disabled.
 			{:else}
-				Read-only — this folder cannot be written by this Windows account. You can look, but changes are disabled.
+				Read-only: this folder cannot be written by this Windows account. You can look, but changes are disabled.
 			{/if}
 		</span>
 		<button class="action font-ui" onclick={tryAgain} disabled={$scanInProgress}>Try again</button>

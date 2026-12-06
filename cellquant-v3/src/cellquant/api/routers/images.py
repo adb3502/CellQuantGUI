@@ -1,4 +1,10 @@
-"""Image tile serving and server-side rendering."""
+"""Image previews: the rendered channel, its size, and the thumbnail.
+
+The routes that read or render whole images are plain ``def`` routes, so
+FastAPI runs them in its threadpool: as ``async`` routes they ran on the
+event loop, and the preview of a 16k image (about 15 s) held up every other
+request, the editor's prepare included.
+"""
 
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
@@ -7,6 +13,9 @@ from fastapi.responses import FileResponse
 from cellquant.api.dependencies import get_session
 
 router = APIRouter(prefix="/images", tags=["images"])
+
+# How long a preview render waits for an editor open's pyramid build to finish before going ahead.
+PREVIEW_DEFERS_S = 30.0
 
 
 def _resolve_image_path(session, condition: str, base_name: str, channel: str) -> Path:
@@ -22,7 +31,7 @@ def _resolve_image_path(session, condition: str, base_name: str, channel: str) -
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/render")
-async def render_preview(
+def render_preview(
     session_id: str,
     condition: str,
     base_name: str,
@@ -37,10 +46,10 @@ async def render_preview(
     size=0: full native resolution, lossless.
     color: optional hex color for false-color LUT rendering.
     """
-    return await _render_preview_impl(session_id, condition, base_name, channel, size, color)
+    return _render_preview_impl(session_id, condition, base_name, channel, size, color)
 
 
-async def _render_preview_impl(
+def _render_preview_impl(
     session_id: str,
     condition: str,
     base_name: str,
@@ -59,7 +68,11 @@ async def _render_preview_impl(
     cache_path = cache_dir / f"{channel}_{size}_{color_tag}.jpg"
 
     if not cache_path.exists():
+        from cellquant.editor.pyramid import wait_foreground_idle
         from cellquant.tiles.thumbnail import render_image
+        # An image opening in the editor goes first: rendering a large preview meanwhile reads the
+        # same whole planes and doubled the open of a never-seen 16k image. The wait is bounded.
+        wait_foreground_idle(PREVIEW_DEFERS_S)
         render_image(src, cache_path, max_size=size if size > 0 else 0, color=color)
 
     return FileResponse(
@@ -69,39 +82,17 @@ async def _render_preview_impl(
     )
 
 
-@router.get("/{session_id}/{condition}/{base_name}/{channel}/tile/{level}/{col}_{row}.png")
-async def get_tile(
-    session_id: str,
-    condition: str,
-    base_name: str,
-    channel: str,
-    level: int,
-    col: int,
-    row: int,
-):
-    """Serve a DZI tile. Generates on demand if not cached."""
-    # OpenLayers may send negative y coords; convert to positive row index
-    if row < 0:
-        row = -(row + 1)
-    session = get_session(session_id)
-    tile_dir = session.get_tile_dir(condition, base_name, channel)
-    tile_path = tile_dir / str(level) / f"{col}_{row}.png"
-
-    if not tile_path.exists():
-        from cellquant.tiles.converter import generate_tiles_for_image
-        src = _resolve_image_path(session, condition, base_name, channel)
-        generate_tiles_for_image(src, tile_dir)
-
-    if tile_path.exists():
-        return FileResponse(tile_path, media_type="image/png")
-    raise HTTPException(404, "Tile not found")
-
-
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/metadata")
-async def get_image_metadata(
+def get_image_metadata(
     session_id: str, condition: str, base_name: str, channel: str
 ):
-    """Get image dimensions and metadata."""
+    """Get image dimensions and metadata.
+
+    ``dtype`` is the pixel type stored in the file (what the Inspector shows as bit
+    depth); ``working_dtype`` is the type CellQuant measures on, which differs for
+    anything that is not 16-bit (``load_image`` keeps uint16 and converts the rest
+    to float32).
+    """
     session = get_session(session_id)
     src = _resolve_image_path(session, condition, base_name, channel)
 
@@ -111,50 +102,27 @@ async def get_image_metadata(
     return {
         "width": img.shape[1],
         "height": img.shape[0],
-        "dtype": str(img.dtype),
+        "dtype": _stored_dtype(src),
+        "working_dtype": str(img.dtype),
         "tile_size": 256,
     }
 
 
-@router.get("/{session_id}/{condition}/{base_name}/{channel}/raw")
-async def get_raw_tiff(session_id: str, condition: str, base_name: str, channel: str):
-    """Serve the original TIFF file for ImageJ.JS embedding."""
-    session = get_session(session_id)
-    src = _resolve_image_path(session, condition, base_name, channel)
-    return FileResponse(src, media_type="image/tiff", headers={"Cache-Control": "public, max-age=3600"})
+def _stored_dtype(path: Path) -> str:
+    """The pixel type as stored in the file, read from the header where possible."""
+    if path.suffix.lower() in (".tif", ".tiff"):
+        import tifffile
 
+        with tifffile.TiffFile(path) as tif:
+            return str(tif.series[0].dtype)
+    from skimage import io
 
-@router.get("/{session_id}/{condition}/{base_name}/{channel}/png")
-async def get_png(session_id: str, condition: str, base_name: str, channel: str):
-    """Serve image as 8-bit PNG with auto-contrast for ImageJ.JS."""
-    import io
-    from fastapi.responses import StreamingResponse
-    from cellquant.core.io.image_loader import load_image
-    from cellquant.tiles.thumbnail import imagej_auto_contrast
-    from PIL import Image
-
-    session = get_session(session_id)
-    src = _resolve_image_path(session, condition, base_name, channel)
-
-    cache_dir = session.get_render_dir(condition, base_name)
-    cache_path = cache_dir / f"{channel}_full.png"
-
-    if not cache_path.exists():
-        img = load_image(src)
-        img_8bit = imagej_auto_contrast(img)
-        pil_img = Image.fromarray(img_8bit)
-        pil_img.save(cache_path, "PNG")
-
-    return FileResponse(
-        cache_path,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
-    )
+    return str(io.imread(str(path)).dtype)
 
 
 # Keep legacy thumbnail routes for backward compatibility
 @router.get("/{session_id}/{condition}/{base_name}/thumbnail")
-async def get_thumbnail(session_id: str, condition: str, base_name: str):
+def get_thumbnail(session_id: str, condition: str, base_name: str):
     """Legacy: redirect to render endpoint using first channel."""
     session = get_session(session_id)
     cond_data = session.conditions.get(condition, {})
@@ -162,4 +130,4 @@ async def get_thumbnail(session_id: str, condition: str, base_name: str):
     if not channels_data:
         raise HTTPException(404, "Image set not found")
     first_channel = next(iter(channels_data.keys()))
-    return await _render_preview_impl(session_id, condition, base_name, first_channel, size=512)
+    return _render_preview_impl(session_id, condition, base_name, first_channel, size=512)

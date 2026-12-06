@@ -251,3 +251,25 @@ class TestExports:
         per_cell = pd.read_csv(z.open("video_per_cell.csv"))
         assert "latency_s" in per_cell and len(per_cell) == 5
         assert "attachment" in resp.headers["content-disposition"]
+
+
+class TestNoVideoRunYet:
+    """The Video page opens on projects that never ran a video analysis: that is a state, not a missing
+    resource, so the page's first requests answer quietly (no 404 in the console)."""
+
+    def test_summary_is_an_empty_list(self, sess):
+        from cellquant.api.routers.video import get_video_summary
+
+        assert _run(get_video_summary("sid")) == {"rows": [], "n_cells": 0}
+
+    def test_info_says_whether_this_video_has_traces(self, sess, monkeypatch):
+        import cellquant.api.routers.video as video_router
+        import cellquant.core.io.timelapse_view as timelapse_view
+
+        monkeypatch.setattr(video_router, "_video_path", lambda s, c, b: "video.tif")
+        monkeypatch.setattr(video_router, "_load_video_masks", lambda s, c, b: None)
+        monkeypatch.setattr(timelapse_view, "frame_count", lambda path: 12)
+        assert _run(video_router.get_video_info("sid", "Ach", "v1"))["has_traces"] is False
+        sess.traces_df = pd.DataFrame([{"Condition": "Ach", "ImageSet": "v1", "CellID": 1, "Frame": 0, "dF_F0": 0.0}])
+        assert _run(video_router.get_video_info("sid", "Ach", "v1"))["has_traces"] is True
+        assert _run(video_router.get_video_info("sid", "Ach", "v2"))["has_traces"] is False

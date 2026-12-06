@@ -2,7 +2,11 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenInfo } from '$lib/editor/protocol';
 
-const { patchSpy, dropLabelsSpy } = vi.hoisted(() => ({ patchSpy: vi.fn(), dropLabelsSpy: vi.fn() }));
+const { patchSpy, patchLevelSpy, dropLabelsSpy } = vi.hoisted(() => ({
+	patchSpy: vi.fn(),
+	patchLevelSpy: vi.fn(),
+	dropLabelsSpy: vi.fn()
+}));
 const core = vi.hoisted(() => ({
 	openImage: vi.fn(),
 	fetchTiles: vi.fn(),
@@ -12,11 +16,15 @@ const core = vi.hoisted(() => ({
 	closeImage: vi.fn(),
 	memStats: vi.fn(),
 	onCellsReady: vi.fn(),
+	onPyramidProgress: vi.fn(),
 	onJournalEvent: vi.fn(),
 	edit: vi.fn(),
 	undo: vi.fn(),
 	redo: vi.fn(),
 	runOp: vi.fn(),
+	importRois: vi.fn(),
+	previewImport: vi.fn(),
+	openInFiji: vi.fn(),
 	endStroke: vi.fn(),
 	save: vi.fn(),
 	onSaveEvent: vi.fn(async () => () => {})
@@ -40,6 +48,9 @@ vi.mock('$lib/editor/renderer', async (original) => {
 		patch(p: unknown) {
 			patchSpy(p);
 		}
+		patchLevel(level: number, p: unknown) {
+			patchLevelSpy(level, p);
+		}
 		has() {
 			return false;
 		}
@@ -60,7 +71,8 @@ vi.mock('$lib/editor/renderer', async (original) => {
 });
 
 import EditorCanvas from './EditorCanvas.svelte';
-import { editor, select, tileCache } from '$lib/editor/state';
+import { editor, saveStates, select, tileCache } from '$lib/editor/state';
+import { journalNotices } from '$lib/editor/recovery';
 import { tileKey } from '$lib/editor/tilecache';
 import { toasts } from '$stores/toast';
 import { get } from 'svelte/store';
@@ -72,7 +84,7 @@ const info = (handle: number): OpenInfo => ({
 	height: 300,
 	tile: 512,
 	levels: 1,
-	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20 }],
+	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 0 }],
 	editable: true,
 	view_only_reason: null,
 	available_kinds: ['cell'],
@@ -105,6 +117,7 @@ beforeEach(() => {
 	core.getCells.mockResolvedValue({ ready: false, max_id: 0, cells: [], error: null });
 	core.closeImage.mockResolvedValue(undefined);
 	core.onCellsReady.mockResolvedValue(() => {});
+	core.onPyramidProgress.mockResolvedValue(() => {});
 	core.onJournalEvent.mockResolvedValue(() => {});
 	vi.stubGlobal(
 		'ResizeObserver',
@@ -128,21 +141,18 @@ afterEach(() => {
 });
 
 describe('EditorCanvas', () => {
-	it('recovered edits are announced with a toast, and the journal notice stays shown', async () => {
+	it('recovered edits are announced with a toast; the notice is the editor page’s, not the canvas’s', async () => {
 		toasts.set([]);
+		journalNotices.set(new Map());
 		const notice = 'Unsaved edits made by alice on 2026-12-01 10:00 could not be applied because the mask has changed since. They were kept in D:/p q/.edits/x.cqj.orphaned-20261202-101500.';
 		core.openImage.mockResolvedValue({ ...info(4), recovered_edits: 3, journal_notice: notice });
 		const app = mount(EditorCanvas, { target, props });
 		await settle();
 		expect(get(toasts).map((t) => t.message)).toContain('Recovered 3 unsaved edit(s) on cond A/img1');
-		const banner = target.querySelector('[data-testid="journal-notice"]');
-		expect(banner?.textContent).toBe(notice);
-		// A later failure of the journal is added to it.
-		const listener = core.onJournalEvent.mock.calls[0][0] as (e: { handle: number; message: string }) => void;
-		listener({ handle: 99, message: 'someone else' });
-		listener({ handle: 4, message: 'Edits to this image are not protected against a crash: disk full' });
-		flushSync();
-		expect(banner?.textContent).toBe(`${notice} Edits to this image are not protected against a crash: disk full`);
+		expect(target.querySelector('[data-testid="journal-notice"]')).toBeNull();
+		expect(core.onJournalEvent).not.toHaveBeenCalled();
+		// What JournalNotice shows was recorded for this handle.
+		expect(get(journalNotices).get(4)).toMatchObject({ recovered: 3, canUndo: true, notice });
 		unmount(app);
 	});
 
@@ -200,6 +210,7 @@ describe('EditorCanvas', () => {
 		expect(errors[0].textContent).toContain('The mask file changed on disk');
 		expect(get(editor).selection.size).toBe(0);
 		unmount(app);
+		await settle(); // closed once its queued edits are through
 		expect(core.closeImage).toHaveBeenCalledWith(3);
 	});
 
@@ -249,8 +260,11 @@ describe('EditorCanvas', () => {
 		unmount(app);
 	});
 
+	// A move carries the left button held (`buttons: 1`) unless told otherwise, as a drag does.
 	const pointer = (canvas: HTMLCanvasElement, type: string, x: number, y: number, init: MouseEventInit = {}) =>
-		canvas.dispatchEvent(new MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true, ...init }));
+		canvas.dispatchEvent(
+			new MouseEvent(type, { button: 0, buttons: type === 'pointermove' ? 1 : 0, clientX: x, clientY: y, bubbles: true, ...init })
+		);
 	const noResult = (): EditResult => ({
 		meta: { edit_id: 0, label: '', changed: [], removed: [], new_indices: [], max_id: 0, dirty: false, coarse_invalid: [], message: null },
 		patches: []
@@ -292,6 +306,210 @@ describe('EditorCanvas', () => {
 		expect(get(editor).brushRadius).toBe(9);
 		press({ key: 'b', code: 'KeyB' });
 		expect(get(editor).tool).toBe('select');
+		unmount(app);
+	});
+
+	it('leaving the editor mid-stroke: the stroke’s tail and queued edits reach Rust before the image is closed', async () => {
+		// Final review M-ED3: the close went first, so a clean store could be removed under them.
+		core.openImage.mockResolvedValue(info(12));
+		const first = deferred<EditResult>();
+		core.edit.mockReturnValueOnce(first.promise).mockResolvedValue(noResult());
+		core.endStroke.mockResolvedValue(undefined);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		press({ key: 'b', code: 'KeyB' });
+		pointer(canvas, 'pointerdown', 100, 50);
+		pointer(canvas, 'pointermove', 110, 52);
+		pointer(canvas, 'pointermove', 120, 54);
+		await settle();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		unmount(app); // another workspace, mid-stroke, the first segment still in Rust
+		await settle();
+		expect(core.closeImage).not.toHaveBeenCalled();
+		first.resolve(noResult());
+		await settle();
+		const ops = core.edit.mock.calls.map((c) => c[1]);
+		expect(core.edit.mock.calls.every((c) => c[0] === 12)).toBe(true);
+		expect(ops).toHaveLength(2);
+		expect(ops[1].points).toEqual([[99.5, 49.5], [109.5, 51.5], [119.5, 53.5]]);
+		expect(core.endStroke).toHaveBeenCalledWith(12, ops[0].stroke_id);
+		expect(core.closeImage).toHaveBeenCalledWith(12);
+		const closedAt = core.closeImage.mock.invocationCallOrder[0];
+		expect(Math.max(...core.edit.mock.invocationCallOrder, ...core.endStroke.mock.invocationCallOrder)).toBeLessThan(closedAt);
+	});
+
+	it('an edit that fails after the editor was left is still said', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(13));
+		let refuse!: (e: unknown) => void;
+		core.edit.mockReturnValueOnce(new Promise<EditResult>((_, reject) => (refuse = reject)));
+		core.endStroke.mockResolvedValue(undefined);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		if (get(editor).tool !== 'brush') press({ key: 'b', code: 'KeyB' }); // B toggles; an earlier test may leave it in hand
+		pointer(canvas, 'pointerdown', 100, 50);
+		await settle();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		unmount(app);
+		refuse({ kind: 'Io', message: 'disk full' });
+		await settle();
+		expect(get(toasts).some((t) => t.message.includes('disk full'))).toBe(true);
+		expect(core.closeImage).toHaveBeenCalledWith(13);
+	});
+
+	describe('a brush stroke whose press is lost ends there, its end sent once, and nothing paints on hover', () => {
+		const exits: [string, (canvas: HTMLCanvasElement) => void][] = [
+			['lostpointercapture', (c) => c.dispatchEvent(new MouseEvent('lostpointercapture', { bubbles: true }))],
+			['pointercancel', (c) => c.dispatchEvent(new MouseEvent('pointercancel', { bubbles: true }))],
+			['a move with no button pressed', (c) => pointer(c, 'pointermove', 130, 60, { buttons: 0 })],
+			['window blur', () => window.dispatchEvent(new Event('blur'))],
+			[
+				'the window hidden',
+				() => {
+					vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+					document.dispatchEvent(new Event('visibilitychange'));
+				}
+			]
+		];
+		for (const [how, exit] of exits) {
+			it(how, async () => {
+				core.openImage.mockResolvedValue(info(21));
+				core.edit.mockResolvedValue(noResult());
+				core.endStroke.mockResolvedValue(undefined);
+				const app = mount(EditorCanvas, { target, props });
+				await settle();
+				const canvas = target.querySelector('canvas')!;
+				vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+				editor.update((s) => ({ ...s, tool: 'brush' }));
+				flushSync();
+				pointer(canvas, 'pointerdown', 100, 50);
+				pointer(canvas, 'pointermove', 110, 52);
+				await settle();
+				exit(canvas);
+				await settle();
+				const sent = core.edit.mock.calls.length;
+				// The pointer hovers on, the button up (Alt+Tab mid-drag): nothing more is painted.
+				for (let x = 140; x < 200; x += 10) pointer(canvas, 'pointermove', x, 60, { buttons: 0, altKey: true });
+				pointer(canvas, 'pointerup', 200, 60);
+				await settle();
+				expect(core.edit.mock.calls.length).toBe(sent);
+				expect(core.endStroke).toHaveBeenCalledTimes(1);
+				const ids = new Set(core.edit.mock.calls.map((c) => c[1].stroke_id));
+				expect([...ids]).toEqual([core.endStroke.mock.calls[0][1]]);
+				unmount(app);
+			});
+		}
+
+		it('moves of another pointer are not the stroke', async () => {
+			core.openImage.mockResolvedValue(info(22));
+			core.edit.mockResolvedValue(noResult());
+			core.endStroke.mockResolvedValue(undefined);
+			const app = mount(EditorCanvas, { target, props });
+			await settle();
+			const canvas = target.querySelector('canvas')!;
+			vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+			editor.update((s) => ({ ...s, tool: 'brush' }));
+			flushSync();
+			const withId = (type: string, x: number, id: number) => {
+				const e = new MouseEvent(type, { button: 0, buttons: 1, clientX: x, clientY: 50, bubbles: true });
+				Object.defineProperty(e, 'pointerId', { value: id });
+				canvas.dispatchEvent(e);
+			};
+			withId('pointerdown', 100, 1);
+			withId('pointermove', 300, 2);
+			withId('pointerup', 110, 1);
+			await settle();
+			const points = core.edit.mock.calls.flatMap((c) => c[1].points as number[][]);
+			expect(points.every(([x]) => x < 200)).toBe(true);
+			expect(core.endStroke).toHaveBeenCalledTimes(1);
+			unmount(app);
+		});
+
+		it('a stroke whose end fails says so', async () => {
+			toasts.set([]);
+			core.openImage.mockResolvedValue(info(23));
+			core.edit.mockResolvedValue(noResult());
+			core.endStroke.mockRejectedValue({ kind: 'Io', message: 'The stroke is applied but not yet protected against a crash: disk' });
+			const app = mount(EditorCanvas, { target, props });
+			await settle();
+			const canvas = target.querySelector('canvas')!;
+			vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+			editor.update((s) => ({ ...s, tool: 'brush' }));
+			flushSync();
+			pointer(canvas, 'pointerdown', 100, 50);
+			pointer(canvas, 'pointerup', 100, 50);
+			await settle();
+			expect(get(toasts).some((t) => t.message.includes('not yet protected against a crash'))).toBe(true);
+			unmount(app);
+		});
+	});
+
+	it('a store in a save conflict refuses the tools and edit keys, saying why once', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(24));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		saveStates.set(new Map([[24, { handle: 24, state: 'conflict', message: 'changed', saved_at: null }]]));
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		editor.update((s) => ({ ...s, tool: 'brush' }));
+		flushSync();
+		pointer(canvas, 'pointerdown', 100, 50);
+		pointer(canvas, 'pointerup', 100, 50);
+		select(0, false);
+		press({ key: 'z', code: 'KeyZ', ctrlKey: true });
+		await settle();
+		expect(core.edit).not.toHaveBeenCalled();
+		expect(core.undo).not.toHaveBeenCalled();
+		const said = get(toasts).map((t) => t.message);
+		expect(said).toEqual(['The mask was changed outside the editor: choose Keep my edits or Discard before editing it further']);
+		saveStates.set(new Map());
+		editor.update((s) => ({ ...s, tool: 'select' }));
+		unmount(app);
+	});
+
+	it('ImageJ actions go through the edit gate: in a save conflict or while an operation runs, no import, RoiSet or Fiji', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(25));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const api = app as unknown as {
+			previewImport: (p: string, m: 'replace' | 'add') => Promise<unknown>;
+			importRois: (token: number) => void;
+			writeRoisetNow: () => Promise<void>;
+			openInFiji: () => Promise<void>;
+		};
+		saveStates.set(new Map([[25, { handle: 25, state: 'conflict', message: 'changed', saved_at: null }]]));
+		expect(await api.previewImport('C:\\from fiji\\RoiSet.zip', 'add')).toBeNull();
+		api.importRois(7);
+		await api.writeRoisetNow();
+		await api.openInFiji();
+		await settle();
+		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.previewImport).not.toHaveBeenCalled();
+		expect(core.save).not.toHaveBeenCalled();
+		expect(core.openInFiji).not.toHaveBeenCalled();
+		expect(get(toasts).map((t) => t.message)).toEqual([
+			'The mask was changed outside the editor: choose Keep my edits or Discard before editing it further'
+		]);
+		saveStates.set(new Map());
+		toasts.set([]);
+		editor.update((s) => ({ ...s, opRunning: 'dilate' }));
+		expect(await api.previewImport('C:\\from fiji\\RoiSet.zip', 'add')).toBeNull();
+		api.importRois(7);
+		await api.writeRoisetNow();
+		await api.openInFiji();
+		await settle();
+		expect(core.importRois).not.toHaveBeenCalled();
+		expect(core.previewImport).not.toHaveBeenCalled();
+		expect(core.save).not.toHaveBeenCalled();
+		expect(core.openInFiji).not.toHaveBeenCalled();
+		expect(get(toasts).map((t) => t.message)).toContain('A mask operation is still running on this image');
+		editor.update((s) => ({ ...s, opRunning: null }));
 		unmount(app);
 	});
 
@@ -432,22 +650,24 @@ describe('EditorCanvas', () => {
 		return app;
 	}
 
-	it('the coarse tiles an edit made stale are fetched and swapped in with its patches', async () => {
-		const coarseOld: Tile = { layer: 0, level: 1, tx: 0, ty: 0, w: 200, h: 150, apron: 1, data: new Uint32Array(202 * 152).fill(1) };
-		const coarseNew: Tile = { ...coarseOld, data: new Uint32Array(202 * 152) };
+	it('the coarse tiles an edit made stale are patched from its level-0 patches, with no fetch', async () => {
 		const app = await openWithCell(2);
-		tileCache.put(tileKey(0, 1, 0, 0), coarseOld);
-		const order: string[] = [];
-		patchSpy.mockImplementation(() => order.push('patch'));
-		core.fetchTiles.mockImplementation(async (_h: number, reqs: { level: number }[]) => {
-			if (reqs.length === 1 && reqs[0].level === 1) order.push('fetch coarse');
-			return reqs.length === 1 && reqs[0].level === 1 ? { tiles: [coarseNew], newIndices: [] } : { tiles: [], newIndices: [] };
-		});
+		const coarse: Tile = { layer: 0, level: 1, tx: 0, ty: 0, w: 200, h: 150, apron: 1, data: new Uint32Array(202 * 152).fill(1) };
+		tileCache.put(tileKey(0, 1, 0, 0), coarse);
+		patchLevelSpy.mockReset();
+		const fetched = core.fetchTiles.mock.calls.length;
 		core.edit.mockResolvedValue(deleteResult({ coarse_invalid: [[1, 0, 0]] }));
 		press({ key: 'Delete', code: 'Delete' });
 		await settle();
-		expect(order.slice(0, 2)).toEqual(['fetch coarse', 'patch']); // fetched before anything changed
-		expect(tileCache.peek(tileKey(0, 1, 0, 0))).toBe(coarseNew);
+		expect(patchSpy).toHaveBeenCalledTimes(1);
+		// Level-0 own pixel (0, 0) is level-1 pixel (0, 0): apron (1, 1) of coarse tile (0, 0).
+		expect(patchLevelSpy).toHaveBeenCalledTimes(1);
+		const [level, p] = patchLevelSpy.mock.calls[0];
+		expect(level).toBe(1);
+		expect(p).toMatchObject({ tx: 0, ty: 0, x: 1, y: 1, w: 1, h: 1 });
+		const asked = core.fetchTiles.mock.calls.slice(fetched).flatMap(([, reqs]) => reqs as { layer: number; level: number }[]);
+		expect(asked.some((r) => r.layer === 0 && r.level === 1)).toBe(false); // kept, not refetched
+		expect(tileCache.peek(tileKey(0, 1, 0, 0))).toBe(coarse);
 		unmount(app);
 	});
 
@@ -574,5 +794,70 @@ describe('EditorCanvas', () => {
 			unmount(app);
 		});
 	});
+
+	it('opens a large image on its coarse levels, asks for finer channel tiles as they land, and says how far it is', async () => {
+		let progress: ((e: import('$lib/editor/protocol').PyramidEvent) => void) | null = null;
+		core.onPyramidProgress.mockImplementation(async (cb: typeof progress) => {
+			progress = cb;
+			return () => {};
+		});
+		const big: OpenInfo = {
+			...info(21),
+			width: 1300,
+			height: 700,
+			levels: 3,
+			channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 2 }]
+		};
+		core.openImage.mockResolvedValue(big);
+		// Every tile asked for arrives (tiny), so the view moves on to the next ones.
+		core.fetchTiles.mockImplementation(async (_h: number, reqs: { layer: number; level: number; tx: number; ty: number }[]) => ({
+			tiles: reqs.map((r) => ({ ...r, w: 1, h: 1, apron: r.layer === 0 ? 1 : 0, data: r.layer === 0 ? new Uint32Array(9) : new Uint16Array(1) })),
+			newIndices: []
+		}));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		await new Promise((r) => setTimeout(r, 200)); // past the fit's zoom settling: the view's own level
+		await settle();
+		const asked = () => core.fetchTiles.mock.calls.flatMap((c) => c[1] as { layer: number; level: number }[]);
+		expect(asked().some((r) => r.layer === 0 && r.level < 2)).toBe(true);
+		expect(asked().filter((r) => r.layer === 1).every((r) => r.level === 2)).toBe(true);
+		expect(get(editor).preparing).toBe(0);
+
+		progress!({ handle: 21, ready_from: [2], percent: 40, complete: false, error: null });
+		await settle();
+		expect(get(editor).preparing).toBe(40);
+		core.fetchTiles.mockClear();
+		progress!({ handle: 99, ready_from: [0], percent: 100, complete: true, error: null }); // another store's
+		progress!({ handle: 21, ready_from: [0], percent: 100, complete: true, error: null });
+		await settle();
+		await new Promise((r) => setTimeout(r, 50));
+		await settle();
+		expect(get(editor).preparing).toBeNull();
+		expect(asked().some((r) => r.layer === 1 && r.level < 2)).toBe(true);
+		unmount(app);
+	});
+
+	it('a pyramid event that lands before the open answers is applied when it does', async () => {
+		let progress: ((e: import('$lib/editor/protocol').PyramidEvent) => void) | null = null;
+		core.onPyramidProgress.mockImplementation(async (cb: typeof progress) => {
+			progress = cb;
+			return () => {};
+		});
+		const pending = deferred<OpenInfo>();
+		core.openImage.mockReturnValue(pending.promise);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		progress!({ handle: 31, ready_from: [0], percent: 100, complete: true, error: null });
+		pending.resolve({
+			...info(31),
+			channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 1 }]
+		});
+		await settle();
+		expect(get(editor).handle).toBe(31);
+		expect(get(editor).preparing).toBeNull();
+		unmount(app);
+	});
 });
+
+
 

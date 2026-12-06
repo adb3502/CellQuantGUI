@@ -3,6 +3,11 @@
  * All endpoints are prefixed with /api/v1.
  */
 
+import { saveExport, suggestedName, FILTERS, type SaveOutcome } from '$lib/shell/export';
+import { projectName } from '$lib/shell/project';
+import type { StatsRequest } from '$lib/components/charts/figure/cells';
+import type { EngineStats } from '$lib/components/charts/figure/engine-stats';
+import { experimentPath, outputPath } from '$stores/experiment';
 import { get } from 'svelte/store';
 import { authToken } from '$stores/auth';
 import { setProjectAccess } from '$stores/experiment';
@@ -22,7 +27,8 @@ import type {
 	QCSummary,
 	MaskStatusResponse,
 	CellInfo,
-	ImageMetadata
+	ImageMetadata,
+	SystemStatus
 } from './types';
 
 
@@ -174,6 +180,13 @@ export async function importDb(
 	path: string
 ): Promise<{ users: number; projects: number; activity: number }> {
 	return request('/auth/import-db', { method: 'POST', body: JSON.stringify({ path }) });
+}
+
+/** Copy the bundled sample experiment into a new sub-folder of `destination`; returns its path. */
+export async function copySampleImages(
+	destination: string
+): Promise<{ path: string; conditions: number; files: number }> {
+	return request('/samples/copy', { method: 'POST', body: JSON.stringify({ destination }) });
 }
 
 /** Release the project's lock. 409 while tasks are still running. */
@@ -374,28 +387,7 @@ export async function openResultFolder(
 	});
 }
 
-// ── Images / Tiles ───────────────────────────────────────
-
-export function tileUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string,
-	level: number,
-	col: number,
-	row: number
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/${level}/${col}_${row}.png`);
-}
-
-export function tileUrlTemplate(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/tile/{z}/{x}_{y}.png`);
-}
+// ── Images ───────────────────────────────────────────────
 
 export function thumbnailUrl(
 	sessionId: string,
@@ -419,40 +411,6 @@ export function renderUrl(
 	return apiUrl(base);
 }
 
-export function rawTiffUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/raw`);
-}
-
-export function imagePngUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	channel: string
-): string {
-	return apiUrl(`/images/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/${encodeURIComponent(channel)}/png`);
-}
-
-export function maskTiffUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tiff`);
-}
-
-export function maskPngUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/png`);
-}
-
 export async function getImageMetadata(
 	sessionId: string,
 	condition: string,
@@ -464,14 +422,86 @@ export async function getImageMetadata(
 
 // ── Segmentation ─────────────────────────────────────────
 
+/** An image whose masks were edited by hand in the editor. */
+export interface EditedImage {
+	condition: string;
+	base_name: string;
+}
+
+/**
+ * The segmentation run was refused because it would overwrite masks edited
+ * in the editor: the person must choose, for this run, `skip` or `overwrite`.
+ */
+export class EditedMasksError extends ApiError {
+	constructor(
+		public edited_count: number,
+		public edited: EditedImage[],
+		/** Set when which masks were edited is unknown: every image with a mask is listed. */
+		public edits_unknown: EditsUnknown | null = null
+	) {
+		super(409, `${edited_count} image(s) have masks edited by hand.`);
+		this.name = 'EditedMasksError';
+	}
+}
+
+/**
+ * The images a run would re-segment whose masks were edited by hand (empty:
+ * none), asked before the run so the normal path has no 409. The run itself
+ * still refuses with {@link EditedMasksError} if a mask was edited meanwhile.
+ */
+export async function getEditedInRun(
+	sessionId: string,
+	skipExisting: boolean
+): Promise<{ edited_count: number; edited: EditedImage[]; edits_unknown: EditsUnknown | null }> {
+	const body = await request<{ edited_count?: unknown; edited?: unknown; edits_unknown?: unknown }>(
+		`/segmentation/edited/${sessionId}?skip_existing=${skipExisting ? 'true' : 'false'}`
+	);
+	const edited = (Array.isArray(body.edited) ? body.edited : [])
+		.filter((e): e is EditedImage => typeof e?.condition === 'string' && typeof e?.base_name === 'string')
+		.map((e) => ({ condition: e.condition, base_name: e.base_name }));
+	return {
+		edited_count: typeof body.edited_count === 'number' ? body.edited_count : edited.length,
+		edited,
+		edits_unknown: editsUnknownOf(body.edits_unknown)
+	};
+}
+
+/**
+ * Start a segmentation run. When it would overwrite masks edited in the
+ * editor and `edited` is not given, rejects with {@link EditedMasksError}
+ * (an `ApiError(409)` carrying `edited_count` and `edited`); nothing runs.
+ */
 export async function runSegmentation(
 	sessionId: string,
-	params: SegmentationParams
+	params: SegmentationParams & { edited?: 'overwrite' | 'skip' }
 ): Promise<{ task_id: string }> {
-	return request(`/segmentation/run`, {
+	const res = await engineFetch(`/segmentation/run`, {
 		method: 'POST',
+		headers: { 'Content-Type': 'application/json', ...authHeaders() },
 		body: JSON.stringify({ session_id: sessionId, ...params })
 	});
+	if (res.status === 409) {
+		const text = await res.text();
+		let body: { detail?: unknown; edited_count?: unknown; edited?: unknown; edits_unknown?: unknown } | null = null;
+		try {
+			body = JSON.parse(text);
+		} catch {
+			body = null;
+		}
+		if (body?.detail === 'edited_masks' && typeof body.edited_count === 'number' && Array.isArray(body.edited)) {
+			const edited = body.edited
+				.filter((e): e is EditedImage => typeof e?.condition === 'string' && typeof e?.base_name === 'string')
+				.map((e) => ({ condition: e.condition, base_name: e.base_name }));
+			throw new EditedMasksError(body.edited_count, edited, editsUnknownOf(body.edits_unknown));
+		}
+		throw refusal(409, text, false);
+	}
+	if (!res.ok) {
+		const text = await res.text();
+		if (res.status === 423) throw refusal(423, text, false);
+		throw new ApiError(res.status, text);
+	}
+	return res.json();
 }
 
 export async function getSegmentationStatus(taskId: string): Promise<SegmentationStatus> {
@@ -528,59 +558,6 @@ export function maskRenderUrl(
 	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/render?size=${size}&style=${style}&bg=${encodeURIComponent(bg)}&nuclear=${nuclear}`);
 }
 
-export function maskTileUrl(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	z: number,
-	x: number,
-	y: number
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/${z}/${x}_${y}.png`);
-}
-
-export function maskTileUrlTemplate(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): string {
-	return apiUrl(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/tile/{z}/{x}_{y}.png`);
-}
-
-export async function getCellAt(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	row: number,
-	col: number
-): Promise<{ cell_id: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/cell-at/${row}/${col}`);
-}
-
-export async function deleteCell(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellId: number
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/delete-cell`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_id: cellId })
-	});
-}
-
-export async function mergeCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[]
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/merge-cells`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds })
-	});
-}
-
 export async function getMaskStats(
 	sessionId: string,
 	condition: string,
@@ -589,118 +566,30 @@ export async function getMaskStats(
 	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/stats`);
 }
 
-export async function addCellPolygon(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	polygonCoords: number[][],
-	overwrite: boolean = false
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/add-cell`, {
-		method: 'PUT',
-		body: JSON.stringify({ polygon_coords: polygonCoords, overwrite })
-	});
+// ── ImageJ RoiSet (editor, Task 12) ──────────────────────
+
+/** What `POST /editor/{session}/roiset` did. */
+export interface RoisetReport {
+	n_cells: number;
+	/** Cells with holes or several fragments, written as the outline of their largest part. */
+	lossy_ids: number[];
+	/** Entries taken unchanged from the previous RoiSet. */
+	reused: number;
+	/** False when `auto` and the image has too many cells (nothing written). */
+	written: boolean;
+	roiset_path: string;
 }
 
-export async function addCellFlood(
+/**
+ * Write `<image>_RoiSet.zip` beside a committed mask (a no-op when the one on
+ * disk is current). `auto`: the editor asks on its own, and above 20 000
+ * cells nothing is written. Quiet: callers show the outcome themselves.
+ */
+export async function writeRoiset(
 	sessionId: string,
-	condition: string,
-	baseName: string,
-	row: number,
-	col: number,
-	threshold: number = 0.3
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/add-cell-flood`, {
-		method: 'PUT',
-		body: JSON.stringify({ row, col, threshold })
-	});
-}
-
-export async function dilateCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[],
-	iterations: number = 1
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/dilate`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds, iterations })
-	});
-}
-
-export async function erodeCells(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds: number[],
-	iterations: number = 1
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/erode`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds, iterations })
-	});
-}
-
-export async function smoothMasks(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	cellIds?: number[],
-	sigma: number = 1.0
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/smooth`, {
-		method: 'PUT',
-		body: JSON.stringify({ cell_ids: cellIds ?? null, sigma })
-	});
-}
-
-export async function fillHoles(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	maxHoleSize?: number
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/fill-holes`, {
-		method: 'PUT',
-		body: JSON.stringify({ max_hole_size: maxHoleSize ?? null })
-	});
-}
-
-export async function cleanSmall(
-	sessionId: string,
-	condition: string,
-	baseName: string,
-	minSize: number = 50
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/clean-small`, {
-		method: 'PUT',
-		body: JSON.stringify({ min_size: minSize })
-	});
-}
-
-export async function undoMaskEdit(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<{ success: boolean; n_cells: number }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/undo`, {
-		method: 'POST'
-	});
-}
-
-export async function getUndoDepth(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<{ depth: number; can_undo: boolean }> {
-	return request(`/masks/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}/undo-depth`);
-}
-
-export async function getEditStatus(
-	sessionId: string
-): Promise<{ edited_images: { condition: string; base_name: string }[] }> {
-	return request(`/masks/${sessionId}/edit-status`);
+	body: { condition: string; base_name: string; kind: string; auto: boolean }
+): Promise<RoisetReport> {
+	return request(`/editor/${encodeURIComponent(sessionId)}/roiset`, { method: 'POST', body: JSON.stringify(body) }, QUIET);
 }
 
 // ── Quantification ───────────────────────────────────────
@@ -715,11 +604,92 @@ export async function runQuantification(
 	});
 }
 
+/** Results out of date after mask edits (desktop app only: 404 in the browser). */
+export interface StaleResults {
+	ctcf: { condition: string; base_name: string; kinds: ('cell' | 'nuclear')[] }[];
+	video: { condition: string; base_name: string }[];
+	ctcf_update: 'partial' | 'full' | 'unavailable';
+	video_update: 'partial' | 'full' | 'unavailable';
+	/** Which masks were edited is unknown (a damaged record was set aside). */
+	edits_unknown?: EditsUnknown | null;
+}
+
+/** CellQuant's record of hand edits was damaged and set aside; nobody has checked the masks yet. */
+export interface EditsUnknown {
+	/** When the record was started afresh (ISO time), if known. */
+	since: string | null;
+	set_aside: string[];
+}
+
+export function editsUnknownOf(v: unknown): EditsUnknown | null {
+	if (!v || typeof v !== 'object') return null;
+	const o = v as { since?: unknown; set_aside?: unknown };
+	return {
+		since: typeof o.since === 'string' ? o.since : null,
+		set_aside: Array.isArray(o.set_aside) ? o.set_aside.filter((n): n is string => typeof n === 'string') : []
+	};
+}
+
+/**
+ * "I have checked the masks": clear the unknown-edits flag (an administrator
+ * or the project's owner only; the engine answers 403 otherwise).
+ */
+export async function clearEditsUnknown(sessionId: string): Promise<{ renamed: string[] }> {
+	return request(`/editor/${sessionId}/edits-unknown/clear`, { method: 'POST' }, QUIET);
+}
+
+export async function getStaleResults(sessionId: string): Promise<StaleResults> {
+	return request(`/editor/${sessionId}/stale`, undefined, QUIET);
+}
+
+/** Re-quantify only the images edited since the last quantification, with its settings. */
+export async function updateQuantification(sessionId: string): Promise<{ task_id: string }> {
+	return request(`/quantification/update`, {
+		method: 'POST',
+		body: JSON.stringify({ session_id: sessionId })
+	}, QUIET);
+}
+
+/** Recompute the traces of videos whose ROIs were edited, from the saved ROIs. */
+export async function updateVideo(sessionId: string): Promise<{ task_id: string }> {
+	return request(`/video/update`, {
+		method: 'POST',
+		body: JSON.stringify({ session_id: sessionId })
+	}, QUIET);
+}
+
+/** The Results table's view: engine-side sort, filters and Show flagged (Studio Panels Task 15). */
+export interface ResultsQuery {
+	sort?: string | null;
+	desc?: boolean;
+	hideFlagged?: boolean;
+	conditions?: string[];
+	filters?: { col: string; op: string; value: unknown }[];
+}
+
+/** The page URL's query string; no query at all asks for exactly the old response. */
+export function resultsQueryString(query?: ResultsQuery, perPage?: number): string {
+	const q = new URLSearchParams();
+	if (perPage !== undefined) q.set('per_page', String(perPage));
+	if (query) {
+		if (query.sort) q.set('sort', query.sort);
+		if (query.desc !== undefined) q.set('desc', String(query.desc));
+		if (query.hideFlagged !== undefined) q.set('hide_flagged', String(query.hideFlagged));
+		for (const c of query.conditions ?? []) q.append('conditions', c);
+		if (query.filters && query.filters.length) q.set('filters', JSON.stringify(query.filters));
+	}
+	const s = q.toString();
+	return s ? `?${s}` : '';
+}
+
 export async function getResultsPage(
 	sessionId: string,
-	page: number
+	page: number,
+	query?: ResultsQuery,
+	perPage?: number,
+	signal?: AbortSignal
 ): Promise<ResultsPage> {
-	return request(`/quantification/results/${sessionId}/page/${page}`);
+	return request(`/quantification/results/${sessionId}/page/${page}${resultsQueryString(query, perPage)}`, { signal });
 }
 
 export async function getChartData(sessionId: string): Promise<{
@@ -809,47 +779,75 @@ export async function getNellieColumns(sessionId: string): Promise<{ columns: st
 
 // ── Export ────────────────────────────────────────────────
 
-async function downloadFile(path: string, filename: string): Promise<void> {
-	const res = await engineFetch(path, { method: 'POST' });
-	if (!res.ok) throw new ApiError(res.status, await res.text());
-	const blob = await res.blob();
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement('a');
-	a.href = url;
-	a.download = filename;
-	a.click();
-	URL.revokeObjectURL(url);
+/** An export's bytes from the engine (the engine also keeps its own copy in the output folder). */
+export async function fetchExportBytes(path: string, method: 'GET' | 'POST' = 'POST', body?: unknown): Promise<ArrayBuffer> {
+	const res = await engineFetch(path, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+	if (!res.ok) throw new ApiError(res.status, exportRefusal(res.status, await res.text()));
+	return res.arrayBuffer();
 }
 
-export async function exportCsv(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.csv');
+/** What the person reads when an export is refused: the engine's sentence, never raw JSON or a bare code. */
+export function exportRefusal(status: number, text: string): string {
+	try {
+		const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+		if (typeof detail === 'string' && detail.trim()) return detail.trim();
+	} catch {
+		// not JSON: fall through
+	}
+	if (status === 404) return 'there is nothing to export yet';
+	if (status === 503) return 'this export is not available in this installation';
+	return `the engine could not make the file (error ${status})`;
 }
 
-export async function exportExcel(sessionId: string, includeOutliers = false): Promise<void> {
-	await downloadFile(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`, 'cellquant_results.xlsx');
+function exportProject(): string | null {
+	return projectName(get(experimentPath));
 }
 
-export async function exportRois(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<void> {
-	await downloadFile(
-		`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`,
-		`${baseName}_rois.zip`
-	);
+/** Save as, then the engine's CSV export, byte for byte. */
+export async function exportCsv(sessionId: string, includeOutliers = false): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('csv', { project: exportProject() }),
+		filters: FILTERS.csv,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/csv/${sessionId}?include_outliers=${includeOutliers}`)
+	});
 }
 
-// ── Napari ───────────────────────────────────────────────
+/**
+ * Save as, then the engine's Excel export: the results, then the summary by condition and the
+ * statistics at the cell and field level (for the figure's measurement and filters when given,
+ * and for every CTCF column).
+ */
+export async function exportExcel(sessionId: string, includeOutliers = false, statistics?: StatsRequest | null): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('xlsx', { project: exportProject() }),
+		filters: FILTERS.xlsx,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/excel/${sessionId}?include_outliers=${includeOutliers}`, 'POST', statistics ?? undefined)
+	});
+}
 
-export async function launchNapari(
-	sessionId: string,
-	condition: string,
-	baseName: string
-): Promise<void> {
-	await request('/napari/launch', {
-		method: 'POST',
-		body: JSON.stringify({ session_id: sessionId, condition, base_name: baseName })
+/** The statistics of a Results figure at every level (cells, fields, and replicates if any). */
+export async function getStatistics(sessionId: string, req: StatsRequest, signal?: AbortSignal): Promise<EngineStats> {
+	return request(`/quantification/statistics/${sessionId}`, { method: 'POST', body: JSON.stringify(req), signal });
+}
+
+/** Save as, then the figure's statistics as one CSV table (summary by condition, cells, fields). */
+export async function exportStatistics(sessionId: string, req: StatsRequest, title: string): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: `${(title || exportProject() || 'cellquant').replace(/\s+/g, '_')}_statistics.csv`,
+		filters: FILTERS.csv,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/statistics/${sessionId}`, 'POST', req)
+	});
+}
+
+export async function exportRois(sessionId: string, condition: string, baseName: string): Promise<SaveOutcome> {
+	return saveExport({
+		suggestedName: suggestedName('rois', { project: exportProject(), base: baseName }),
+		filters: FILTERS.zip,
+		defaultDir: get(outputPath),
+		bytes: () => fetchExportBytes(`/export/rois/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`)
 	});
 }
 
@@ -920,6 +918,11 @@ export async function listCustomModels(): Promise<{
 
 // ── Health ───────────────────────────────────────────────
 
+/** This engine's jobs, the GPU name and who holds the GPU (the status bar). */
+export async function getSystemStatus(): Promise<SystemStatus> {
+	return request<SystemStatus>('/system/status');
+}
+
 export async function healthCheck(): Promise<{ status: string; version: string }> {
 	const res = await fetch(healthUrl());
 	return res.json();
@@ -979,7 +982,7 @@ export async function getVideoTraceMatrix(
 
 export async function getVideoInfo(
 	sessionId: string, condition: string, baseName: string
-): Promise<{ n_frames: number; has_rois: boolean; n_cells: number }> {
+): Promise<{ n_frames: number; has_rois: boolean; n_cells: number; has_traces?: boolean }> {
 	return request(`/video/info/${sessionId}/${encodeURIComponent(condition)}/${encodeURIComponent(baseName)}`);
 }
 
@@ -1118,4 +1121,28 @@ export async function getSABetaGalSummary(sessionId: string): Promise<any> {
 
 export async function getSABetaGalResults(sessionId: string): Promise<any> {
 	return request(`/sabetagal/results/${sessionId}`);
+}
+
+// ── Editor: cell flags (Task 9) ──────────────────────────
+
+/** `GET /editor/{sid}/flags`: outlier and QC flags of one image's cells (desktop only). */
+export interface CellFlagsResponse {
+	/** The image has result rows. */
+	quantified: boolean;
+	/** Its masks were edited since it was quantified: no `qc_rejected` is reported. */
+	stale: boolean;
+	/** Cell id (a JSON key, so a string) -> `"outlier:<x>"` flags, or `["qc_rejected"]`. */
+	flags: Record<string, string[]>;
+	/** The project has results at all (an image without rows may have had every cell rejected by QC). */
+	project_quantified: boolean;
+	/** `"ctcf"`, `"other"` (results without CTCF columns: Nellie's alone) or null. */
+	results_source?: string | null;
+	/** The saved mask is newer than the results (or they cannot be dated): stale. */
+	results_older_than_mask?: boolean;
+}
+
+/** A failure throws; its text is `apiErrorMessage(e)` (the engine's sentence). */
+export async function getCellFlags(sessionId: string, condition: string, baseName: string): Promise<CellFlagsResponse> {
+	const q = new URLSearchParams({ condition, base_name: baseName });
+	return request(`/editor/${encodeURIComponent(sessionId)}/flags?${q}`, undefined, QUIET);
 }

@@ -3,6 +3,8 @@ import {
 	centreOnBox,
 	clientToDevice,
 	tilesForView,
+	takeBatches,
+	tilesToFetch,
 	fit,
 	imageToScreen,
 	levelFor,
@@ -12,8 +14,10 @@ import {
 	screenToImage,
 	visibleTiles,
 	zoomAt,
+	limitToReady,
 	type Viewport
 } from './viewport';
+import type { TileReq } from './protocol';
 
 const view = (over: Partial<Viewport> = {}): Viewport => ({ cx: 0, cy: 0, zoom: 1, width: 800, height: 600, ...over });
 
@@ -144,5 +148,62 @@ describe('clientToDevice', () => {
 		expect(clientToDevice(210, 170, rect, 600, 300)).toEqual([300, 150]);
 		expect(clientToDevice(5, 6, { left: 0, top: 0, width: 0, height: 0 }, 10, 10)).toEqual([5, 6]);
 		Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+	});
+});
+
+describe('tilesToFetch', () => {
+	const req = (level: number, tx = 0): TileReq => ({ layer: 1, level, tx, ty: 0 });
+	const needed = [req(4), req(2, 0), req(2, 1), req(2, 2)];
+
+	it('fetches what is not held', () => {
+		expect(tilesToFetch(needed, (_, i) => i === 1, false, 4)).toEqual([req(4), req(2, 1), req(2, 2)]);
+	});
+
+	it('only the coarsest level while the zoom is still changing', () => {
+		expect(tilesToFetch(needed, () => false, true, 4)).toEqual([req(4)]);
+		expect(tilesToFetch(needed, (r) => r.level === 4, true, 4)).toEqual([]);
+	});
+});
+
+describe('takeBatches', () => {
+	const size = (n: number) => n;
+	it('batches up to the bytes, no more than the free slots', () => {
+		const r = [1, 1, 1, 2, 2, 3];
+		expect(takeBatches(r, size, 3, 1)).toEqual([[1, 1, 1]]);
+		expect(takeBatches(r, size, 3, 9)).toEqual([[1, 1, 1], [2], [2], [3]]);
+		expect(takeBatches(r, size, 3, 0)).toEqual([]);
+		expect(takeBatches([], size, 3, 2)).toEqual([]);
+	});
+
+	it('a request larger than the limit goes alone', () => {
+		expect(takeBatches([5, 1, 1], size, 3, 9)).toEqual([[5], [1, 1]]);
+	});
+});
+
+describe('limitToReady', () => {
+	it('asks for a channel at the finest level built so far, once per covering tile; labels as asked', () => {
+		const needed = [
+			{ layer: 1, level: 3, tx: 0, ty: 0 },
+			{ layer: 0, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 4, ty: 3 },
+			{ layer: 2, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 9, ty: 2 }
+		];
+		expect(limitToReady(needed, [2, 0])).toEqual([
+			{ layer: 1, level: 3, tx: 0, ty: 0 },
+			{ layer: 0, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 2, tx: 1, ty: 0 },
+			{ layer: 2, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 2, tx: 2, ty: 0 }
+		]);
+	});
+
+	it('changes nothing once every level is built (or for a channel it knows nothing of)', () => {
+		const needed = [
+			{ layer: 1, level: 0, tx: 1, ty: 1 },
+			{ layer: 3, level: 0, tx: 1, ty: 1 }
+		];
+		expect(limitToReady(needed, [0])).toEqual(needed);
 	});
 });

@@ -1,10 +1,24 @@
 """Task workers that wrap core pipeline operations."""
 
+import os
 from pathlib import Path
 from typing import Optional
 
 from cellquant.core.io.channel_detect import resolve_channel_path
 from cellquant.tasks.queue import TaskInfo, TaskQueue
+
+# Which version of the measurement rules produced a quantification's rows
+# (recorded per run; part of what a kept per-image frame must match, so a
+# partial update never mixes rows computed under different rules).
+# 2026-12-04: cytoplasmic MCF for mitochondrial markers.
+MEASUREMENT_RULES = "2026-12-04"
+# Request values of ``background_scope`` (omitted = "kept_cells", the old rule).
+BACKGROUND_SCOPES = ("kept_cells", "all_objects")
+
+NO_NUCLEAR_CHANNEL = (
+    "Nucleus and cytoplasm measurements need a nuclear channel (a DNA stain such as DAPI or Hoechst). "
+    "Set one in the channel table, or untick Nucleus and Cytoplasm."
+)
 
 
 def run_segmentation_task(
@@ -31,7 +45,25 @@ def run_segmentation_task(
     _param_fields = {f.name for f in dataclasses.fields(SegmentationParams)}
     params = SegmentationParams(**{k: v for k, v in seg_params.items() if k in _param_fields})
     custom_model_path = seg_params.get("custom_model_path")
-    print(f"[CellQuant] Initializing Cellpose engine: model={params.model_type}, gpu={params.use_gpu}, batch={params.batch_size}")
+    from cellquant.core.segmentation.model_names import describe, model_actually_used
+    from cellquant.tasks import run_record
+    from cellquant.editor import mask_writer, stale as edit_guard, state as edit_state
+    # The edited images the person chose, for this run, to overwrite (the
+    # route lists them in the confirmation). Any other edited image is kept.
+    overwrite_edited = (
+        {(str(c), str(b)) for c, b in seg_params.get("overwrite_edited") or []}
+        if seg_params.get("edited") == "overwrite" else set()
+    )
+    model_info = model_actually_used(params.model_type, custom_model_path)
+    # Fine-tuned models: name -> weights file, resolved in the model library by the route.
+    model_files = seg_params.get("model_files") or {}
+    weights = _weights_records(model_files)
+    if params.model_type in weights:
+        model_info["weights"] = weights[params.model_type]
+    run_entry = {"kind": "segmentation", "started_at": run_record.now(), "model": model_info,
+                 "images": {}, "nucleus_preview": None}
+    print(f"[CellQuant] Segmentation {describe(model_info)}")
+    print(f"[CellQuant] Initializing Cellpose engine: requested model={params.model_type}, gpu={params.use_gpu}")
     engine = CellposeEngine(
         model_type=params.model_type,
         use_gpu=params.use_gpu,
@@ -67,7 +99,10 @@ def run_segmentation_task(
             use_gpu=params.use_gpu,
             batch_size=params.batch_size,
         )
-        print(f"[CellQuant] Nuclear engine initialized for preview (model=nuclei)")
+        nuclei_info = model_actually_used("nuclei")
+        run_entry["nucleus_preview"] = {**nuclei_info, "applied_to": "nuclear channel"}
+        print(f"[CellQuant] Nucleus preview: {nuclei_info['label']} on the nuclear channel "
+              f"({describe(nuclei_info)})")
 
     for cond_name, cond_data in session.conditions.items():
         if task.status == "cancelled":
@@ -88,13 +123,20 @@ def run_segmentation_task(
         # Per-condition model type (lazy-loads new engine if different from global)
         cond_model = cond_overrides.get("model_type") or params.model_type
         if cond_model not in engine_cache:
-            print(f"[CellQuant] Loading per-condition model '{cond_model}' for {cond_name}")
+            print(f"[CellQuant] Loading per-condition model for {cond_name} (requested '{cond_model}')")
             engine_cache[cond_model] = CellposeEngine(
                 model_type=cond_model,
                 use_gpu=params.use_gpu,
                 batch_size=params.batch_size,
+                custom_model_path=model_files.get(cond_model),
             )
         active_engine = engine_cache[cond_model]
+        cond_info = model_info if cond_model == params.model_type else \
+            model_actually_used(cond_model, model_files.get(cond_model))
+        if cond_model in weights and "weights" not in cond_info:
+            cond_info = {**cond_info, "weights": weights[cond_model]}
+        if cond_model != params.model_type:
+            print(f"[CellQuant] {cond_name}: {describe(cond_info)}")
 
         # User-selected segmentation channels (per-condition or global)
         seg_suffixes = cond_overrides.get("segmentation_suffixes") or seg_params.get("segmentation_suffixes")
@@ -111,6 +153,7 @@ def run_segmentation_task(
                     n_cells = int(session.masks[cond_name][base_name].max())
                     total_cells += n_cells
                     print(f"[CellQuant] Skipping {cond_name}/{base_name} (mask exists, {n_cells} cells)")
+                    run_entry["images"][f"{cond_name}/{base_name}"] = {"model": run_record.EXISTING_MASK}
                     processed += 1
                     queue.update_progress(
                         task,
@@ -121,6 +164,14 @@ def run_segmentation_task(
                         message=f"Skipped {cond_name}/{base_name} (existing mask)",
                     )
                     continue
+
+            # Masks edited in the editor are never replaced, unless the person
+            # chose, for this run, to overwrite exactly these edited images.
+            may_overwrite = (cond_name, base_name) in overwrite_edited
+            if not may_overwrite and edit_guard.is_edited(session, edit_guard.CTCF_KINDS, cond_name, base_name):
+                total_cells += _keep_edited(session, queue, task, run_entry, cond_name, base_name, processed + 1)
+                processed += 1
+                continue
 
             queue.update_progress(
                 task,
@@ -175,7 +226,7 @@ def run_segmentation_task(
                     )
                 print(f"[CellQuant]   -> pre-smoothed with sigma={cond_pre_smooth}")
 
-            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model={cond_model})...")
+            print(f"[CellQuant] Segmenting {cond_name}/{base_name} (model: {cond_info['label']})...")
             result = active_engine.segment_single(
                 seg_input,
                 diameter=cond_diameter,
@@ -187,17 +238,26 @@ def run_segmentation_task(
 
             masks = result.masks
             n_cells = result.n_cells
+
+            # Save to disk (re-checked under the editor's commit lock: an edit
+            # saved while this image was segmented is kept).
+            if not mask_writer.write_generated(session, "cell", cond_name, base_name, masks,
+                                               allow_edited=may_overwrite):
+                total_cells += _keep_edited(session, queue, task, run_entry, cond_name, base_name, processed + 1)
+                processed += 1
+                continue
+            run_entry["images"][f"{cond_name}/{base_name}"] = {
+                "model": cond_info["label"], "used": cond_info["used"], "requested": cond_info["requested"]}
+            if "weights" in cond_info:
+                run_entry["images"][f"{cond_name}/{base_name}"]["weights_sha256"] = cond_info["weights"]["sha256"]
             total_cells += n_cells
             print(f"[CellQuant]   -> {n_cells} cells detected")
+            overwritten = {"cell"}
 
             # Store in session
             if cond_name not in session.masks:
                 session.masks[cond_name] = {}
             session.masks[cond_name][base_name] = masks
-
-            # Save to disk
-            mask_path = session.get_mask_path(cond_name, base_name)
-            np.save(mask_path, masks)
 
             # Save outputs to per-image-set folder (matching v1 structure)
             image_set_dir = session.directory / cond_name / base_name
@@ -258,9 +318,11 @@ def run_segmentation_task(
                             cellprob_threshold=params.cellprob_threshold,
                         )
                         nuclear_masks = nuc_result.masks
-                        # Save nuclear masks
-                        nuc_mask_path = session.get_nuclear_mask_path(cond_name, base_name)
-                        np.save(nuc_mask_path, nuclear_masks)
+                        # Save nuclear masks (an edited one is kept, as above)
+                        if not mask_writer.write_generated(session, "nuclear", cond_name, base_name,
+                                                           nuclear_masks, allow_edited=may_overwrite):
+                            raise RuntimeError("its nuclear mask was edited in the editor; kept")
+                        overwritten.add("nuclear")
                         # Save nuclear overlays
                         nuc_uint8 = imagej_auto_contrast(nuc_img.astype(np.float64))
                         from PIL import Image as PILImage
@@ -277,13 +339,173 @@ def run_segmentation_task(
                     except Exception as e:
                         print(f"[CellQuant] Warning: nuclear seg failed for {base_name}: {e}")
 
+            if may_overwrite:
+                # The person chose to overwrite this image's edits: what was
+                # replaced is no longer an edit, and its journals are moot.
+                try:
+                    edit_state.clear_edited(session, overwritten, [(cond_name, base_name)])
+                except edit_state.StateUnreadable as exc:
+                    print(f"[CellQuant] Warning: could not clear the edited mark of {cond_name}/{base_name}: {exc}")
+
             processed += 1
 
     for eng in engine_cache.values():
         eng.clear_gpu_memory()
     if nuclear_seg_engine:
         nuclear_seg_engine.clear_gpu_memory()
-    return {"total_cells": total_cells, "images_processed": processed}
+    run_entry["finished_at"] = run_record.now()
+    if task.status == "cancelled":
+        run_entry["cancelled"] = True
+    run_record.append_run(session.directory, run_entry)
+    return {"total_cells": total_cells, "images_processed": processed,
+            "model_used": model_info["label"]}
+
+
+def _weights_records(model_files: dict) -> dict:
+    """``{name: {"name", "file", "sha256"}}`` of the fine-tuned weights a run loads."""
+    from cellquant.core.segmentation.model_library import weights_record
+
+    return {name: weights_record(name, file) for name, file in model_files.items()}
+
+
+def _keep_edited(session, queue, task, run_entry, cond_name, base_name, current) -> int:
+    """Pass over an image whose masks were edited in the editor: nothing is
+    written; its saved mask is what later steps use. Returns its cell count."""
+    import numpy as np
+    from cellquant.editor.stale import EDITED_KEPT
+
+    n_cells = 0
+    mask_path = session.get_mask_path(cond_name, base_name)
+    try:
+        if mask_path.exists():
+            session.masks.setdefault(cond_name, {})[base_name] = np.load(mask_path)
+            n_cells = int(session.masks[cond_name][base_name].max())
+    except Exception as exc:  # noqa: BLE001 - kept either way; quantification reads it again
+        print(f"[CellQuant] Warning: could not read the edited mask of {cond_name}/{base_name}: {exc}")
+    print(f"[CellQuant] Skipping {cond_name}/{base_name} (edited in the editor; its masks are kept)")
+    run_entry["images"][f"{cond_name}/{base_name}"] = {"model": EDITED_KEPT}
+    queue.update_progress(
+        task,
+        current=current,
+        stage="segmenting",
+        condition=cond_name,
+        image_set=base_name,
+        message=f"Skipped {cond_name}/{base_name} (edited in the editor)",
+    )
+    return n_cells
+
+
+# QC filters: request value field -> the field saying whether its box is ticked.
+QC_FILTER_TICKS = {
+    "area_iqr_factor": "use_area_iqr",
+    "min_solidity": "use_solidity",
+    "max_eccentricity": "use_eccentricity",
+    "min_circularity": "use_circularity",
+    "max_aspect_ratio": "use_aspect_ratio",
+}
+# What the app sent for every shape filter, ticked or not, before requests said
+# which boxes were ticked. Only such older requests read these values as "off".
+_LEGACY_UNTICKED_VALUES = {
+    "min_solidity": 0.80,
+    "max_eccentricity": 0.90,
+    "min_circularity": 0.40,
+    "max_aspect_ratio": 3.0,
+}
+
+
+def qc_config_from_request(qc_raw: dict):
+    """The QC filters a quantification request asks for.
+
+    A ticked filter applies at the value sent, whatever it is; an unticked one
+    is off. A request that does not say what is ticked (no ``use_*`` field)
+    comes from an older client and is read the way it always was: no value, or
+    exactly the old slider starting value, meant off, and the area IQR factor
+    was never applied.
+    """
+    from cellquant.core.quantification.qc_filters import QCFilterConfig
+
+    says_ticked = any(qc_raw.get(flag) is not None for flag in QC_FILTER_TICKS.values())
+
+    def value(key: str):
+        v = qc_raw.get(key)
+        if says_ticked:
+            if not qc_raw.get(QC_FILTER_TICKS[key]):
+                return None
+            if v is None:
+                raise ValueError(f"QC filter '{key}' is ticked but no value was sent")
+            return v
+        if key == "area_iqr_factor" or v is None or v == _LEGACY_UNTICKED_VALUES[key]:
+            return None
+        return v
+
+    return QCFilterConfig(
+        remove_border_objects=qc_raw.get("remove_border_objects", True),
+        min_area=qc_raw.get("min_area"),
+        max_area=qc_raw.get("max_area"),
+        area_iqr_factor=value("area_iqr_factor"),
+        min_solidity=value("min_solidity"),
+        max_eccentricity=value("max_eccentricity"),
+        min_circularity=value("min_circularity"),
+        max_aspect_ratio=value("max_aspect_ratio"),
+    )
+
+
+def _read_mask_checked(path, fallback):
+    """``(mask, fingerprint)`` read from ``path``, with the file unchanged
+    while it was read; ``(fallback, None)`` when there is no readable file
+    (``None`` fingerprint: never taken as matching anything recorded)."""
+    import numpy as np
+    from cellquant.tasks import frames
+
+    if path is None:
+        return fallback, None
+    arr = fallback
+    for _ in range(3):
+        before = frames.file_fp(path)
+        if before is None:
+            return fallback, None
+        try:
+            arr = np.load(path, allow_pickle=False)
+        except Exception:  # noqa: BLE001 - unreadable: the session's copy, never reused later
+            return fallback, None
+        if frames.file_fp(path) == before:
+            return arr, before
+    return arr, None
+
+
+def saved_cell_masks(session, cond_name: str, mask_dir: Path):
+    """``(base_name, file)`` of the saved cell masks in ``mask_dir``, sorted.
+
+    ``<base>_nuclear_masks.npy`` and ``<base>_video_masks.npy`` are another
+    image set's nuclear mask and video ROIs, not image sets of their own,
+    unless the condition really has an image set of that name."""
+    image_sets = (session.conditions.get(cond_name) or {}).get("image_sets", {})
+    for npy_file in sorted(mask_dir.glob("*_masks.npy")):
+        if npy_file.name.endswith(("_nuclear_masks.npy", "_video_masks.npy")) \
+                and npy_file.name[: -len("_masks.npy")] not in image_sets:
+            continue
+        yield npy_file.stem.replace("_masks", ""), npy_file
+
+
+def _add_missing_masks(session) -> None:
+    """Load the saved mask of every image set the session does not hold yet.
+
+    The session holds masks only from a segmentation in this engine (or the
+    first quantification after a restart loads them all). A mask committed
+    by the editor after a restart is added alone, and the run would then
+    have measured that image only. Images it already holds keep their order;
+    the added ones follow, in the experiment's order."""
+    import numpy as np
+
+    if not callable(getattr(session, "get_mask_path", None)):
+        return
+    for cond_name, cond_data in session.conditions.items():
+        for base_name in cond_data.get("image_sets", {}):
+            if base_name in session.masks.get(cond_name, {}):
+                continue
+            path = session.directory / "masks" / cond_name / f"{base_name}_masks.npy"
+            if path.is_file():
+                session.masks.setdefault(cond_name, {})[base_name] = np.load(path, allow_pickle=False)
 
 
 def run_quantification_task(
@@ -291,6 +513,7 @@ def run_quantification_task(
     queue: TaskQueue,
     session,
     quant_params: dict,
+    only: Optional[list] = None,
 ):
     """Run the full CTCF quantification pipeline.
 
@@ -300,6 +523,15 @@ def run_quantification_task(
     3. Background estimation (7 methods + auto)
     4. Enhanced CTCF with error propagation, MCF, quality flags
     5. Outlier detection (MAD-based)
+
+    Every image's rows (as appended before stage 5) are kept in
+    ``results/per_image`` with the mask fingerprints and settings they were
+    computed from (``tasks.frames``). ``only`` (an update after edits): the
+    images listed, and every image whose kept rows do not match its current
+    masks and these settings, are recomputed; the others are read back. The
+    combined table is then built in the same order and stages 5 and 6 run
+    over all of it, exactly as a full run does, so the table equals a full
+    run's. An update that is cancelled writes nothing.
     """
     from cellquant.core.io.image_loader import load_image
     from cellquant.core.quantification.ctcf import (
@@ -321,46 +553,26 @@ def run_quantification_task(
     import numpy as np
 
     bg_method = quant_params.get("background_method", "auto")
+    # Which pixels may be background: away from the cells kept after QC
+    # ("kept_cells", the rule of requests that do not say) or away from every
+    # segmented object, kept or removed ("all_objects", what the app sends).
+    background_scope = quant_params.get("background_scope") or "kept_cells"
+    if background_scope not in BACKGROUND_SCOPES:
+        raise ValueError(f"Unknown background_scope {background_scope!r}; "
+                         f"expected one of {', '.join(BACKGROUND_SCOPES)}")
     marker_suffixes = quant_params.get("marker_suffixes", [])
     marker_names = quant_params.get("marker_names", [])
     mitochondrial_markers = quant_params.get("mitochondrial_markers", [])
+    # Markers also measured inside the nucleus / in the cytoplasm (omitted: none).
+    nuclear_quant_markers = list(quant_params.get("nuclear_quant_markers") or [])
+    cyto_quant_markers = list(quant_params.get("cyto_quant_markers") or [])
+    region_markers = bool(nuclear_quant_markers or cyto_quant_markers)
     outlier_threshold = quant_params.get("outlier_threshold", 3.5)
 
     # ── QC filter config ──────────────────────────────────────────
-    # Morphological filters are opt-in: only applied when the frontend
-    # sends an explicit non-None value that differs from the "disabled"
-    # sentinel.  Border removal is the only default-on filter.
     qc_raw = quant_params.get("qc_filters", {})
     qc_enabled = qc_raw.get("enabled", True) if isinstance(qc_raw, dict) else True
-
-    # Old frontend versions always send the old hardcoded defaults
-    # (0.80, 0.90, 0.40, 3.0) even when the user hasn't opted in.
-    # Treat those exact old defaults as "not set".
-    _OLD_DEFAULTS = {
-        "min_solidity": 0.80,
-        "max_eccentricity": 0.90,
-        "min_circularity": 0.40,
-        "max_aspect_ratio": 3.0,
-    }
-    def _filter_val(key: str):
-        v = qc_raw.get(key)
-        if v is None:
-            return None
-        # If it matches the old hardcoded default, treat as disabled
-        if key in _OLD_DEFAULTS and v == _OLD_DEFAULTS[key]:
-            return None
-        return v
-
-    qc_config = QCFilterConfig(
-        remove_border_objects=qc_raw.get("remove_border_objects", True),
-        min_area=qc_raw.get("min_area"),
-        max_area=qc_raw.get("max_area"),
-        area_iqr_factor=qc_raw.get("area_iqr_factor", 1.5),
-        min_solidity=_filter_val("min_solidity"),
-        max_eccentricity=_filter_val("max_eccentricity"),
-        min_circularity=_filter_val("min_circularity"),
-        max_aspect_ratio=_filter_val("max_aspect_ratio"),
-    ) if isinstance(qc_raw, dict) else QCFilterConfig()
+    qc_config = qc_config_from_request(qc_raw) if isinstance(qc_raw, dict) else QCFilterConfig()
 
     # ── Preprocessing config ──────────────────────────────────────
     pp_config = PreprocessingConfig(
@@ -390,12 +602,55 @@ def run_quantification_task(
             mask_dir = session.directory / "masks" / cond_name
             if mask_dir.exists():
                 session.masks.setdefault(cond_name, {})
-                for npy_file in sorted(mask_dir.glob("*_masks.npy")):
-                    base = npy_file.stem.replace("_masks", "")
+                for base, npy_file in saved_cell_masks(session, cond_name, mask_dir):
                     session.masks[cond_name][base] = np.load(npy_file)
                     loaded_count += 1
         if loaded_count > 0:
             print(f"[CellQuant] Loaded {loaded_count} masks from disk")
+    _add_missing_masks(session)
+
+    from datetime import datetime, timezone
+    from cellquant.tasks import frames, run_record
+    from cellquant.editor import state as edit_state
+    import dataclasses
+    task_start = datetime.now(timezone.utc)
+    has_paths = callable(getattr(session, "get_mask_path", None))
+    # Everything the numbers depend on besides the masks: an image's kept rows
+    # are reused only under the same settings and calibration frames.
+    params_sha = frames.canonical_sha({
+        "params": quant_params,
+        "rules": MEASUREMENT_RULES,
+        "dark": frames.array_sha(pp_config.dark_master),
+        "flat": frames.array_sha(pp_config.flat_norm),
+        "negative_control": frames.file_fp(neg_control_path) if neg_control_path else None,
+    })
+    store = frames.FrameStore(session.directory, frames.QUANT_SUBDIR) if has_paths else None
+    old_manifest = store.read_manifest() if (store is not None and only is not None) else None
+    only_set = {(str(c), str(b)) for c, b in only} if only is not None else set()
+    new_images: dict = {}
+    recomputed: list = []
+    reused: list = []
+    run_entry = {"kind": "quantification", "at": run_record.now(),
+                 "settings": {k: quant_params.get(k) for k in (
+                     "background_method", "marker_suffixes", "marker_names", "outlier_threshold",
+                     "negative_control_path", "manual_background_value", "jc1")},
+                 # the filters actually applied (None = QC switched off), what the request
+                 # said, and what each filter removed per image
+                 "qc_filters": dataclasses.asdict(qc_config) if qc_enabled else None,
+                 "qc_request": dict(qc_raw) if isinstance(qc_raw, dict) else None,
+                 "qc_removed": {},
+                 "mitochondrial_markers": list(mitochondrial_markers),
+                 "nuclei_for_mito_correction": None,
+                 "background_scope": background_scope,
+                 "nuclear_quant_markers": nuclear_quant_markers,
+                 "cyto_quant_markers": cyto_quant_markers,
+                 # every image processed: quantified, n_segmented, n_after_qc, n_measured
+                 "images": {},
+                 # every setting, so an update after edits can rerun exactly this
+                 "params": dict(quant_params),
+                 "params_sha": params_sha,
+                 "measurement_rules": MEASUREMENT_RULES,
+                 "partial": only is not None}
 
     # ── Nuclear engine for mito correction ───────────────────────────────
     # If any mitochondrial markers are flagged, run a second Cellpose pass
@@ -409,7 +664,12 @@ def run_quantification_task(
             None,
         )
     )
-    if mitochondrial_markers and nuclear_suffix_global:
+    if region_markers and not nuclear_suffix_global:
+        raise RuntimeError(NO_NUCLEAR_CHANNEL)
+    # One source of nuclei per image for every measurement that needs them:
+    # mitochondrial correction and the nucleus/cytoplasm measurements.
+    nuclei_info = None
+    if (mitochondrial_markers or region_markers) and nuclear_suffix_global:
         from cellquant.core.segmentation.cellpose_engine import CellposeEngine
         use_gpu = quant_params.get("use_gpu", True)
         # Reset CUDA context before loading a new Cellpose model — prevents CUBLAS
@@ -423,13 +683,32 @@ def run_quantification_task(
                     torch.cuda.empty_cache()
             except Exception:
                 pass
+        from cellquant.core.segmentation.model_names import describe, model_actually_used
+        nuclei_info = model_actually_used("nuclei")
+        purpose = " and ".join(p for p, on in (("mito correction", bool(mitochondrial_markers)),
+                                               ("nucleus/cytoplasm measurements", region_markers)) if on)
         print(
-            f"[CellQuant] Initializing nuclear engine for mito correction "
-            f"(model=nuclei, gpu={use_gpu}, nuclear_channel={nuclear_suffix_global})"
+            f"[CellQuant] Finding nuclei for {purpose}: {nuclei_info['label']} on the nuclear "
+            f"channel {nuclear_suffix_global} (gpu={use_gpu}; {describe(nuclei_info)})"
         )
+        if mitochondrial_markers:
+            run_entry["nuclei_for_mito_correction"] = {
+                **nuclei_info, "applied_to": f"nuclear channel {nuclear_suffix_global}"}
         nuclear_engine = CellposeEngine(model_type="nuclei", use_gpu=use_gpu)
     elif mitochondrial_markers:
         print("[CellQuant] Warning: mitochondrial markers flagged but no nuclear channel configured — skipping nuclear subtraction")
+
+    # Nuclear masks edited in the editor replace the nuclei pass for their
+    # images only; every other image keeps the automatic nuclei.
+    edited_nuclear: set = set()
+    if nuclear_engine is not None and has_paths:
+        try:
+            edited_nuclear = set(edit_state.edited_items(session, {"nuclear"}))
+        except edit_state.StateUnreadable as exc:
+            raise RuntimeError(
+                "CellQuant cannot tell which nuclear masks were edited in the editor (its state file "
+                "cannot be read), so the measurements that need nuclei were not run. Try again in a moment."
+            ) from exc
 
     total = sum(len(masks) for masks in session.masks.values())
     task.total = total
@@ -444,9 +723,24 @@ def run_quantification_task(
         cond_data = session.conditions.get(cond_name, {})
         image_sets = cond_data.get("image_sets", {})
 
-        for base_name, masks in cond_masks.items():
+        for base_name, masks in list(cond_masks.items()):
             if task.status == "cancelled":
                 break
+
+            key = (cond_name, base_name)
+            mask_path = session.get_mask_path(cond_name, base_name) if has_paths else None
+            nuclear_file = (session.get_nuclear_mask_path(cond_name, base_name)
+                            if nuclear_engine is not None and key in edited_nuclear else None)
+            if only is not None and key not in only_set:
+                kept = _reusable_frame(store, old_manifest, key, mask_path, nuclear_file, params_sha)
+                if kept is not None:
+                    df, entry = kept
+                    new_images.setdefault(cond_name, {})[base_name] = entry
+                    if df is not None:
+                        all_dfs.append(df)
+                    reused.append(key)
+                    processed += 1
+                    continue
 
             queue.update_progress(
                 task,
@@ -456,6 +750,25 @@ def run_quantification_task(
                 image_set=base_name,
                 message=f"Quantifying {cond_name}/{base_name}",
             )
+            masks, mask_fp = _read_mask_checked(mask_path, masks)
+            cond_masks[base_name] = masks
+            nuclear_fp = None
+
+            def keep_rows(df, cond_name=cond_name, base_name=base_name):
+                """This image's rows, kept for later updates (best effort)."""
+                recomputed.append((cond_name, base_name))
+                if store is None:
+                    return
+                entry = {"mask_fp": mask_fp, "nuclear_fp": nuclear_fp, "params_sha": params_sha,
+                         "rows": 0, "file": None, "file_sha256": None}
+                if df is not None and len(df) > 0:
+                    entry["rows"] = int(len(df))
+                    try:
+                        name = store.frame_name([cond_name, base_name, mask_fp, nuclear_fp, params_sha])
+                        entry.update(file=name, file_sha256=store.write_frame(name, df))
+                    except Exception as exc:  # noqa: BLE001 - not kept: an update recomputes it
+                        print(f"[CellQuant] Warning: could not keep the rows of {cond_name}/{base_name}: {exc}")
+                new_images.setdefault(cond_name, {})[base_name] = entry
 
             # ── Stage 1: Compute morphology + QC filter ───────────
             morphology = compute_cell_morphology(masks)
@@ -464,6 +777,7 @@ def run_quantification_task(
                     masks, qc_config, morphology
                 )
                 total_rejected += rej_counts.get("total_rejected", 0)
+                run_entry["qc_removed"][f"{cond_name}/{base_name}"] = dict(rej_counts)
                 # Detailed per-filter breakdown
                 breakdown = []
                 for key in ("border", "area_small", "area_large", "solidity",
@@ -477,6 +791,12 @@ def run_quantification_task(
                     f"kept {rej_counts.get('total_kept', 0)}, "
                     f"rejected {rej_counts.get('total_rejected', 0)}{detail}"
                 )
+                if "area_iqr_skipped_cells" in rej_counts:
+                    print(
+                        f"[CellQuant] Area filter skipped for {cond_name}/{base_name}: "
+                        f"{rej_counts['area_iqr_skipped_cells']} cells left after the other filters "
+                        f"(needs at least 4)"
+                    )
                 # Send structured QC data to frontend
                 task.progress_data = {
                     "qc": {
@@ -496,6 +816,15 @@ def run_quantification_task(
                 }
             else:
                 filtered_masks = masks
+            # Every processed image is recorded, so "no cell passed QC" (n_measured 0)
+            # can be told apart from "never quantified". n_measured is filled in at the end.
+            image_record = {
+                "quantified": True,
+                "n_segmented": int(len(morphology.labels)),
+                "n_after_qc": int(rej_counts.get("total_kept", 0)) if qc_enabled else int(len(morphology.labels)),
+                "n_measured": 0,
+            }
+            run_entry["images"][f"{cond_name}/{base_name}"] = image_record
 
             if not np.any(filtered_masks > 0):
                 print(
@@ -509,6 +838,7 @@ def run_quantification_task(
                         "reason": "no_cells_after_filtering",
                     }
                 }
+                keep_rows(None)
                 processed += 1
                 continue
 
@@ -524,6 +854,8 @@ def run_quantification_task(
                     marker_images[name] = img
 
             if not marker_images:
+                image_record["quantified"] = False  # no marker image found: nothing measured
+                keep_rows(None)
                 processed += 1
                 continue
 
@@ -540,6 +872,8 @@ def run_quantification_task(
                     method=bg_method,
                     negative_control=negative_control,
                     manual_bg=manual_bg,
+                    # the segmentation as loaded, before edge removal and QC
+                    exclude=masks if background_scope == "all_objects" else None,
                 )
                 backgrounds[name] = bg_result.global_value
                 bg_stds[name] = bg_result.background_std
@@ -567,6 +901,20 @@ def run_quantification_task(
             # ── Stage 3b: Nuclear segmentation for mito correction ───────
             nuclear_masks_for_quant = None
             if nuclear_engine is not None:
+                image_record["nuclei_source"] = {"source": "none"}  # until found below
+            if nuclear_file is not None:
+                nuclear_masks_for_quant, nuclear_fp = _read_mask_checked(nuclear_file, None)
+                if nuclear_masks_for_quant is None:
+                    raise RuntimeError(
+                        f"The nuclear mask of {cond_name}/{base_name} was edited in the editor "
+                        f"but cannot be read: {nuclear_file}"
+                    )
+                print(
+                    f"[CellQuant] Nuclei {cond_name}/{base_name}: the nuclear mask edited in the editor "
+                    f"({len(np.unique(nuclear_masks_for_quant)) - 1} nuclei)"
+                )
+                image_record["nuclei_source"] = {"source": "edited_mask"}
+            elif nuclear_engine is not None:
                 nuc_path = channels.get(nuclear_suffix_global) or channels.get(nuclear_suffix_global.upper())
                 if nuc_path:
                     from cellquant.core.io.image_loader import normalize_image
@@ -578,15 +926,27 @@ def run_quantification_task(
                         diameter=0,  # auto-detect nuclear diameter
                     )
                     nuclear_masks_for_quant = nuc_result.masks
+                    image_record["nuclei_source"] = {
+                        "source": "automatic", "used": nuclei_info["used"], "label": nuclei_info["label"],
+                        "channel": nuclear_suffix_global}
                     print(
                         f"[CellQuant] Nuclear seg {cond_name}/{base_name}: "
                         f"{nuc_result.n_cells} nuclei detected"
                     )
+                    if not np.any(nuclear_masks_for_quant > 0):
+                        print(
+                            f"[CellQuant] Warning: 0 nuclei found in {cond_name}/{base_name} — "
+                            f"its cells are NOT corrected (mito_corrected = False)"
+                            f"{' and have no nucleus/cytoplasm values (has_nucleus = False)' if region_markers else ''}"
+                        )
                 else:
                     print(
                         f"[CellQuant] Warning: nuclear channel '{nuclear_suffix_global}' not found "
-                        f"in {cond_name}/{base_name} — mito correction skipped for this image"
+                        f"in {cond_name}/{base_name} — its cells are NOT corrected (mito_corrected = False)"
+                        f"{' and have no nucleus/cytoplasm values (has_nucleus = False)' if region_markers else ''}"
                     )
+                    image_record["nuclei_source"] = {
+                        "source": "none", "reason": f"nuclear channel {nuclear_suffix_global} image not found"}
 
             # ── Stage 4: Enhanced CTCF ────────────────────────────
             results = quantify_multiple_markers(
@@ -596,6 +956,8 @@ def run_quantification_task(
                 per_cell_backgrounds_map=per_cell_bgs if per_cell_bgs else None,
                 background_stds=bg_stds,
                 mitochondrial_markers=mitochondrial_markers,
+                nuclear_quant_markers=nuclear_quant_markers,
+                cyto_quant_markers=cyto_quant_markers,
                 nuclear_masks=nuclear_masks_for_quant,
             )
 
@@ -608,24 +970,53 @@ def run_quantification_task(
             if len(df) > 0:
                 df["background_method"] = actual_bg_method
                 all_dfs.append(df)
+            keep_rows(df)
 
             processed += 1
 
     if nuclear_engine is not None:
         nuclear_engine.clear_gpu_memory()
+    run_entry["cancelled"] = task.status == "cancelled"
+    if only is not None:
+        run_entry["reused"] = [f"{c}/{b}" for c, b in reused]
+    if run_entry["cancelled"]:
+        # A cancelled run (full or update) changes nothing: no table, no kept
+        # rows, no marks. The results of the last finished run stay, with the
+        # manifest that describes them.
+        run_entry["images"] = {}
+        run_record.append_run(session.directory, run_entry)
+        return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0,
+                "cancelled": True}
 
+    result = {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
     if all_dfs:
         combined = pd.concat(all_dfs, ignore_index=True)
 
-        # ── Stage 5: Outlier detection ────────────────────────────
-        combined = flag_outliers_in_dataframe(combined, threshold=outlier_threshold)
-
-        # ── Stage 6: JC-1 ratio ───────────────────────────────────
+        # ── Stage 5: JC-1 ratio ───────────────────────────────────
+        # Before the outlier flags: the cells JC-1 removes leave the whole table, so they
+        # must not move the per-condition median/MAD the flags are judged on.
         jc1_raw = quant_params.get("jc1")
+        jc1_removed = None
         if jc1_raw:
             from cellquant.core.quantification.jc1 import JC1Config, add_jc1_ratio_column
             jc1_cfg = JC1Config(**jc1_raw)
+            n_before_jc1 = len(combined)
             combined = add_jc1_ratio_column(combined, jc1_cfg)
+            jc1_removed = n_before_jc1 - len(combined)
+            if len(combined) == 0:
+                all_dfs = []  # every cell left out for the ratio: no rows, as below
+
+        # ── Stage 6: Outlier detection ────────────────────────────
+        if all_dfs:
+            combined = flag_outliers_in_dataframe(combined, threshold=outlier_threshold)
+
+    if all_dfs:
+        # rows each image has in the final table (after any JC-1 removal)
+        # (an update lists only the images it recomputed)
+        for (cond, base), n in combined.groupby(["Condition", "ImageSet"]).size().items():
+            if f"{cond}/{base}" in run_entry["images"]:
+                run_entry["images"][f"{cond}/{base}"]["n_measured"] = int(n)
+        run_record.append_run(session.directory, run_entry)
 
         session.results_df = combined
         session.save_results()
@@ -633,14 +1024,102 @@ def run_quantification_task(
         outlier_cols = [c for c in combined.columns if c.startswith("is_outlier_")]
         if outlier_cols:
             n_outliers = int(combined[outlier_cols].any(axis=1).sum())
-        return {
+        result = {
             "total_cells": len(combined),
             "conditions": len(session.masks),
             "qc_rejected": total_rejected,
             "outliers_flagged": n_outliers,
         }
+        if jc1_removed is not None:
+            result["jc1_removed"] = jc1_removed  # cells left out of the table for the ratio
+    else:
+        run_entry["no_rows"] = True
+        run_record.append_run(session.directory, run_entry)
 
-    return {"total_cells": 0, "conditions": 0, "qc_rejected": 0, "outliers_flagged": 0}
+    _settle_kept_rows(session, store, new_images, params_sha, run_entry, task_start,
+                      None if only is None else recomputed)
+    if not all_dfs:
+        _refuse_no_rows(session, processed, total_rejected)
+    return result
+
+
+def _refuse_no_rows(session, processed: int, rejected: int) -> None:
+    """A run that measured no cell at all fails loudly, and the previous
+    results table (which no longer matches these masks and settings) is set
+    aside, renamed, never deleted, so no page shows it as this run's."""
+    from datetime import datetime
+
+    session.results_df = None
+    set_aside = []
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    paths = [session.get_results_path(), session.directory / "results" / "cellquant_results.csv"] \
+        if callable(getattr(session, "get_results_path", None)) else []
+    for path in paths:
+        if path.is_file():
+            target = path.with_name(f"{path.name}.superseded-{stamp}")
+            os.replace(path, target)
+            set_aside.append(target.name)
+    where = (f" The previous results table no longer matches; it was renamed "
+             f"{' and '.join(set_aside)} in the results folder.") if set_aside else ""
+    raise NoCellsMeasured(
+        f"No cell was measured in any of the {processed} image(s) "
+        f"({rejected} cell(s) were removed by QC). No results table was written.{where}")
+
+
+class NoCellsMeasured(RuntimeError):
+    """A quantification run measured no cell at all."""
+
+
+def _reusable_frame(store, manifest, key, mask_path, nuclear_file, params_sha):
+    """``(rows or None, manifest entry)`` when this image's kept rows were
+    computed from exactly its current masks and these settings, else None."""
+    from cellquant.tasks import frames
+
+    if store is None:
+        return None
+    entry = frames.entry_of(manifest, *key)
+    if entry is None or entry.get("params_sha") != params_sha:
+        return None
+    mask_fp = frames.file_fp(mask_path)
+    if mask_fp is None or entry.get("mask_fp") != mask_fp:
+        return None
+    if entry.get("nuclear_fp") != (frames.file_fp(nuclear_file) if nuclear_file is not None else None):
+        return None
+    if nuclear_file is not None and entry.get("nuclear_fp") is None:
+        return None
+    rows = entry.get("rows")
+    if rows == 0 and entry.get("file") is None:
+        return None, dict(entry)
+    df = store.read_frame(entry.get("file"), entry.get("file_sha256"), rows)
+    return (df, dict(entry)) if df is not None else None
+
+
+def _settle_kept_rows(session, store, new_images, params_sha, run_entry, task_start, updated) -> None:
+    """After a run: record the kept rows (a cancelled full run leaves none
+    usable), and mark the results of the images it computed up to date.
+    ``updated`` is None for a full run (every edit saved before it started
+    is now measured), else the images an update recomputed."""
+    from cellquant.editor import state as edit_state
+    from cellquant.tasks import run_record
+
+    if store is None:
+        return
+    try:
+        if run_entry.get("cancelled"):
+            store.remove_manifest()
+        else:
+            store.write_manifest({"version": 1, "params_sha": params_sha, "at": run_record.now(),
+                                  "images": new_images})
+            store.prune({e["file"] for imgs in new_images.values() for e in imgs.values() if e.get("file")})
+    except Exception as exc:  # noqa: BLE001 - an update then recomputes everything
+        print(f"[CellQuant] Warning: could not record the per-image results: {exc}")
+        store.remove_manifest()
+    if run_entry.get("cancelled"):
+        return
+    try:
+        edit_state.clear_stale(session, {"cell", "nuclear"}, updated, before=task_start)
+    except Exception as exc:  # noqa: BLE001 - the marks stay: shown as out of date, never wrongly fresh
+        print(f"[CellQuant] Warning: could not mark the updated results as up to date: {exc}")
 
 
 def run_nellie_task(
@@ -688,8 +1167,7 @@ def run_nellie_task(
             mask_dir = session.directory / "masks" / cond_name
             if mask_dir.exists():
                 session.masks.setdefault(cond_name, {})
-                for npy_file in sorted(mask_dir.glob("*_masks.npy")):
-                    base = npy_file.stem.replace("_masks", "")
+                for base, npy_file in saved_cell_masks(session, cond_name, mask_dir):
                     session.masks[cond_name][base] = np.load(npy_file)
                     loaded_count += 1
         if loaded_count > 0:
@@ -967,24 +1445,64 @@ def build_projection(stack, mode: str = "max", percentile: float = 99.0):
     )
 
 
-def _persist_video_artifacts(session, condition, base_name, masks, projection):
+def _persist_video_artifacts(session, condition, base_name, masks, projection, write_masks=True):
     """Keep the ROIs and the image they came from.
 
     The video task used to segment, build traces, then discard the masks, so
     there was no way to check which ROIs produced the numbers. Best-effort:
     a failure to persist must never fail an analysis that already succeeded.
+
+    The ROI file is written through ``editor.mask_writer`` (the editor's
+    commit lock; never over ROIs edited in the editor). Returns the written
+    ROI file's fingerprint, ``False`` when edited ROIs were kept instead, or
+    None (not written: ``write_masks`` is off, or the write failed).
     """
     import numpy as np
+    from cellquant.editor import mask_writer
 
+    written = None
     try:
-        session.video_masks.setdefault(condition, {})[base_name] = masks
+        if write_masks:
+            written = mask_writer.write_generated(session, "video", condition, base_name, masks)
+            if written is None:
+                written = False
+        if written is not False:
+            session.video_masks.setdefault(condition, {})[base_name] = masks
         session.video_projections.setdefault(condition, {})[base_name] = projection
-        np.save(session.get_video_mask_path(condition, base_name), masks)
         np.save(session.get_video_projection_path(condition, base_name),
                 np.asarray(projection, dtype=np.float32))
     except Exception as exc:
         print(f"[CellQuant] Warning: could not persist video artifacts "
               f"for {condition}/{base_name}: {exc}")
+    return written
+
+
+def _reusable_video(store, manifest, key, mask_path, params_sha):
+    """``(traces, summary, manifest entry)`` when this video's kept rows were
+    computed from exactly its current ROI file and these settings, else None."""
+    import pandas as pd
+    from cellquant.tasks import frames
+
+    if store is None:
+        return None
+    entry = frames.entry_of(manifest, *key)
+    if entry is None or entry.get("params_sha") != params_sha:
+        return None
+    mask_fp = frames.file_fp(mask_path)
+    if mask_fp is None or entry.get("mask_fp") != mask_fp:
+        return None
+    out = []
+    for rows_key, file_key, sha_key in (("rows", "file", "file_sha256"),
+                                        ("summary_rows", "summary_file", "summary_sha256")):
+        rows = entry.get(rows_key)
+        if rows == 0 and entry.get(file_key) is None:
+            out.append(pd.DataFrame([]))  # what an empty video's table is built as
+            continue
+        df = store.read_frame(entry.get(file_key), entry.get(sha_key), rows)
+        if df is None:
+            return None
+        out.append(df)
+    return out[0], out[1], dict(entry)
 
 
 def _response_columns(r) -> dict:
@@ -1084,13 +1602,38 @@ def _build_trace_tables(stack, masks, condition, image_set, config,
     return pd.DataFrame(trace_rows), pd.DataFrame(summary_rows)
 
 
-def run_video_task(task, queue, session, video_params: dict) -> dict:
-    """Analyse time-lapse videos: traces, response metrics, dose-response."""
+def run_video_task(task, queue, session, video_params: dict, only: Optional[list] = None,
+                   use_saved_masks: bool = False) -> dict:
+    """Analyse time-lapse videos: traces, response metrics, dose-response.
+
+    Each video's traces and summary rows are kept in
+    ``results/video_per_video`` with the ROI file's fingerprint and the
+    settings (``tasks.frames``). ``use_saved_masks``: the ROIs are the saved
+    ones (``get_video_mask_path``), nothing is segmented; the projection is
+    still computed. ``only`` (an update after ROI edits): those videos, and
+    any whose kept rows do not match their ROIs and these settings, are
+    recomputed; the others are read back, and the tables are concatenated in
+    the same order as a full run. ROIs edited in the editor are never
+    replaced: a run that would segment such a video uses its edited ROIs.
+    """
     import numpy as np
     import pandas as pd
+    from datetime import datetime, timezone
 
     from cellquant.core.io.image_loader import load_timelapse, normalize_image
     from cellquant.core.quantification.temporal import TemporalConfig
+    from cellquant.editor import mask_writer, stale as edit_guard, state as edit_state
+    from cellquant.tasks import frames, run_record
+
+    task_start = datetime.now(timezone.utc)
+    has_paths = callable(getattr(session, "get_video_mask_path", None))
+    params_sha = frames.canonical_sha(video_params)
+    store = frames.FrameStore(session.directory, frames.VIDEO_SUBDIR) if has_paths else None
+    old_manifest = store.read_manifest() if (store is not None and only is not None) else None
+    only_set = {(str(c), str(b)) for c, b in only} if only is not None else set()
+    new_videos: dict = {}
+    recomputed: list = []
+    reused: list = []
 
     config = TemporalConfig(
         baseline_mode=video_params.get("baseline_mode", "fraction"),
@@ -1123,6 +1666,18 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
         if task.status == "cancelled":
             break
 
+        key = (cond_name, base_name)
+        mask_path = session.get_video_mask_path(cond_name, base_name) if has_paths else None
+        if only is not None and key not in only_set:
+            kept = _reusable_video(store, old_manifest, key, mask_path, params_sha)
+            if kept is not None:
+                traces_kept, summary_kept, entry = kept
+                new_videos.setdefault(cond_name, {})[base_name] = entry
+                all_traces.append(traces_kept)
+                all_summaries.append(summary_kept)
+                reused.append(key)
+                continue
+
         queue.update_progress(task, current=idx, total=len(targets), stage="video",
                               condition=cond_name, image_set=base_name,
                               message=f"Analysing {base_name}")
@@ -1135,7 +1690,16 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
             stack, proj_mode, video_params.get("projection_percentile", 99.0)
         )
 
-        if mode == "whole_field":
+        mask_fp = None
+        kept_edit = (not use_saved_masks and mode != "whole_field" and has_paths
+                     and edit_guard.is_edited(session, ["video"], cond_name, base_name))
+        if use_saved_masks or kept_edit:
+            masks, mask_fp = _read_mask_checked(mask_path, None)
+            if masks is None:
+                raise RuntimeError(f"No saved ROIs for {cond_name}/{base_name}: run the video analysis first")
+            if kept_edit:
+                print(f"{base_name}: using the ROIs edited in the editor (not segmented again)")
+        elif mode == "whole_field":
             masks = np.ones(stack.shape[1:], dtype=np.int32)
         else:
             # Build the model once per run, on first use. Loading Cellpose
@@ -1144,6 +1708,8 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
             if engine is None:
                 from cellquant.core.segmentation.cellpose_engine import CellposeEngine
                 engine = CellposeEngine(model_type=video_params.get("model_type", "cpsam"))
+                from cellquant.core.segmentation.model_names import describe, model_actually_used
+                print(f"Video segmentation {describe(model_actually_used(video_params.get('model_type', 'cpsam')))}")
             result = engine.segment_single(
                 normalize_image(projection),
                 diameter=video_params.get("diameter", 30.0),
@@ -1153,14 +1719,51 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
                   f"on {proj_mode} projection")
 
         # Keep the ROIs and the image they came from, so the user can SEE
-        # which cells produced the numbers.
-        _persist_video_artifacts(session, cond_name, base_name, masks, projection)
+        # which cells produced the numbers. ROIs read from the file are not
+        # written back; ROIs edited meanwhile are kept (then used instead).
+        written = _persist_video_artifacts(session, cond_name, base_name, masks, projection,
+                                           write_masks=not (use_saved_masks or kept_edit))
+        if written is False:
+            saved, saved_fp = _read_mask_checked(mask_path, None)
+            if mode != "whole_field" and saved is not None:
+                print(f"{base_name}: its ROIs were edited in the editor meanwhile; using those")
+                masks, mask_fp = saved, saved_fp
+        elif isinstance(written, dict):
+            mask_fp = written
 
         traces_df, summary_df = _build_trace_tables(
             stack, masks, cond_name, base_name, config
         )
         all_traces.append(traces_df)
         all_summaries.append(summary_df)
+        recomputed.append(key)
+        if store is not None:
+            entry = {"mask_fp": mask_fp, "params_sha": params_sha,
+                     "rows": int(len(traces_df)), "summary_rows": int(len(summary_df)),
+                     "file": None, "file_sha256": None, "summary_file": None, "summary_sha256": None}
+            try:
+                stem = [cond_name, base_name, mask_fp, params_sha]
+                if len(traces_df) > 0:
+                    name = store.frame_name(stem, "_traces")
+                    entry.update(file=name, file_sha256=store.write_frame(name, traces_df))
+                if len(summary_df) > 0:
+                    name = store.frame_name(stem, "_summary")
+                    entry.update(summary_file=name, summary_sha256=store.write_frame(name, summary_df))
+            except Exception as exc:  # noqa: BLE001 - not kept: an update recomputes it
+                print(f"Warning: could not keep the traces of {cond_name}/{base_name}: {exc}")
+                entry["mask_fp"] = None
+            new_videos.setdefault(cond_name, {})[base_name] = entry
+
+    cancelled = task.status == "cancelled"
+    if cancelled:
+        # A cancelled run (full or update) changes nothing (but is recorded):
+        # the traces of the last finished run stay, with their manifest.
+        if store is not None:
+            run_record.append_run(session.directory, {
+                "kind": "video", "at": run_record.now(), "params": dict(video_params),
+                "params_sha": params_sha, "partial": only is not None, "cancelled": True,
+                "use_saved_masks": bool(use_saved_masks), "videos": [], "reused": []})
+        return {"videos_processed": 0, "cells_analysed": 0, "conditions": [], "cancelled": True}
 
     traces_df = pd.concat(all_traces, ignore_index=True) if all_traces else pd.DataFrame()
     summary_df = (pd.concat(all_summaries, ignore_index=True)
@@ -1173,11 +1776,41 @@ def run_video_task(task, queue, session, video_params: dict) -> dict:
         results_dir = session.directory / "results"
         results_dir.mkdir(parents=True, exist_ok=True)
         if not traces_df.empty:
-            traces_df.to_parquet(results_dir / "video_traces.parquet")
-            summary_df.to_parquet(results_dir / "video_summary.parquet")
-            summary_df.to_csv(results_dir / "video_summary.csv", index=False)
+            # Each file replaced in one step: a reader sees old or new, never a mix.
+            import io as _io
+
+            for df_out, name in ((traces_df, "video_traces.parquet"), (summary_df, "video_summary.parquet")):
+                buf = _io.BytesIO()
+                df_out.to_parquet(buf)
+                frames.write_bytes_atomically(results_dir / name, buf.getvalue())
+            frames.write_bytes_atomically(results_dir / "video_summary.csv",
+                                          summary_df.to_csv(index=False).encode("utf-8"))
     except Exception as exc:
         print(f"Warning: could not persist video results: {exc}")
+
+    if store is not None:
+        try:
+            if cancelled:
+                store.remove_manifest()
+            else:
+                store.write_manifest({"version": 1, "params_sha": params_sha, "at": run_record.now(),
+                                      "images": new_videos})
+                store.prune({e[f] for imgs in new_videos.values() for e in imgs.values()
+                             for f in ("file", "summary_file") if e.get(f)})
+        except Exception as exc:  # noqa: BLE001 - an update then recomputes everything
+            print(f"Warning: could not record the per-video results: {exc}")
+            store.remove_manifest()
+        run_record.append_run(session.directory, {
+            "kind": "video", "at": run_record.now(), "params": dict(video_params),
+            "params_sha": params_sha, "partial": only is not None, "cancelled": cancelled,
+            "use_saved_masks": bool(use_saved_masks),
+            "videos": [f"{c}/{b}" for c, b in recomputed], "reused": [f"{c}/{b}" for c, b in reused]})
+        if not cancelled:
+            try:
+                edit_state.clear_stale(session, {"video"}, None if only is None else recomputed,
+                                       before=task_start)
+            except Exception as exc:  # noqa: BLE001 - the marks stay: shown as out of date
+                print(f"Warning: could not mark the updated traces as up to date: {exc}")
 
     queue.update_progress(task, current=len(targets), total=len(targets) or 1,
                           stage="video", message="Video analysis complete")
@@ -1237,6 +1870,9 @@ def run_sabetagal_task(task, queue, session, sabetagal_params: dict) -> dict:
             gray = 255.0 - np.asarray(rgb, dtype=np.float64).mean(axis=-1)
             engine = CellposeEngine(
                 model_type=sabetagal_params.get("model_type", "cyto3"))
+            from cellquant.core.segmentation.model_names import describe, model_actually_used
+            print(f"{base_name}: segmentation "
+                  f"{describe(model_actually_used(sabetagal_params.get('model_type', 'cyto3')))}")
             result = engine.segment_single(
                 normalize_image(gray),
                 diameter=sabetagal_params.get("diameter", 30.0),

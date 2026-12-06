@@ -7,7 +7,9 @@ move into ``editor/ops.py``::
 
 (Not collected by default: the file name does not start with ``test_``.)
 The reference proves the move changed nothing; ``test_ops.py`` compares
-``apply_op`` against it case by case.
+``apply_op`` against it case by case. Those endpoints were removed with the
+old editor paths, so this file is the record of how the reference was made;
+it cannot run again.
 """
 from pathlib import Path
 

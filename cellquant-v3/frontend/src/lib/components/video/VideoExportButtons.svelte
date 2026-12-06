@@ -27,38 +27,43 @@
 </div>
 
 <style>
+	/* Studio Panels: 21 px buttons on tokens (the links and their downloads are unchanged). */
 	.export {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--cq-s3);
 		flex-wrap: wrap;
-		font-size: 12px;
+		font-size: var(--cq-fs-base);
 	}
 	.label {
-		color: var(--text-muted);
+		color: var(--cq-faint-aa);
 	}
 	.btn-export {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		padding: 6px 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-md);
-		color: var(--text);
+		gap: 5px;
+		height: var(--cq-h-control);
+		padding: 0 8px;
+		border-radius: var(--cq-r-sm);
+		color: var(--cq-ink);
 		text-decoration: none;
-		background: var(--bg-elevated);
+		background: var(--cq-p3);
+		white-space: nowrap;
+		cursor: default;
 	}
 	.btn-export:hover {
-		background: var(--bg-hover);
-		border-color: var(--accent);
+		background: color-mix(in srgb, var(--cq-p3), var(--cq-ink) 8%);
+	}
+	.btn-export:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: 1px;
 	}
 	.btn-export.primary {
-		background: var(--accent);
-		border-color: var(--accent);
-		color: #fff;
+		background: var(--cq-accent);
+		color: var(--cq-on-accent);
 		font-weight: 600;
 	}
 	.btn-export.primary:hover {
-		filter: brightness(1.08);
+		background: color-mix(in srgb, var(--cq-accent), var(--cq-ink) 14%);
 	}
 </style>

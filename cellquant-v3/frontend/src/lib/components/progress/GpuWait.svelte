@@ -35,7 +35,7 @@
 	<div class="gpu-wait-row">
 		<span class="gpu-wait-message font-ui">{message}</span>
 		<button class="action font-ui" onclick={cancel} disabled={!taskId || cancelling}>
-			<Square size={14} />
+			<Square size={11} aria-hidden="true" />
 			Cancel
 		</button>
 	</div>
@@ -48,29 +48,26 @@
 <style>
 	.gpu-wait {
 		width: 100%;
+		font-family: var(--cq-font-ui);
 	}
-
 	.gpu-wait-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
-		margin-bottom: 8px;
+		gap: var(--cq-s6);
+		margin-bottom: var(--cq-s3);
 	}
-
 	.gpu-wait-message {
-		font-size: 12px;
-		color: var(--text-muted);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-warn);
 	}
-
 	.gpu-wait-track {
 		position: relative;
-		height: 6px;
+		height: 4px;
 		overflow: hidden;
-		border-radius: 3px;
-		background: var(--border);
+		border-radius: var(--cq-r);
+		background: var(--cq-p3);
 	}
-
 	/* No percent: the task has not started, so there is nothing to measure. */
 	.gpu-wait-track::after {
 		content: '';
@@ -78,41 +75,45 @@
 		top: 0;
 		bottom: 0;
 		width: 35%;
-		border-radius: 3px;
-		background: var(--accent);
+		border-radius: var(--cq-r);
+		background: var(--cq-warn);
 		animation: gpu-wait-slide 1.4s ease-in-out infinite;
 	}
-
 	@keyframes gpu-wait-slide {
 		from { left: -35%; }
 		to { left: 100%; }
 	}
-
+	@media (prefers-reduced-motion: reduce) {
+		.gpu-wait-track::after { animation: none; left: 0; width: 100%; opacity: 0.5; }
+	}
 	.gpu-wait-failure {
-		margin-top: 6px;
-		font-size: 12px;
-		color: var(--error);
+		margin-top: var(--cq-s3);
+		font-size: var(--cq-fs-base);
+		color: var(--cq-bad);
 	}
 	.action {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		padding: 6px 12px;
-		border-radius: var(--radius-md);
-		font-size: 12px;
-		font-weight: 600;
+		gap: var(--cq-s3);
+		height: var(--cq-h-control);
+		padding: 0 var(--cq-s5);
+		border-radius: var(--cq-r-sm);
+		font-family: var(--cq-font-ui);
+		font-size: var(--cq-fs-base);
+		font-weight: 500;
 		cursor: pointer;
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
+		background: var(--cq-p2);
+		color: var(--cq-ink);
+		border: 1px solid var(--cq-line);
 		flex-shrink: 0;
 	}
-
 	.action:hover:not(:disabled) {
-		border-color: var(--accent);
-		color: var(--accent);
+		background: var(--cq-p3);
 	}
-
+	.action:focus-visible {
+		outline: 2px solid var(--cq-sel);
+		outline-offset: 1px;
+	}
 	.action:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;

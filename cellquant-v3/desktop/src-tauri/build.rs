@@ -26,6 +26,22 @@ fn main() {
         "editor_close_all",
         "editor_end_stroke",
         "editor_run_op",
+        "editor_close_session",
+        "editor_undo_recovery",
+        "editor_preview_import",
+        "editor_import_rois",
+        "editor_open_in_fiji",
+        "editor_choose_fiji",
+        "editor_fiji_status",
+        // Studio Panels shell (window.rs)
+        "window_ready",
+        "show_snap_layouts",
+        // status.rs
+        "notify_job",
+        // Studio Panels exports (export.rs)
+        "export_choose",
+        "export_write",
+        "export_reveal",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to run tauri-build");

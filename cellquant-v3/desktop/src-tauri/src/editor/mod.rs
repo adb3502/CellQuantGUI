@@ -6,6 +6,8 @@
 
 pub mod base_copy;
 pub mod engine_api;
+pub mod fiji;
+pub mod fiji_trust;
 pub mod history;
 pub mod index;
 pub mod journal;
@@ -31,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use engine_api::{EngineApi, Fingerprint, Prepared};
-use history::{History, SavePoint};
+use history::{History, HistoryCache, SavePoint};
 use index::DisplayIndex;
 use journal::EditKind;
 use labels::{LabelStore, LabelTile, MaskSource, MemBudget};
@@ -62,10 +64,35 @@ pub const COMMANDS: &[&str] = &[
     "editor_close_all",
     "editor_end_stroke",
     "editor_run_op",
+    "editor_close_session",
+    "editor_undo_recovery",
+    "editor_preview_import",
+    "editor_import_rois",
+    "editor_open_in_fiji",
+    "editor_choose_fiji",
+    "editor_fiji_status",
 ];
+
+/// Why an edit is refused while a save conflict waits for the person.
+pub const IN_CONFLICT: &str =
+    "The mask was changed outside the editor: choose Keep my edits or Discard before editing it further";
+
+/// Why an edit is refused while a Mask-menu operation runs on the image (the
+/// webview's toast says the same).
+pub const OP_RUNNING: &str = "A mask operation is still running on this image";
 
 /// Event fired when a store's cell scan finishes: `{ handle, ready, max_id }`.
 pub const CELLS_EVENT: &str = "editor://cells";
+
+/// Event fired while a store's image pyramids are still being built (coarse
+/// levels first): `{ handle, ready_from: [per channel], percent, complete,
+/// error }`. `ready_from[i]` is the finest level of channel i that can be
+/// read; `complete` once every level of every channel is there; `error` when
+/// the engine stopped building (the image shows what it has).
+pub const PYRAMID_EVENT: &str = "editor://pyramid";
+
+/// How often a store checks on pyramids still being built.
+const PYRAMID_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Every editor failure, serialised as `{ "kind": ..., "message": ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -237,6 +264,9 @@ pub struct ChannelInfo {
     /// The plane's own finite range: the **Reset** contrast of an f32 channel.
     pub plane_min: f64,
     pub plane_max: f64,
+    /// The finest level that can be read now; 0 once the pyramid is complete
+    /// (until then [`PYRAMID_EVENT`] reports it).
+    pub ready_from: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -292,6 +322,8 @@ pub struct MemStats {
     pub dirty_bytes: u64,
     pub cap_bytes: u64,
     pub open_stores: u32,
+    /// Bytes held by the undo histories (open and closed images).
+    pub history_bytes: u64,
 }
 
 /// Receives editor events (`name`, JSON payload); the app forwards them to
@@ -305,12 +337,13 @@ pub const TRACKED_VIEW_ONLY: &str = "tracked time-lapse masks cannot be edited";
 /// owner's decision). Applied where a `Prepared` enters the host, so every
 /// edit, menu op, save and journal path, which all go by `prepared.editable`
 /// (`editable_store`, `Store::editable`, the journal start), refuses it. The
-/// engine's commit 400 stays as defence in depth.
+/// engine's commit 400 stays as defence in depth. The tracked reason is the
+/// first step of the edit gate ([`EditorHost::edit_gate`]): it is given even
+/// when the engine named another (a read-only project), since it holds
+/// whatever else changes.
 fn gate_kind(p: &mut Prepared) {
     if p.kind == MaskKind::Tracked {
-        if p.editable || p.view_only_reason.is_none() {
-            p.view_only_reason = Some(TRACKED_VIEW_ONLY.into());
-        }
+        p.view_only_reason = Some(TRACKED_VIEW_ONLY.into());
         p.editable = false;
         p.journal_path = None;
         p.roiset_path = None;
@@ -361,6 +394,15 @@ pub struct Store {
     stroke: Mutex<Option<OpenStroke>>,
     /// A menu operation is running on this image ([`EditorHost::run_op`]): one at a time.
     menu_op: AtomicBool,
+}
+
+/// Who passes the edit gate ([`EditorHost::edit_gate`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The person's edit, undo, redo or "Undo recovered edits".
+    Edit,
+    /// A Mask-menu operation applying its own result (it holds `menu_op`).
+    OwnMenuOp,
 }
 
 /// Holds a store's `menu_op` flag for the length of one operation.
@@ -468,6 +510,16 @@ impl Store {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Each channel's finest readable level (0: complete).
+    pub fn pyramid_ready_from(&self) -> Vec<u8> {
+        self.channels.iter().map(Pyramid::ready_from).collect()
+    }
+
+    /// The pyramid folders of this store's channels that are not complete yet.
+    fn unfinished_pyramids(&self) -> Vec<PathBuf> {
+        self.channels.iter().filter(|p| p.ready_from() > 0).map(|p| p.dir.clone()).collect()
+    }
+
     fn info(&self) -> OpenInfo {
         let p = &self.prepared;
         let preview = self.preview();
@@ -488,6 +540,7 @@ impl Store {
                     display_max: c.display_max,
                     plane_min: c.plane_min,
                     plane_max: c.plane_max,
+                    ready_from: pyr.ready_from(),
                 })
                 .collect(),
             editable: self.editable(),
@@ -503,14 +556,13 @@ impl Store {
 
     /// Encode the requested tiles as one `editor_tiles` batch.
     fn encode_tiles(&self, reqs: &[TileReq]) -> Result<Vec<u8>, EditorError> {
-        let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::new();
-        let mut indices = Vec::new();
+        // Image channel tiles first, without the lock: they never change, and
+        // reading them from disk under it held up any edit sent meanwhile (a
+        // grow took 95 ms against its 2 ms while tiles streamed in).
+        let mut channel_tiles = Vec::with_capacity(reqs.len());
         for r in reqs {
             if r.layer == 0 {
-                let tile = self.labels.tile(r.level, r.tx, r.ty)?;
-                self.index().map_into(&tile.ids, &mut indices);
-                protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
+                channel_tiles.push(None);
                 continue;
             }
             let pyr = self
@@ -518,12 +570,34 @@ impl Store {
                 .get(r.layer as usize - 1)
                 .ok_or_else(|| EditorError::Invalid(format!("no channel for layer {}", r.layer)))?;
             let (w, h) = pyr.tile_size(r.level, r.tx, r.ty)?;
-            match pyr.read_tile(r.level, r.tx, r.ty)? {
-                TileData::U16(d) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
-                TileData::F32(d) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w as u16, h as u16, &d),
+            if !pyr.level_ready(r.level) {
+                // Still being built: left out (the webview asks only for levels it was told are
+                // ready, and draws a coarser one meanwhile).
+                channel_tiles.push(Some(None));
+                continue;
+            }
+            channel_tiles.push(Some(Some((w as u16, h as u16, pyr.read_tile(r.level, r.tx, r.ty)?))));
+        }
+        // Label tiles carry dense indices: those, and the closing record that
+        // announces new ones, are taken under the lock. A batch of channel
+        // tiles alone carries none and announces none.
+        let has_labels = channel_tiles.iter().any(Option::is_none);
+        let _batch = has_labels.then(|| self.batch.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut out = Vec::new();
+        let mut indices = Vec::new();
+        for (r, channel) in reqs.iter().zip(channel_tiles) {
+            match channel {
+                None => {
+                    let tile = self.labels.tile(r.level, r.tx, r.ty)?;
+                    self.index().map_into(&tile.ids, &mut indices);
+                    protocol::push_label_tile(&mut out, r.level, r.tx, r.ty, tile.w, tile.h, &indices);
+                }
+                Some(None) => {}
+                Some(Some((w, h, TileData::U16(d)))) => protocol::push_u16_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
+                Some(Some((w, h, TileData::F32(d)))) => protocol::push_f32_tile(&mut out, r.layer, r.level, r.tx, r.ty, w, h, &d),
             }
         }
-        let pairs = self.index().take_new();
+        let pairs = if has_labels { self.index().take_new() } else { Vec::new() };
         protocol::push_index_pairs(&mut out, &pairs);
         Ok(out)
     }
@@ -637,9 +711,9 @@ struct HostInner {
     /// One gate per key being opened, so concurrent opens of one key share a store.
     opening: Mutex<HashMap<StoreKey, Arc<Mutex<()>>>>,
     next_handle: AtomicU32,
-    /// Undo and redo per store key, for the app's lifetime (closing and
-    /// reopening an image keeps them while the mask file is unchanged).
-    histories: Mutex<HashMap<StoreKey, Arc<Mutex<History>>>>,
+    /// Undo and redo per store key (closing and reopening an image keeps
+    /// them while the mask file is unchanged and they fit [`HistoryCache`]).
+    histories: Mutex<HistoryCache<StoreKey>>,
     /// The next edit id (0 means "nothing changed").
     next_edit: AtomicU64,
     /// The time autosave runs on.
@@ -648,6 +722,16 @@ struct HostInner {
     wake: Wake,
     /// Staged folders already swept of orphaned base copies.
     swept: Mutex<HashSet<PathBuf>>,
+    /// Stores given up ([`EditorHost::close_session`]) that may still have a
+    /// save in flight.
+    abandoned: Mutex<Vec<std::sync::Weak<Store>>>,
+    /// What starting Fiji needs from the system ([`fiji_trust`]); tests substitute fakes.
+    fiji: Mutex<fiji_trust::FijiEnv>,
+    /// One choice of Fiji at a time (it may wait on the person in a dialog).
+    fiji_choice: Mutex<()>,
+    /// Imports previewed and not yet applied, by store handle ([`fiji`]).
+    imports: Mutex<HashMap<u32, fiji::PendingImport>>,
+    next_import: AtomicU64,
     /// Test hook: runs in each edit after it has its store and before it
     /// takes the store's history lock.
     #[cfg(test)]
@@ -686,6 +770,11 @@ impl EditorHost {
             clock,
             wake: Wake::default(),
             swept: Mutex::default(),
+            abandoned: Mutex::default(),
+            fiji: Mutex::new(fiji_trust::FijiEnv::system()),
+            fiji_choice: Mutex::default(),
+            imports: Mutex::default(),
+            next_import: AtomicU64::new(1),
             #[cfg(test)]
             edit_hook: Mutex::default(),
         }))
@@ -711,12 +800,14 @@ impl EditorHost {
         if let Some(e) = store.stats.error() {
             return Err(e);
         }
-        if store.preview() {
-            return Err(EditorError::ViewOnly("this image is open as a preview".into()));
-        }
+        // A mask that may never be edited (tracked first: `gate_kind` gave it
+        // its reason) before a preview, which may be once opened for real.
         if !store.prepared.editable {
             let reason = store.prepared.view_only_reason.clone();
             return Err(EditorError::ViewOnly(reason.unwrap_or_else(|| "this mask cannot be edited".into())));
+        }
+        if store.preview() {
+            return Err(EditorError::ViewOnly("this image is open as a preview".into()));
         }
         Ok(store)
     }
@@ -827,14 +918,106 @@ impl EditorHost {
         (info.recovered_edits, info.journal_notice) = (recovered, notice);
         self.announce_cells(handle, &store.stats)?;
 
+        let unfinished = !store.unfinished_pyramids().is_empty();
+        let watched = unfinished.then(|| Arc::downgrade(&store));
         let mut stores = self.stores();
         stores.by_key.insert(key, handle);
         stores.by_handle.insert(handle, store);
         drop(stores);
+        if let Some(store) = watched {
+            self.watch_pyramids(store);
+        }
         if recovered > 0 {
             self.0.wake.notify(); // its autosave is due: the store is findable now
         }
         Ok(info)
+    }
+
+    /// Follow the pyramids of `store` still being built: fire [`PYRAMID_EVENT`]
+    /// whenever a level becomes readable or the progress moves, until they
+    /// are complete, the engine stops building them, or the store is closed.
+    fn watch_pyramids(&self, store: std::sync::Weak<Store>) {
+        let (engine, events) = (Arc::clone(&self.0.engine), Arc::clone(&self.0.events));
+        let spawned = std::thread::Builder::new().name("editor pyramid watch".into()).spawn(move || {
+            let mut last: Option<serde_json::Value> = None;
+            loop {
+                std::thread::sleep(PYRAMID_POLL);
+                let Some(store) = store.upgrade() else { return };
+                if store.closed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let ready_from = store.pyramid_ready_from();
+                let dirs: Vec<PathBuf> = store.channels.iter().map(|p| p.dir.clone()).collect();
+                let files_complete = ready_from.iter().all(|&r| r == 0);
+                let (mut done, mut total, mut error) = (0u64, 0u64, None::<String>);
+                match engine.pyramid_progress(&dirs) {
+                    Ok(progress) => {
+                        for p in &progress {
+                            done += p.done_bytes;
+                            total += p.total_bytes;
+                            if let Some(e) = &p.error {
+                                error = Some(e.clone());
+                            } else if !p.complete && p.cancelled && !files_complete {
+                                error = Some("the image's detail stopped loading; open it again to finish".into());
+                            }
+                        }
+                    }
+                    // A slow or restarting engine: the levels on disk still say how far it is.
+                    Err(_) => {}
+                }
+                let percent = if files_complete {
+                    100
+                } else if total > 0 {
+                    ((done.min(total) * 100) / total).min(99) as u32
+                } else {
+                    0
+                };
+                let payload = serde_json::json!({
+                    "handle": store.handle,
+                    "ready_from": ready_from,
+                    "percent": percent,
+                    "complete": files_complete,
+                    "error": error,
+                });
+                if last.as_ref() != Some(&payload) {
+                    events(PYRAMID_EVENT, payload.clone());
+                    last = Some(payload);
+                }
+                if files_complete || error.is_some() {
+                    return;
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("[CellQuant] could not follow the image pyramid build: {e}");
+        }
+    }
+
+    /// `store` is gone: stop building its pyramids that are not complete,
+    /// unless another open store shows the same image. In the background,
+    /// so closing never waits for the engine.
+    fn cancel_unfinished_pyramids(&self, store: &Arc<Store>) {
+        let mut dirs = store.unfinished_pyramids();
+        if dirs.is_empty() {
+            return;
+        }
+        let in_use: HashSet<PathBuf> = self
+            .stores()
+            .by_handle
+            .values()
+            .filter(|s| !Arc::ptr_eq(s, store) && !s.closed.load(Ordering::SeqCst))
+            .flat_map(|s| s.channels.iter().map(|p| p.dir.clone()).collect::<Vec<_>>())
+            .collect();
+        dirs.retain(|d| !in_use.contains(d));
+        if dirs.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.0.engine);
+        let _ = std::thread::Builder::new().name("editor pyramid cancel".into()).spawn(move || {
+            if let Err(e) = engine.cancel_pyramids(&dirs) {
+                eprintln!("[CellQuant] could not stop building the closed image's pyramids: {e}");
+            }
+        });
     }
 
     /// Open the journal of an editable store that has just become a full
@@ -842,6 +1025,9 @@ impl EditorHost {
     /// history lock. Returns the edits replayed, the notice for the person,
     /// and whether the cell index was rebuilt (it reads a copy of the base).
     fn start_journal(&self, store: &Arc<Store>, history: &mut History) -> (u32, Option<String>, bool) {
+        if let Some(jp) = &store.prepared.journal_path {
+            self.take_over_journal(store, &journal::journal_file(jp, &store.prepared.login));
+        }
         let recovered = journal::recover(store, history);
         *store.journal.lock().unwrap_or_else(|e| e.into_inner()) = recovered.journal;
         if let Some(copy) = recovered.copy {
@@ -882,22 +1068,23 @@ impl EditorHost {
     /// (the fingerprint `prepare` just reported) and started afresh otherwise:
     /// diffs of another file must never be applied.
     fn history_for(&self, key: &StoreKey, base: Option<Fingerprint>) -> Arc<Mutex<History>> {
-        let mut histories = self.0.histories.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = histories.get(key) {
-            if h.lock().unwrap_or_else(|e| e.into_inner()).base == base {
-                return Arc::clone(h);
-            }
+        self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).open(key, base)
+    }
+
+    /// The store of `key` is gone: its history is kept for a reopen only
+    /// while it fits ([`HistoryCache::close`]). Not if the key was opened again meanwhile.
+    fn retire_history(&self, key: &StoreKey) {
+        if self.stores().by_key.contains_key(key) {
+            return;
         }
-        let h = Arc::new(Mutex::new(History::new(base)));
-        histories.insert(key.clone(), Arc::clone(&h));
-        h
+        self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).close(key);
     }
 
     /// Apply an edit ([`EditOp`]). Refuses a store that may not be edited
     /// before touching anything, then waits for the cell index (new ids are
     /// above its exact `max_id`).
     pub fn edit(&self, handle: u32, op: &EditOp) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Apply, |store, history| {
+        self.edit_with(handle, EditKind::Apply, Gate::Edit, |store, history| {
             ops::edit(store, history, op, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
@@ -917,6 +1104,10 @@ impl EditorHost {
     /// deleted on every path. A result equal to the labels changes nothing
     /// and adds no undo entry (`edit_id` 0 with a message).
     pub fn run_op(&self, handle: u32, op: &MenuOp) -> Result<EditResult, EditorError> {
+        // The gate's steps in its order: view-only (tracked first), an
+        // operation already running, then a conflict (below: the save before
+        // the engine is asked reports it, so the engine never computes from
+        // a mask the person's edits are not in).
         let store = self.editable_store(handle)?;
         op.validate()?;
         let _running = MenuOpGuard::start(&store.menu_op)?;
@@ -964,19 +1155,19 @@ impl EditorHost {
         let path = check_staged(&staged.staged_path, staged_dir)?;
         let mask = ops::open_staged(&path, store.labels.width(), store.labels.height())?;
         let (label, empty) = (op.label(&ids), format!("{} changed nothing", op.name()));
-        self.edit_with(handle, EditKind::Apply, |store, history| {
-            ops::apply_staged(store, history, &mask, base, label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
+        self.edit_with(handle, EditKind::Apply, Gate::OwnMenuOp, |store, history| {
+            ops::apply_staged(store, history, &mask, Some(base), label, &empty, &self.0.next_edit).map(|e| (e.result, e.segment))
         })
     }
 
     /// Undo the image's last edit (`edit_id` 0 when there is none).
     pub fn undo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Undo, |store, history| ops::undo(store, history, &self.0.next_edit).map(|r| (r, None)))
+        self.edit_with(handle, EditKind::Undo, Gate::Edit, |store, history| ops::undo(store, history, &self.0.next_edit).map(|r| (r, None)))
     }
 
     /// Redo the image's last undone edit (`edit_id` 0 when there is none).
     pub fn redo(&self, handle: u32) -> Result<EditResult, EditorError> {
-        self.edit_with(handle, EditKind::Redo, |store, history| ops::redo(store, history, &self.0.next_edit).map(|r| (r, None)))
+        self.edit_with(handle, EditKind::Redo, Gate::Edit, |store, history| ops::redo(store, history, &self.0.next_edit).map(|r| (r, None)))
     }
 
     /// Close the brush stroke `stroke_id` (the pointer was released): its
@@ -999,19 +1190,46 @@ impl EditorHost {
         // Outside the history lock: the next stroke's segments need not wait for the disk.
         if let Some(journal) = journal {
             if let Err(e) = journal.sync() {
+                // The stroke stays applied; it is not yet safe from a crash.
                 self.journal_failed(&store, &journal, &e);
+                return Err(EditorError::Io(format!(
+                    "The stroke is applied but not yet protected against a crash: {}",
+                    save::message_of(&e)
+                )));
             }
         }
         Ok(())
+    }
+
+    /// The one gate of every editing action (edit, undo, redo, "Undo
+    /// recovered edits", a menu op's result), in this order (the first that
+    /// applies is the reason given): a tracked mask is view-only
+    /// ([`TRACKED_VIEW_ONLY`]); any other view-only store (a preview, or the
+    /// engine's reason); a Mask-menu operation is running on the image
+    /// ([`OP_RUNNING`]; not for that operation's own result); a save
+    /// conflict waits for the person ([`IN_CONFLICT`]). The webview refuses in
+    /// the same order before asking. An edit that passed the gate just before
+    /// an operation started is caught when the operation's result is applied
+    /// (the image changed while it ran).
+    fn edit_gate(&self, handle: u32, gate: Gate) -> Result<Arc<Store>, EditorError> {
+        let store = self.editable_store(handle)?;
+        if gate == Gate::Edit && store.menu_op.load(Ordering::SeqCst) {
+            return Err(EditorError::Invalid(OP_RUNNING.into()));
+        }
+        if store.slot().in_conflict() {
+            return Err(EditorError::ViewOnly(IN_CONFLICT.into()));
+        }
+        Ok(store)
     }
 
     fn edit_with(
         &self,
         handle: u32,
         kind: EditKind,
+        gate: Gate,
         run: impl FnOnce(&Store, &mut History) -> Result<(EditResult, Option<Vec<history::TileDiff>>), EditorError>,
     ) -> Result<EditResult, EditorError> {
-        let store = self.editable_store(handle)?;
+        let store = self.edit_gate(handle, gate)?;
         store.stats.wait_ready()?;
         #[cfg(test)]
         {
@@ -1025,7 +1243,13 @@ impl EditorHost {
             return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
         }
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let (result, segment) = run(&store, &mut history)?;
+        let (mut result, segment) = run(&store, &mut history)?;
+        if let Some(note) = history.take_trim_note() {
+            result.meta.message = Some(match result.meta.message.take() {
+                Some(m) => format!("{m}. {note}"),
+                None => note.to_string(),
+            });
+        }
         if result.meta.edit_id != 0 {
             // Under the history lock: journal records and save states follow
             // the edits' order, and the record is written before the edit returns.
@@ -1041,6 +1265,7 @@ impl EditorHost {
     /// continuation record).
     fn journal_edit(&self, store: &Store, history: &History, kind: EditKind, edit_id: u64, segment: Option<&[history::TileDiff]>) {
         let Some(journal) = store.journal() else { return };
+        let live = journal::Live::new(store, history);
         let (kind, diffs) = match (kind, segment) {
             (_, Some(diffs)) => (EditKind::Extend, diffs),
             (EditKind::Undo, None) => match history.last_redo() {
@@ -1052,17 +1277,22 @@ impl EditorHost {
                 None => return,
             },
         };
-        if let Err(e) = journal.append_edit(edit_id, kind, diffs) {
+        if let Err(e) = journal.append_live(edit_id, kind, diffs, &live) {
             self.journal_failed(store, &journal, &e);
         }
     }
 
-    /// Tell the webview, once per journal, that it stopped working.
+    /// Tell the webview, once per journal (again once it works again), that
+    /// it stopped working. `until_saved`: only because the unsaved edits no
+    /// longer fit it; the next save protects them again.
     pub(crate) fn journal_failed(&self, store: &Store, journal: &journal::Journal, e: &EditorError) {
         if !journal.reported.swap(true, Ordering::SeqCst) {
-            let message = format!("Edits to this image are not protected against a crash: {}", save::message_of(e));
+            let until_saved = journal.unprotected() && journal.failure().is_none();
+            let why = if until_saved { journal::UNPROTECTED.to_string() } else { save::message_of(e) };
+            let message = format!("Edits to this image are not protected against a crash: {why}");
             eprintln!("editor: {message}");
-            (self.0.events)(journal::JOURNAL_EVENT, serde_json::json!({ "handle": store.handle, "message": message }));
+            let payload = serde_json::json!({ "handle": store.handle, "message": message, "until_saved": until_saved });
+            (self.0.events)(journal::JOURNAL_EVENT, payload);
         }
     }
 
@@ -1186,6 +1416,9 @@ impl EditorHost {
         if stores.by_key.get(&store.key) == Some(&handle) {
             stores.by_key.remove(&store.key);
         }
+        drop(stores);
+        self.retire_history(&store.key);
+        self.cancel_unfinished_pyramids(store);
         true
     }
 
@@ -1198,6 +1431,142 @@ impl EditorHost {
         }
     }
 
+    /// The session `session_id` was left (another opened, or none): give up
+    /// every store of it now, saved or not, even one opened since this was
+    /// asked for elsewhere. Each journal is synced first and then left on
+    /// disk as it is, with the base copies it keeps: the next open of the
+    /// image (in any session) recovers what was not saved. No save runs, and
+    /// a save of such a store still in flight changes no journal when it ends.
+    pub fn close_session(&self, session_id: &str) {
+        let stores: Vec<Arc<Store>> = self.stores().by_handle.values().filter(|s| s.key.0 == session_id).cloned().collect();
+        for store in stores {
+            self.abandon(&store);
+        }
+    }
+
+    /// Give `store` up: closed for good and removed, its journal synced and
+    /// detached (never written, renamed or deleted through it again).
+    fn abandon(&self, store: &Arc<Store>) {
+        {
+            let _history = store.history();
+            store.closed.store(true, Ordering::SeqCst);
+            store.stats.cancel();
+            store.end_stroke();
+            if let Some(journal) = store.journal.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = journal.sync();
+                journal.abandon();
+            }
+        }
+        let mut stores = self.stores();
+        if stores.by_handle.get(&store.handle).is_some_and(|s| Arc::ptr_eq(s, store)) {
+            stores.by_handle.remove(&store.handle);
+        }
+        if stores.by_key.get(&store.key) == Some(&store.handle) {
+            stores.by_key.remove(&store.key);
+        }
+        drop(stores);
+        self.retire_history(&store.key);
+        self.cancel_unfinished_pyramids(store);
+        let mut abandoned = self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner());
+        abandoned.retain(|w| w.strong_count() > 0);
+        abandoned.push(Arc::downgrade(store));
+    }
+
+    /// `store` is about to open its journal file at `path`: another store
+    /// with that file (the same image under the session being left, still
+    /// open or given up with a save in flight) gives it up, and its save in
+    /// flight, if any, ends first, so the file read is the one it left.
+    fn take_over_journal(&self, store: &Arc<Store>, path: &Path) {
+        // Only another session's store: within a session one key is one store.
+        let same = |s: &Arc<Store>| {
+            !Arc::ptr_eq(s, store)
+                && s.key.0 != store.key.0
+                && s.prepared.journal_path.as_deref().is_some_and(|jp| journal::journal_file(jp, &s.prepared.login) == path)
+        };
+        let live: Vec<Arc<Store>> =
+            self.stores().by_handle.values().filter(|s| same(s) && s.journal().is_some()).cloned().collect();
+        for other in &live {
+            self.abandon(other);
+        }
+        let given_up: Vec<Arc<Store>> =
+            self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(std::sync::Weak::upgrade).filter(same).collect();
+        for other in given_up {
+            // A commit cannot start on a closed store; one already running holds this.
+            drop(other.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+
+    /// "Undo recovered edits": take back, as one step, every user action
+    /// the journal replayed when the image was opened. Possible until the
+    /// person's next edit (an undo or redo counts); then normal undo
+    /// applies. The reversal is one history entry on top of the recovered
+    /// ones (so undo brings them back), journalled as one record, and saved
+    /// like any edit. Returns how many actions were taken back.
+    pub fn undo_recovery(&self, handle: u32) -> Result<u32, EditorError> {
+        let store = self.edit_gate(handle, Gate::Edit)?;
+        store.stats.wait_ready()?;
+        let mut history = store.history();
+        if store.closed.load(Ordering::SeqCst) {
+            return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
+        }
+        let nothing = || EditorError::Invalid(journal::NOTHING_RECOVERED.into());
+        let journal = store.journal().ok_or_else(nothing)?;
+        let batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, records, onto_mask) = journal.take_recovered().ok_or_else(nothing)?;
+        let tiles: std::collections::BTreeSet<(u32, u32)> = records.iter().flat_map(|(_, d)| d.iter().map(|d| (d.tx, d.ty))).collect();
+        let mut before = Vec::with_capacity(tiles.len());
+        for &(tx, ty) in &tiles {
+            match store.labels.tile(0, tx, ty) {
+                Ok(tile) => before.push(((tx, ty), journal::interior(&tile), tile.w as u32)),
+                Err(e) => {
+                    journal.set_recovered(Some((count, records, onto_mask)));
+                    return Err(e);
+                }
+            }
+        }
+        let entry = |diffs: &Vec<history::TileDiff>| history::HistoryEntry::new(String::new(), diffs.clone());
+        // Last first, each checked as an undo is; an undo record is taken back by redoing it.
+        for (i, (kind, diffs)) in records.iter().enumerate().rev() {
+            if let Err(e) = ops::replay_entry(&store, &entry(diffs), *kind != EditKind::Undo) {
+                for (kind, diffs) in &records[i + 1..] {
+                    let _ = ops::replay_entry(&store, &entry(diffs), *kind == EditKind::Undo);
+                }
+                journal.set_recovered(Some((count, records, onto_mask)));
+                return Err(e);
+            }
+        }
+        let mut diffs = Vec::new();
+        for ((tx, ty), old, w) in before {
+            let now = journal::interior(&*store.labels.tile(0, tx, ty)?);
+            diffs.extend(journal::tile_change(tx, ty, w, &old, &now));
+        }
+        store.end_stroke();
+        // The labels are the mask file again only if nothing was saved since
+        // the recovery (a save would have put the recovered edits in the file)
+        // and no save is under way.
+        let back_to_file = onto_mask && !history.knows_saved_state() && store.in_flight.load(Ordering::SeqCst) == 0;
+        if !diffs.is_empty() {
+            history.push(history::HistoryEntry::new("Undo recovered edits".into(), diffs));
+            let edit_id = self.0.next_edit.fetch_add(1, Ordering::SeqCst);
+            self.journal_edit(&store, &history, EditKind::Apply, edit_id, None);
+        }
+        if back_to_file {
+            // Every recovered action is taken back and they were replayed onto
+            // the mask file itself: the labels are that file again. Nothing to
+            // save (a save would mark the image hand-edited and its results
+            // stale for no change), and the journal starts afresh, as after a
+            // discard; the history keeps the step, so the person can redo it.
+            let point = history.save_point();
+            history.mark_saved_at(point, store.labels.fingerprint());
+            if let Err(e) = journal.reset(store.labels.fingerprint()) {
+                self.journal_failed(&store, &journal, &e);
+            }
+        }
+        drop(batch);
+        self.after_edit(&store, history.is_dirty());
+        Ok(count)
+    }
+
     pub fn mem_stats(&self) -> MemStats {
         let open_stores = self.stores().by_handle.len() as u32;
         let budget = &self.0.budget;
@@ -1206,6 +1575,7 @@ impl EditorHost {
             dirty_bytes: budget.dirty_bytes(),
             cap_bytes: budget.cap_bytes(),
             open_stores,
+            history_bytes: self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).bytes() as u64,
         }
     }
 }
@@ -1235,7 +1605,7 @@ pub fn check_staged(path: &Path, staged_dir: &Path) -> Result<PathBuf, EditorErr
 }
 
 /// A symbolic link, junction or other reparse point (Windows).
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -1375,6 +1745,74 @@ pub async fn editor_has_unsaved(host: State<'_, EditorHost>) -> Result<bool, Edi
 #[tauri::command]
 pub fn editor_close_all(host: State<'_, EditorHost>) {
     host.close_all()
+}
+
+/// The session `session_id` was left: give up its stores, saved or not
+/// (their journals keep what is unsaved). Call after the flush.
+#[tauri::command]
+pub async fn editor_close_session(host: State<'_, EditorHost>, session_id: String) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || {
+        host.close_session(&session_id);
+        Ok(())
+    })
+    .await
+}
+
+/// "Undo recovered edits": every edit recovered at the open, taken back in one step.
+#[tauri::command]
+pub async fn editor_undo_recovery(host: State<'_, EditorHost>, handle: u32) -> Result<u32, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.undo_recovery(handle)).await
+}
+
+/// What importing an ImageJ `.roi` or RoiSet `.zip` as `mode` (`"replace"`
+/// or `"add"`) would do, before anything is applied
+/// ([`EditorHost::preview_import`]); the path is checked in Rust.
+#[tauri::command]
+pub async fn editor_preview_import(
+    host: State<'_, EditorHost>,
+    handle: u32,
+    path: String,
+    mode: String,
+) -> Result<fiji::ImportPreview, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || {
+        let mode = fiji::ImportMode::parse(&mode)?;
+        host.preview_import(handle, &path, mode)
+    })
+    .await
+}
+
+/// Apply the import previewed as `token` as one undoable edit ([`EditorHost::apply_import`]).
+#[tauri::command]
+pub async fn editor_import_rois(host: State<'_, EditorHost>, handle: u32, token: u64) -> Result<tauri::ipc::Response, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.apply_import(handle, token).map(|r| r.encode())).await.map(tauri::ipc::Response::new)
+}
+
+/// Open the image with its RoiSet in Fiji ([`EditorHost::open_in_fiji`]).
+/// Takes no program path: Fiji is only ever the program kept by
+/// [`editor_choose_fiji`] or found in a well-known install folder.
+#[tauri::command]
+pub async fn editor_open_in_fiji(host: State<'_, EditorHost>, handle: u32) -> Result<(), EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.open_in_fiji(handle)).await
+}
+
+/// Choose Fiji's program in the native dialog, opened by Rust
+/// ([`EditorHost::choose_fiji`]); `null` when cancelled.
+#[tauri::command]
+pub async fn editor_choose_fiji(host: State<'_, EditorHost>) -> Result<Option<fiji::FijiStatus>, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || host.choose_fiji()).await
+}
+
+/// The kept choice of Fiji ([`EditorHost::fiji_status`]).
+#[tauri::command]
+pub async fn editor_fiji_status(host: State<'_, EditorHost>) -> Result<fiji::FijiStatus, EditorError> {
+    let host = host.inner().clone();
+    blocking(move || Ok(host.fiji_status())).await
 }
 
 #[tauri::command]

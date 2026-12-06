@@ -6,6 +6,8 @@
 * ``tiny_project_read_only`` yields the same triple for the same files, but
   another process holds the project lock as login ``alice`` before the scan,
   so the session is read-only with ``locked_by == "alice"``.
+* ``tiny_project_quantified`` is ``tiny_project`` after a real quantification
+  run (CPU, no mito markers): see the fixture for which cells it flags.
 * ``tiny_project_signed_in`` is ``tiny_project`` after first-run setup made
   ``bob`` a real user and signed him in, so ``get_current_login()`` names him.
 * ``holder`` is a factory, ``holder(output_dir, login)``. It must be called
@@ -140,6 +142,55 @@ def tiny_project(engine_client, tiny_files):
     yield engine_client, sid, output_of(tiny_files)
 
 
+def make_spread_mask(shape=SHAPE) -> np.ndarray:
+    """Five cells of about 2000 px (1900..2100): beside ``make_mask``'s cells
+    they make cell 1 (1200 px) a clear area outlier of its condition."""
+    m = np.zeros(shape, np.int32)
+    for i, (h, w) in enumerate([(38, 50), (40, 50), (42, 50), (40, 50), (41, 50)]):
+        y, x = 10 + (i // 3) * 80, 10 + (i % 3) * 90
+        m[y:y + h, x:x + w] = i + 1
+    return m
+
+
+class _QuietQueue:
+    """The task queue as a quantification run sees it, with nobody listening."""
+
+    def update_progress(self, task, **kwargs):
+        for k, v in kwargs.items():
+            setattr(task, k, v)
+
+
+@pytest.fixture
+def tiny_project_quantified(tiny_project):
+    """``tiny_project`` quantified for real, on the CPU, with no mito markers.
+
+    Before the run c1/A2 gets a mask (``make_spread_mask``), so c1 has enough
+    cells for outlier detection. The run measures GFP with ``max_area=3000``:
+    in c1/A1 cell 3 (3200 px) is QC-rejected (no result row), cell 1 is an
+    area outlier and cell 2 is clean. Yields ``(client, session_id, output_dir)``.
+    """
+    from cellquant.tasks.queue import TaskInfo
+    from cellquant.tasks.worker import run_quantification_task
+
+    client, sid, out = tiny_project
+    session = get_session_manager().find_session(sid)
+    spread = make_spread_mask()
+    np.save(out / "masks" / "c1" / "A2_masks.npy", spread)
+    for cond in CONDITIONS:
+        session.masks.setdefault(cond, {})["A1"] = np.load(out / "masks" / cond / "A1_masks.npy")
+    session.masks["c1"]["A2"] = spread
+    task = TaskInfo(id="quant", session_id=sid, task_type="quantification", status="running")
+    result = run_quantification_task(task, _QuietQueue(), session, {
+        "marker_suffixes": ["GFP"],
+        "marker_names": ["GFP"],
+        "background_method": "auto",
+        "qc_filters": {"enabled": True, "max_area": 3000},
+    })
+    assert result["total_cells"] > 0, result
+    assert session.get_results_path().exists()
+    yield client, sid, out
+
+
 VIDEO_FRAMES = 3
 
 
@@ -206,6 +257,49 @@ def tiny_project_read_only(engine_client, tiny_files, holder):
     holder(out, "alice")
     sid = open_project(engine_client, tiny_files)
     yield engine_client, sid, out
+
+
+def stub_labels(shape=SHAPE) -> np.ndarray:
+    """What ``stub_cellpose`` segments: two rectangles, unlike ``make_mask``
+    (at 200x300: rows 20:50 x cols 200:230, and rows 120:160 x cols 30:70)."""
+    h, w = shape
+    m = np.zeros(shape, np.int32)
+    m[h // 10:h // 4, 2 * w // 3:23 * w // 30] = 1
+    m[3 * h // 5:4 * h // 5, w // 10:7 * w // 30] = 2
+    return m
+
+
+@pytest.fixture
+def stub_cellpose(monkeypatch):
+    """``CellposeEngine`` replaced by a CPU stub returning ``stub_labels()``
+    for any input. ``stub.calls`` lists ``(model_type, input array)`` of
+    every ``segment_single``, ``stub.engines`` the constructor's ``model_type`` and
+    ``custom_model_path`` of every engine; ``stub.on_call(n)``, when set, runs before the
+    n-th call (0-based) returns."""
+    import types
+
+    import cellquant.core.segmentation.cellpose_engine as ce
+
+    stub = types.SimpleNamespace(calls=[], engines=[], labels=stub_labels, on_call=None)
+
+    class StubEngine:
+        def __init__(self, model_type="cpsam", use_gpu=True, batch_size=4, custom_model_path=None):
+            self.model_type = model_type
+            stub.engines.append({"model_type": model_type, "custom_model_path": custom_model_path})
+
+        def segment_single(self, image, *args, **kwargs):
+            img = np.asarray(image)
+            stub.calls.append((self.model_type, img))
+            if stub.on_call is not None:
+                stub.on_call(len(stub.calls) - 1)
+            m = stub_labels(img.shape[-2:])
+            return types.SimpleNamespace(masks=m, n_cells=int(m.max()))
+
+        def clear_gpu_memory(self):
+            pass
+
+    monkeypatch.setattr(ce, "CellposeEngine", StubEngine)
+    return stub
 
 
 @pytest.fixture

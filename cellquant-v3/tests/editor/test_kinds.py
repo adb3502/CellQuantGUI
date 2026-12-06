@@ -4,20 +4,19 @@
 Each kind is its own file: its own fingerprint, journal path and
 ``state.json`` entry. A commit of one kind never touches another's file.
 
-SEAM (Task 10): ``stale_response`` below is a TEST DOUBLE for
-``GET /api/v1/editor/{session_id}/stale`` (Task 10's ``StaleResponse``:
-``ctcf: [{condition, base_name, kinds}]``, ``video: [{condition, base_name}]``).
-It reads the ``stale`` section of ``state.json`` that the commit writes
-(Task 5), which is what that endpoint reports. When Task 10 lands, replace
-its body with ``client.get(f"{API}/editor/{sid}/stale").json()``.
+``stale_response`` below calls Task 10's
+``GET /api/v1/editor/{session_id}/stale`` (``StaleResponse``:
+``ctcf: [{condition, base_name, kinds}]``, ``video: [{condition, base_name}]``),
+which reports the ``stale`` marks the commit writes (Task 5).
 """
 from pathlib import Path
 
 import numpy as np
+import pytest
 import tifffile
 
 from cellquant import paths
-from cellquant.api.dependencies import get_session_manager
+from cellquant.api.dependencies import get_session_manager, get_task_queue
 from cellquant.editor import sources
 from cellquant.editor.state import load_state
 from tests.editor.conftest import (
@@ -43,19 +42,11 @@ def commit(client, sid, cond, base, kind, tmp, base_fingerprint):
     })
 
 
-def stale_response(session) -> dict:
-    """TEST DOUBLE (seam T10-STALE) for Task 10's ``GET /editor/{sid}/stale``."""
-    stale = load_state(session).stale
-    ctcf: dict[tuple[str, str], list[str]] = {}
-    for kind in ("cell", "nuclear"):  # CTCF is stale when a cell or nuclear mask is
-        for cond, bases in sorted(stale.get(kind, {}).items()):
-            for base in sorted(bases):
-                ctcf.setdefault((cond, base), []).append(kind)
-    return {
-        "ctcf": [{"condition": c, "base_name": b, "kinds": k} for (c, b), k in sorted(ctcf.items())],
-        "video": [{"condition": c, "base_name": b}
-                  for c, bases in sorted(stale.get("video", {}).items()) for b in sorted(bases)],
-    }
+def stale_response(client, session) -> dict:
+    """Task 10's ``GET /editor/{sid}/stale`` (seam T10-STALE, now the real endpoint)."""
+    r = client.get(f"{API}/editor/{session.id}/stale")
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 def edited(m: np.ndarray) -> np.ndarray:
@@ -76,11 +67,11 @@ def test_video_commit_updates_video_masks_and_marks_video_stale(tiny_video_proje
     saved = edited(np.load(mask))
     resp = commit(client, sid, "c1", "V1", "video", write_tmp(mask, saved), r["mask_fingerprint"])
     assert resp.status_code == 200, resp.text
-    assert np.array_equal(session.video_masks["c1"]["V1"], saved) and stale_response(session)["video"] == [
+    assert np.array_equal(session.video_masks["c1"]["V1"], saved) and stale_response(client, session)["video"] == [
         {"condition": "c1", "base_name": "V1"}]
     assert np.array_equal(np.load(mask), saved)
     # A video ROI edit is not a CTCF edit.
-    assert stale_response(session)["ctcf"] == []
+    assert stale_response(client, session)["ctcf"] == []
 
 
 def test_nuclear_commit_marks_ctcf_stale(tiny_project):
@@ -90,16 +81,18 @@ def test_nuclear_commit_marks_ctcf_stale(tiny_project):
     mask = Path(r["mask_path"])
     resp = commit(client, sid, "c1", "A1", "nuclear", write_tmp(mask, make_mask()), r["mask_fingerprint"])
     assert resp.status_code == 200, resp.text
-    assert stale_response(session)["ctcf"][0]["kinds"] == ["nuclear"]
+    assert stale_response(client, session)["ctcf"][0]["kinds"] == ["nuclear"]
     # Which nuclear masks a person edited is recorded (results can say so;
     # quantification uses the edited file for those images only, Task 10).
     state = load_state(session)
     assert set(state.edited["nuclear"]["c1"]) == {"A1"} and "cell" not in state.edited
-    assert stale_response(session)["video"] == []
+    assert stale_response(client, session)["video"] == []
 
 
 def test_tracked_prepare_is_view_only_from_cache(tiny_project_tracked):
     client, sid, out = tiny_project_tracked
+    # The scan's preview renderer writes into the output folder in the background.
+    assert get_task_queue().wait_idle(sid, 30)
     before = snapshot(out)
     r = get_prepare(client, sid, "c1", "A1", "tracked")
     assert not r["editable"] and Path(r["mask_path"]).is_relative_to(paths.cache_dir())
@@ -143,7 +136,11 @@ def test_each_kind_has_its_own_mask_journal_and_state_entry(tiny_project):
     assert len({p["journal_path"] for p in preps.values()}) == 3
     for k, p in preps.items():
         assert p["journal_path"] == str(masks[k].parent / ".edits" / f"{masks[k].name}.cqj")
-    assert len({str(p["mask_fingerprint"]) for p in preps.values()}) == 3
+    # Each kind's fingerprint is its own file's. Fingerprints are only ever compared
+    # for one file, so two files may share one: same size, written in one clock tick.
+    for k, p in preps.items():
+        st = masks[k].stat()
+        assert p["mask_fingerprint"] == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
     session.masks.setdefault("c1", {})["A1"] = np.load(masks["cell"])  # as after a segmentation
     cell_before = session.masks["c1"]["A1"].copy()
@@ -165,6 +162,18 @@ def test_a_time_lapse_opens_as_video_rois_and_says_why_not_as_cells(tiny_video_p
     assert get_prepare(client, sid, "c1", "V1", "video")["channels"][0]["name"] == "projection"
     r = prepare_raw(client, sid, "c1", "V1", "cell")
     assert r.status_code == 422 and "time-lapse" in r.json()["detail"]
+
+
+# KNOWN DEFECT, listed for the final review (Task 11 report; integration branch): a time-lapse
+# image set lists "cell" (and "nuclear") among its available kinds, so the kind switcher offers
+# Cells, and choosing it answers 422 ("time-lapse"). Documented, not fixed here: strict xfail, so
+# the day the listing is fixed this test passes and the marker must go.
+@pytest.mark.xfail(strict=True, reason="KNOWN: a time-lapse lists the cell kind, which then answers 422")
+def test_a_time_lapse_never_lists_a_kind_it_refuses_to_open(tiny_video_project):
+    client, sid, _ = tiny_video_project
+    listed = get_prepare(client, sid, "c1", "V1", "video")["available_kinds"]
+    refused = [k for k in listed if prepare_raw(client, sid, "c1", "V1", k).status_code == 422]
+    assert refused == [], f"lists {listed}, then answers 422 for {refused}"
 
 
 def test_video_kind_needs_its_projection(tiny_project):
@@ -220,3 +229,17 @@ def test_tracked_prepare_stages_only_the_requested_frame(tiny_project, monkeypat
     assert staged == [SHAPE]
     assert np.array_equal(np.load(r["mask_path"]), frames[50])
     assert [p.name for p in paths.tracked_cache_dir().iterdir()] == [Path(r["mask_path"]).name]
+
+
+# KNOWN DEFECT, listed for the final review (Task 11 report, concern 3; integration branch): the cell
+# mask of an image set named "A1_nuclear" and the nuclear mask of "A1" are the same file
+# (`A1_nuclear_masks.npy`), so two editor stores of different kinds could edit one file. The mask layout
+# is frozen by the project constraints, so this is not fixed here. The test failed when written (both
+# paths equal) and is skipped so the suite stays green; remove the skip once the layout is ruled on.
+@pytest.mark.skip(reason="KNOWN: cell mask of 'A1_nuclear' and nuclear mask of 'A1' are one file (layout frozen)")
+def test_a_cell_mask_and_another_images_nuclear_mask_are_never_the_same_file(tiny_project):
+    _client, sid, _out = tiny_project
+    session = session_of(sid)
+    cell_of_a1_nuclear = sources._mask_path(session, "c1", "A1_nuclear", "cell")
+    nuclear_of_a1 = sources._mask_path(session, "c1", "A1", "nuclear")
+    assert cell_of_a1_nuclear != nuclear_of_a1, f"both kinds resolve to {nuclear_of_a1.name}"

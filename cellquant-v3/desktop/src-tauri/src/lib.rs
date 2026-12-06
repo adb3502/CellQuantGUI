@@ -1,6 +1,9 @@
 pub mod credentials;
 pub mod editor;
 pub mod engine;
+pub mod export;
+pub mod status;
+pub mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -179,6 +182,23 @@ fn editor_host(app: &AppHandle) -> editor::EditorHost {
     )
 }
 
+/// The native dialog Fiji's program is chosen in, opened by Rust (never by
+/// the webview), over the main window.
+fn fiji_dialog(app: &AppHandle) -> editor::fiji_trust::Dialog {
+    use tauri_plugin_dialog::DialogExt;
+    let app = app.clone();
+    Arc::new(move |req: &editor::fiji_trust::DialogRequest| {
+        let mut dialog = app.dialog().file().set_title(&req.title).add_filter("Fiji or ImageJ program", &["exe"]);
+        if let Some(dir) = &req.start_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_pick_file().and_then(|f| f.into_path().ok())
+    })
+}
+
 /// Build and run the Tauri application.
 pub fn run() {
     tauri::Builder::default()
@@ -190,7 +210,20 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        // Size, position and maximised state per Windows user; never visibility or
+        // decorations (the window stays hidden until the shell has painted).
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .manage(EngineHost::default())
+        .manage(export::ExportTokens::default())
         .invoke_handler(tauri::generate_handler![
             engine_info,
             engine_restart,
@@ -215,16 +248,31 @@ pub fn run() {
             editor::editor_has_unsaved,
             editor::editor_close_all,
             editor::editor_end_stroke,
-            editor::editor_run_op
+            editor::editor_run_op,
+            editor::editor_close_session,
+            editor::editor_undo_recovery,
+            editor::editor_preview_import,
+            editor::editor_import_rois,
+            editor::editor_open_in_fiji,
+            editor::editor_choose_fiji,
+            editor::editor_fiji_status,
+            window::window_ready,
+            window::show_snap_layouts,
+            status::notify_job,
+            export::export_choose,
+            export::export_write,
+            export::export_reveal
         ])
         .setup(|app| {
             // Before the window shows, so no editor command can find it missing.
             let editor = editor_host(app.handle());
+            editor.set_fiji_dialog(fiji_dialog(app.handle()));
             editor.start_autosave();
             app.manage(editor);
-            // Paint the UI first; Python takes a while to boot.
+            // The window shows once the shell has painted (window_ready), or after a
+            // fallback delay; Python takes a while to boot, so start it right away.
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-                window.show()?;
+                window::setup_main_window(&window);
             }
             let handle = app.handle();
             app.state::<EngineHost>().restart_or_launch(|| launch_engine(handle));

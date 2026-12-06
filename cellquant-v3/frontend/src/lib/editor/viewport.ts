@@ -136,6 +136,61 @@ export function tilesForView(v: Viewport, grid: ImageGrid, layers: number[], mar
 }
 
 /**
+ * `needed` with each channel tile of a level not built yet (finer than its
+ * channel's `readyFrom`) replaced by the tile covering it at the finest level
+ * that is, once each: the renderer draws that until the finer one lands.
+ * Label tiles (layer 0) are read from the mask and always ready.
+ */
+export function limitToReady(needed: readonly TileReq[], readyFrom: readonly number[]): TileReq[] {
+	const out: TileReq[] = [];
+	const seen = new Set<string>();
+	for (const r of needed) {
+		const from = r.layer === 0 ? 0 : (readyFrom[r.layer - 1] ?? 0);
+		const shift = Math.max(0, from - r.level);
+		const t = shift ? { layer: r.layer, level: from, tx: r.tx >> shift, ty: r.ty >> shift } : r;
+		const key = `${t.layer}/${t.level}/${t.tx}/${t.ty}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(t);
+	}
+	return out;
+}
+
+/**
+ * The tiles of `needed` to fetch now: those not held (`held`), and while the
+ * zoom is still changing (`settling`) only the coarsest level's, so a zoom
+ * does not stream every level it passes through.
+ */
+export function tilesToFetch(needed: readonly TileReq[], held: (r: TileReq, i: number) => boolean, settling: boolean, coarsest: number): TileReq[] {
+	return needed.filter((r, i) => !held(r, i) && (!settling || r.level === coarsest));
+}
+
+/**
+ * `reqs` in batches of at most `maxBytes` (by `bytesOf`; a request larger than
+ * that is a batch of its own), at most `slots` batches (the rest wait for a
+ * batch in flight to land).
+ */
+export function takeBatches<T>(reqs: readonly T[], bytesOf: (r: T) => number, maxBytes: number, slots: number): T[][] {
+	const out: T[][] = [];
+	let batch: T[] = [];
+	let bytes = 0;
+	for (const r of reqs) {
+		if (out.length >= slots) break;
+		const b = bytesOf(r);
+		if (batch.length && bytes + b > maxBytes) {
+			out.push(batch);
+			batch = [];
+			bytes = 0;
+			if (out.length >= slots) break;
+		}
+		batch.push(r);
+		bytes += b;
+	}
+	if (batch.length && out.length < slots) out.push(batch);
+	return out;
+}
+
+/**
  * A pointer position in canvas device pixels. The scale is the canvas's own
  * backing size over its on-screen size, not `devicePixelRatio`, which can
  * change (another monitor) before the backing store is resized.

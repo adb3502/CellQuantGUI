@@ -216,6 +216,35 @@ def test_token_never_reaches_the_access_log(tmp_path, monkeypatch):
     assert "x=1" in joined
 
 
+def test_every_response_varies_on_origin_so_a_cached_no_cors_copy_is_never_reused_for_cors():
+    """The Video page's <img> loads a frame without an Origin header (no CORS headers in the answer);
+    its preload then fetch()es the same URL with CORS. A cacheable answer without `Vary: Origin` is
+    reused from the HTTP cache and fails CORS. Every answer, with or without Origin, varies on it,
+    and CORS still answers for allowed origins (no duplicate Vary entry)."""
+    from fastapi import FastAPI, Response
+
+    from cellquant.api.middleware import setup_middleware
+
+    app = FastAPI()
+    setup_middleware(app)
+
+    @app.get("/frame.png")
+    def frame():
+        return Response(b"png", media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+    client = TestClient(app)
+    plain = client.get("/frame.png")  # what <img> sends: no Origin
+    assert "origin" in [v.strip().lower() for v in plain.headers.get("vary", "").split(",")]
+    cors = client.get("/frame.png", headers={"Origin": "http://tauri.localhost"})
+    assert cors.headers["access-control-allow-origin"] == "http://tauri.localhost"
+    assert [v.strip().lower() for v in cors.headers["vary"].split(",")].count("origin") == 1
+
+
+def test_the_video_frame_route_varies_on_origin(gated):
+    r = gated.get("/api/v1/video/frame/nope/c/b/0", headers={HEADER: TOKEN})
+    assert "origin" in [v.strip().lower() for v in r.headers.get("vary", "").split(",")]
+
+
 def test_cors_exposes_headers_the_frontend_reads():
     """A cross-origin webview sees X-Vmin/X-Vmax and download names only if exposed."""
     from fastapi import FastAPI, Response
@@ -265,3 +294,22 @@ def test_token_never_reaches_the_error_log_on_websocket_handshakes(tmp_path, mon
     joined = "\n".join(seen)
     assert TOKEN not in joined
     assert "lt=***" in joined
+
+def test_an_app_made_later_with_another_token_has_that_token_redacted(tmp_path, monkeypatch):
+    """The filter is installed once per logger; a second app (other token) must not leave it on the first."""
+    import logging
+
+    from cellquant.api.launch_token import install_launch_token
+
+    monkeypatch.setenv("CELLQUANT_DATA_DIR", str(tmp_path / "data dir"))
+    for name in ("uvicorn.access", "uvicorn.error"):  # as in a fresh process
+        monkeypatch.setattr(logging.getLogger(name), "filters", [])
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", "an-earlier-token-0123456789abcdef")
+    install_launch_token(create_app())
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", TOKEN)
+    install_launch_token(create_app())
+    for name in ("uvicorn.access", "uvicorn.error"):
+        record = logging.LogRecord(name, logging.INFO, __file__, 1, "raw %s", (TOKEN,), None)
+        for f in logging.getLogger(name).filters:
+            f.filter(record)
+        assert TOKEN not in record.getMessage()

@@ -417,6 +417,44 @@ fn slow_start_fails_after_ready_timeout() {
 }
 
 #[test]
+fn an_engine_that_refuses_our_token_is_never_ready() {
+    // Another session's engine on the port answers health but not our token.
+    let data = spaced_temp_dir("cq engine data ");
+    let recorder = Arc::new(Recorder::default());
+    let timeouts = Timeouts { ready: Duration::from_secs(1), ..Timeouts::default() };
+    let sup = Supervisor::start_with_timeouts(
+        spec_for(&fake_engine(), &[("FAKE_FOREIGN", "1")], data.path()),
+        data.path().to_path_buf(),
+        timeouts,
+        recorder.callback(),
+    );
+
+    let (_, failed) = recorder.wait_for(0, "Failed after the ready timeout", is_failed);
+    assert!(failed.error.unwrap_or_default().contains("did not answer /api/health within 1 s"));
+    assert!(!recorder.states().contains(&EngineState::Ready));
+
+    sup.shutdown();
+}
+
+#[test]
+fn an_exit_before_ready_is_retried_once_on_a_new_port() {
+    let data = spaced_temp_dir("cq engine data ");
+    let recorder = Arc::new(Recorder::default());
+    let sup = Supervisor::start(
+        spec_for(&fake_engine(), &[("FAKE_EXIT_CODE", "3")], data.path()),
+        data.path().to_path_buf(),
+        recorder.callback(),
+    );
+
+    recorder.wait_for(0, "Failed", is_failed);
+    // Two launches (Starting twice), then Failed.
+    let starts = recorder.states().iter().filter(|s| **s == EngineState::Starting).count();
+    assert_eq!(starts, 2, "{:?}", recorder.states());
+
+    sup.shutdown();
+}
+
+#[test]
 fn crash_after_restart_window_restarts_again() {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());

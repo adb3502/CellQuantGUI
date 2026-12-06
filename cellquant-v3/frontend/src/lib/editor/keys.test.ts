@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionFor, chordMatches, isTypingTarget, KEYMAP, parseChord, releases } from './keys';
+import { actionFor, chordMatches, isKey, isTypingTarget, KEYMAP, parseChord, releases } from './keys';
 
 const key = (init: KeyboardEventInit, target?: EventTarget) => {
 	const e = new KeyboardEvent('keydown', { bubbles: true, ...init });
@@ -146,5 +146,62 @@ describe('chord grammar', () => {
 		expect(chordMatches(ev({ key: '!', code: 'Digit1', shiftKey: true }), parseChord('1'))).toBe(false);
 		expect(chordMatches(ev({ key: '1', code: 'Numpad1' }), parseChord('1'))).toBe(false);
 		expect(chordMatches(ev({ key: '1', code: 'Digit1' }), parseChord('1'))).toBe(true);
+	});
+});
+
+describe('tool keys in KEYMAP', () => {
+	it('Enter and Esc of the draw and split tools are listed, read by the tool, and not dispatched as actions', async () => {
+		const { KEYMAP, POINTER_NOTES, actionFor, isKey } = await import('./keys');
+		expect(KEYMAP.find((b) => b.action === 'close-shape')).toMatchObject({ keys: 'Enter', byTool: true });
+		expect(KEYMAP.find((b) => b.action === 'cancel-shape')).toMatchObject({ keys: 'Esc', byTool: true });
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Enter' }), 'close-shape')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape' }), 'cancel-shape')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'close-shape')).toBe(false);
+		// Esc with no shape in progress still clears the selection.
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'Escape' }), { tool: 'draw', typing: false })).toBe('clear-selection');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'Enter' }), { tool: 'draw', typing: false })).toBeNull();
+		expect(POINTER_NOTES.map((n) => n.gesture)).toEqual(expect.arrayContaining(['Alt + drag', 'Double-click']));
+	});
+});
+
+describe('one KEYMAP after merging the tool keys (Task 7 fixes) and navigation (Task 9)', () => {
+	it('no two rows bind the same chord in the same tool state and mode (nothing is shadowed)', () => {
+		const seen = new Map<string, string>();
+		for (const b of KEYMAP) {
+			const states = b.when === 'brush' ? ['brush'] : b.when === 'not-brush' ? ['other'] : ['brush', 'other'];
+			for (const s of states) {
+				const slot = `${JSON.stringify(parseChord(b.keys))}|${s}|${b.mode ?? '*'}|${b.byTool ? 'tool' : 'page'}`;
+				expect(seen.has(slot), `${b.keys} (${s}, ${b.mode ?? 'any mode'}): ${seen.get(slot)} and ${b.action}`).toBe(false);
+				seen.set(slot, b.action);
+			}
+		}
+	});
+
+	it('Esc: an open menu closes (menu mode), the tool cancels a shape (byTool), then cell stepping ends, then the selection clears', () => {
+		const esc = KEYMAP.filter((b) => b.keys === 'Esc').map((b) => b.action);
+		expect(esc).toEqual(['close-menu', 'cancel-shape', 'leave-cell-stepping', 'clear-selection']);
+		expect(KEYMAP.find((b) => b.action === 'close-menu')).toMatchObject({ keys: 'Esc', mode: 'menu' });
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape' }), 'close-menu')).toBe(true);
+		expect(isKey(new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true }), 'close-menu')).toBe(false);
+		const e = new KeyboardEvent('keydown', { key: 'Escape' });
+		expect(actionFor(e, { tool: 'draw', typing: false, mode: 'cell-stepping' })).toBe('leave-cell-stepping');
+		expect(actionFor(e, { tool: 'draw', typing: false })).toBe('clear-selection');
+	});
+
+	it('[ and ] follow the tool: brush size while brushing or erasing, images otherwise', () => {
+		const at = (k: string, tool: 'brush' | 'erase' | 'select' | 'draw') =>
+			actionFor(new KeyboardEvent('keydown', { key: k }), { tool, typing: false });
+		expect([at(']', 'brush'), at('[', 'erase')]).toEqual(['brush-larger', 'brush-smaller']);
+		expect([at(']', 'select'), at('[', 'draw')]).toEqual(['next-image', 'prev-image']);
+		expect(at('PageDown', 'brush')).toBe('next-image');
+		expect(at('PageDown', 'select')).toBeNull();
+	});
+
+	it('Tab steps cells only in cell-stepping mode; the arrows only in the cell list', () => {
+		const tab = new KeyboardEvent('keydown', { key: 'Tab' });
+		expect(actionFor(tab, ctx)).toBeNull();
+		expect(actionFor(tab, { ...ctx, mode: 'cell-stepping' })).toBe('next-cell');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'ArrowDown' }), { ...ctx, mode: 'cell-list' })).toBe('next-cell');
+		expect(actionFor(new KeyboardEvent('keydown', { key: 'ArrowDown' }), { ...ctx, mode: 'cell-stepping' })).toBeNull();
 	});
 });

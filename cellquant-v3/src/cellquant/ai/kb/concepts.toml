@@ -1,0 +1,174 @@
+# Concepts the assistant explains. One table per concept id: title, text.
+# "background.<method>" must exist for every background method the code offers.
+# Every statement was checked against the code (core/quantification/*,
+# tasks/worker.py, api/routers/export.py). Keep it so.
+
+[ctcf]
+title = "CTCF (corrected total cell fluorescence)"
+text = "CTCF is a cell's total brightness in one channel minus the background it sits on: the sum of all its pixel values minus its area times the background level. Values below zero are set to zero. CellQuant also reports the mean corrected fluorescence (CTCF divided by area), an error estimate, and flags cells that contain saturated pixels or are among the dimmest of their image."
+
+[background]
+title = "Background estimation"
+text = "Every image has some glow that does not come from the cells: camera offset, out-of-focus light and medium autofluorescence. CellQuant estimates it from the cell-free pixels and subtracts it in the CTCF. Local methods give each cell its own background from its surroundings; surface methods model a smoothly varying background; the global method uses one value per image. When cells cover nearly the whole image, CellQuant falls back to the dimmest 1 percent of pixels and marks that background as low confidence."
+
+["background.auto"]
+title = "Background: Auto"
+text = "Chooses a method for each image. If cells cover more than 80 percent of the image it uses the masked annular ring. Otherwise, if the background is very uneven (its spread is more than 30 percent of its mean) it fits a polynomial surface, and in all other cases it uses the Voronoi method."
+
+["background.annular_ring"]
+title = "Background: Annular ring"
+text = "For each cell, the median of a ring of background pixels around it, 5 pixels wide and starting 2 pixels outside the cell edge. Pixels of other cells are never used. A cell with no background pixels near it gets the median of all background pixels in the image."
+
+["background.masked_annular_ring"]
+title = "Background: Masked annular ring"
+text = "The same ring around each cell as the annular ring, excluding pixels of neighbouring cells. In this version it gives exactly the same values as the annular ring, because that ring already leaves out every cell pixel."
+
+["background.voronoi"]
+title = "Background: Voronoi partition"
+text = "Every background pixel is assigned to its nearest cell, and each cell's background is the median of its own share. Pixels closer than 10 pixels to any cell are skipped to avoid glow from the cells themselves, unless that leaves too few pixels."
+
+["background.rolling_ball"]
+title = "Background: Rolling ball"
+text = "Builds a smooth background surface by removing every bright feature smaller than a 50-pixel-radius disk, then uses the median of that surface under each cell. It suits uneven illumination."
+
+["background.white_tophat"]
+title = "Background: White top-hat"
+text = "Subtracts the bright small features (the top-hat, with a 50-pixel-radius disk) from the image and uses what remains as the background surface. In this version this gives the same surface as the rolling ball."
+
+["background.polynomial_surface"]
+title = "Background: Polynomial surface"
+text = "Fits a smooth curved surface (a third-degree polynomial) to up to 10,000 background pixels and uses the median of that surface under each cell. It suits illumination that changes gradually across the field."
+
+["background.global_roi"]
+title = "Background: Global ROI (median)"
+text = "One background value per image: the median of all pixels outside the cells. It is simple and robust when the background is even."
+
+[mad_outliers]
+title = "Outlier flags (MAD)"
+text = "Within each condition, CellQuant scores every cell's area and every marker's CTCF with a robust z-score: 0.6745 times the distance from the median, divided by the median absolute deviation. A cell scoring above the outlier threshold (default 3.5) is flagged for that measurement. Flags never delete cells, but exports from the Results screen leave flagged cells out unless you choose to include outliers."
+
+[jc1_ratio]
+title = "JC-1 ratio"
+text = "JC-1 is a dye whose red signal (aggregates) rises and green signal (monomers) falls with mitochondrial membrane potential. The ratio is the red CTCF divided by the green CTCF of each cell: a higher ratio means more polarised, healthier mitochondria. Cells with zero or negative CTCF in either channel must be removed first, because their ratio is meaningless."
+
+[mask]
+title = "Mask"
+text = "A mask is an image of the same size as the original in which every pixel of a cell carries that cell's number and background pixels are 0. CellQuant saves one mask per image set in the masks folder of the experiment's output folder, and measures cells only through their masks. Masks can be corrected by hand in the mask editor."
+
+[roi]
+title = "ROI (region of interest)"
+text = "An ROI is one outlined region, such as a cell, in the format that ImageJ and Fiji use. CellQuant's cell masks can be converted to and from ImageJ ROI sets, so outlines can be checked or edited in Fiji."
+
+[condition]
+title = "Condition"
+text = "A condition is one subfolder of the experiment folder, holding the images of one treatment or group. CellQuant groups results, statistics and outlier flags by condition."
+
+[image_set]
+title = "Image set"
+text = "An image set is one field of view: the files that share a base name inside a condition folder, one file per channel. Each image set gets one mask."
+
+[channel_suffix]
+title = "Channel suffix"
+text = "The end of a file name that says which channel it holds, for example DAPI in A1_DAPI.tif. CellQuant finds the suffixes when it scans the folder and lists them in the channel table on the Experiment screen, where you give each one a role and a name."
+
+[flat_field]
+title = "Flat-field and dark-frame correction"
+text = "Microscope images are often brighter in the centre than at the edges, and every camera adds its own offset. A dark frame (no light) is subtracted and a flat-field image (an even, uniform sample) is divided out, giving corrected = (raw - dark) / flat. CellQuant applies this only to the images it measures; cells are found on the uncorrected images."
+
+[qc_filters]
+title = "QC filters"
+text = "Before measuring, CellQuant can leave out cells that are probably not single, whole cells: cells touching the image edge (on by default), and cells outside chosen limits of solidity, eccentricity, circularity or aspect ratio (off by default). The masks themselves are not changed, and the results report how many cells each filter removed."
+
+[cellpose_sam]
+title = "Cellpose-SAM"
+text = "Cellpose is the deep-learning tool CellQuant uses to outline cells. Cellpose-SAM, the default model, is a generalist trained on many cell types, stains and microscopes, so it usually works without a cell diameter. It is the only model built into the version of Cellpose that CellQuant uses."
+
+# ── Mask editor: tools, Mask menu, ImageJ menu, mask kinds ───────────
+# Checked against the editor's code (desktop/src-tauri/src/editor, the
+# engine's editor operations and frontend/src/lib/editor). Every tool,
+# Mask-menu operation, ImageJ-menu action and the kind switcher has an
+# entry here; tests/ai/test_kb.py checks that against the code.
+
+["editor.tool.select"]
+title = "Mask editor: Select"
+text = "Click a cell to select it; Shift and click adds a cell to the selection or takes it out; drag a box on the background to select the cells under it. Escape clears the selection. With cells selected, Delete removes them, M merges them into one cell with the smallest of their numbers, and + or - grows or shrinks them by one pixel. The selection also decides what the Mask menu acts on and which cell the brush paints."
+
+["editor.tool.brush"]
+title = "Mask editor: Brush"
+text = "Paints a round spot of the brush radius along the drag. With exactly one cell selected it paints that cell; otherwise it continues the cell under the start of the stroke, or starts a new cell when the stroke starts on background. It paints only background and the cell itself, so neighbours never lose pixels, unless Alt is held, which paints over other cells too. One drag is one undo step."
+
+["editor.tool.erase"]
+title = "Mask editor: Eraser"
+text = "Clears pixels along the drag with the brush radius. With exactly one cell selected it erases only that cell and leaves its neighbours alone; otherwise it erases every cell it touches. One drag is one undo step."
+
+["editor.tool.draw"]
+title = "Mask editor: Draw a cell"
+text = "Outlines a new cell: click to place corners, or drag to draw freehand. A double-click, Enter or the end of a freehand drag closes the outline; Escape cancels it. The new cell gets a new number, one above the largest in the mask, and takes only background pixels inside the outline, never pixels of existing cells."
+
+["editor.tool.split"]
+title = "Mask editor: Split"
+text = "Drag a line across a cell to cut it in two along the line. Every cell the line separates into pieces is cut; each extra piece gets a new number above the largest in the mask. A line that does not cut any cell into separate pieces changes nothing."
+
+["editor.tool.wand"]
+title = "Mask editor: Wand"
+text = "Click on background to make a new cell from the connected background pixels around the click whose brightness is within 30 percent of the clicked pixel's, on the first channel shown. Clicking on an existing cell does nothing. It works well for a bright, evenly stained cell the segmentation missed."
+
+["editor.mask_menu"]
+title = "Mask editor: Mask menu"
+text = "Operations on whole cells: Dilate, Erode, Smooth, Fill holes and Remove small cells. Each acts on the selected cells, or on every cell of the image when none is selected, and is one undo step. On very large images an operation can take minutes; the image can still be panned meanwhile."
+
+["editor.mask_menu.dilate"]
+title = "Mask menu: Dilate"
+text = "Grows each cell by the chosen number of pixels (1 to 100), into background only: a cell never takes pixels from a neighbour. Where two cells reach for the same background pixel, the cell with the lower number gets it."
+
+["editor.mask_menu.erode"]
+title = "Mask menu: Erode"
+text = "Shrinks each cell by the chosen number of pixels (1 to 100). The pixels it gives up become background. A cell thinner than twice that number can disappear."
+
+["editor.mask_menu.smooth"]
+title = "Mask menu: Smooth"
+text = "Rounds off outlines with a strength of 1 to 20 pixels: spurs and thin protrusions are shaved off and notches are filled, up to about twice the strength in width. Cells keep their numbers and take only background, never a neighbour's pixels. A cell smaller than the smoothing shape is left as it was."
+
+["editor.mask_menu.fill_holes"]
+title = "Mask menu: Fill holes"
+text = "Fills holes inside cells: background pixels enclosed by a cell become part of it. Give the largest hole to fill in pixels, or leave the box empty to fill every hole."
+
+["editor.mask_menu.clean_small"]
+title = "Mask menu: Remove small cells"
+text = "Deletes cells with fewer pixels than the chosen size. With cells selected, only selected cells that small are deleted and every number stays. With nothing selected, cells that touch each other are counted together, so a small cell touching a larger one is kept, and the remaining cells are numbered again from 1."
+
+["editor.imagej_menu"]
+title = "Mask editor: ImageJ menu"
+text = "Exchanges the open mask with ImageJ and Fiji as ROI sets: Import ROIs, Write RoiSet, Open in Fiji and Choose Fiji. The RoiSet is a zip file of one ROI per cell, named Cell and the cell's number, saved beside the mask. It is also written by itself when you leave an image with up to 20,000 cells."
+
+["editor.imagej_menu.import"]
+title = "ImageJ menu: Import ROIs"
+text = "Brings ROIs from an ImageJ .roi file or a RoiSet zip into the open mask. Replace the cells makes the mask exactly these ROIs; Add to the cells keeps the cells and adds the ROIs, and where an ROI overlaps a cell the ROI wins. Before anything changes, a summary says which cells stay, which are redrawn, which are new or removed and which ROIs are left out, and whether the file was saved from an earlier version of the mask. The import is one undo step."
+
+["editor.imagej_menu.write_roiset"]
+title = "ImageJ menu: Write RoiSet"
+text = "Saves the open mask's cells now as the RoiSet beside the mask, one ROI per cell, whatever the number of cells. A cell with a hole, or in more than one piece, cannot be drawn exactly by one ImageJ ROI, so its ROI is an approximation."
+
+["editor.imagej_menu.open_in_fiji"]
+title = "ImageJ menu: Open in Fiji"
+text = "Saves the edits, brings the RoiSet up to date and starts Fiji with the image and its cells in the ROI Manager. For a time-lapse Fiji opens the original time-lapse file, not the projection. Changes made in Fiji come back through Import ROIs."
+
+["editor.imagej_menu.choose_fiji"]
+title = "ImageJ menu: Choose Fiji"
+text = "Picks the Fiji program CellQuant starts (the Fiji or ImageJ program file in the Fiji folder). The choice is kept for your Windows account."
+
+["editor.kind_switcher"]
+title = "Mask editor: mask kinds"
+text = "An image can have up to four masks, each a separate file: Cells, Nuclei, Video ROIs (drawn on a time-lapse projection) and Tracked. Only the kinds that exist for the open image can be chosen. Switching opens the same image in the other kind at once; the mask you leave is saved in the background. Tracked masks can be looked at but not edited. K steps to the next kind and Shift and K to the previous one."
+
+[statistics_levels]
+title = "Statistics at the cell, field and condition level"
+text = "Results reports its statistics at every level of the data, side by side. Each condition gets its cell count, field count, mean, SD, SEM, median, interquartile range, 95 percent confidence interval and coefficient of variation, for the cells and for the per-field values (each field's median, or its mean). Each condition is compared with the reference twice: once with every cell as a sample, and once with every field of view as one sample. Nonparametric tests are Mann-Whitney for two conditions and Kruskal-Wallis with Dunn's test (Bonferroni or Holm adjusted) for more; parametric tests are Welch's t test for two conditions and, for more, Welch's ANOVA followed by Welch's t tests against the reference with Holm adjustment. Effect sizes are the rank-biserial r and Hedges' g. With only a few fields some P values have a floor: two-sided Mann-Whitney with 3 fields against 3 cannot go below 0.1, and the panel says so. Results from this version have no column for independent experiments, so there is no replicate level unless the table carries one."
+
+[pseudoreplication]
+title = "Pseudoreplication: why cell-level P values look so small"
+text = "Cells from the same field of view share one dish, one staining and one image, so they are not independent samples. Counting every cell as a sample makes P values far smaller than the experiment supports. Cell-level P values show how clearly the cell distributions differ; for a claim about the conditions, use the field-level P values or, better, repeat the experiment and compare the independent repeats."
+
+[bracket_level]
+title = "Brackets use: cells or fields"
+text = "The significance brackets on a Results figure show the P values of one level: cells or fields of view. Cells is the default for most graphs; the SuperPlot and the per-field view default to fields, because that is what they draw. The figure caption names the level and the test, and the Statistics table under the figure shows both levels whatever the brackets use. The choice, and the choice of tests at each level, is remembered for each login."

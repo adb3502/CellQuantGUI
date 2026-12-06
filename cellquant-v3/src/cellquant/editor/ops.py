@@ -1,12 +1,11 @@
 """Whole-image mask operations of the editor's Mask menu.
 
-``apply_op`` is the one implementation. The legacy ``api/routers/masks.py``
-endpoints (dilate, erode, smooth, fill-holes, clean-small) and the editor's
-staged ``/op`` endpoint both call it. It is pure: a label array in, a new
+``apply_op`` is the one implementation; the editor's staged ``/op`` endpoint
+calls it. It is pure: a label array in, a new
 label array out; nothing is read from or written to disk.
 
-``dilate``, ``erode`` and ``smooth`` are the code that lived in ``masks.py``,
-moved unchanged. ``fill_holes`` and ``clean_small`` without a selection are
+``dilate``, ``erode`` and ``smooth`` are the code that lived in the old web
+mask endpoints, moved unchanged. ``fill_holes`` and ``clean_small`` without a selection are
 also unchanged; with a selection they act on the selected cells only.
 """
 
@@ -271,6 +270,28 @@ def _editor_dtype(out: np.ndarray, like: np.dtype) -> np.ndarray:
     raise HTTPException(500, "The result has labels too large to store")
 
 
+def read_committed(session, condition: str, base_name: str, kind: str,
+                   fingerprint: MaskFingerprint | None) -> tuple[np.ndarray, MaskFingerprint]:
+    """``(mask, its fingerprint)``: the committed mask, which must be exactly the file ``fingerprint``
+    names (``commit.Conflict`` otherwise; ``None`` skips that check). Read
+    under the commit lock, which is let go before the caller computes."""
+    if kind == "tracked":
+        raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
+    target = commit.target_path(session, condition, base_name, kind)
+    with commit._target_lock(target):
+        current = commit.fingerprint(target)
+        if current is None:
+            raise HTTPException(404, NO_MASK)
+        if fingerprint is not None and current != fingerprint:
+            raise commit.Conflict(current)
+        masks = np.load(target, allow_pickle=False)
+        if commit.fingerprint(target) != current:
+            raise commit.Conflict(commit.fingerprint(target))
+    if masks.ndim != 2 or masks.dtype.kind not in "iu" or (masks.size and masks.min() < 0):
+        raise HTTPException(422, NOT_LABELS)
+    return masks, current
+
+
 def stage_op(session, condition: str, base_name: str, kind: str, op: Op, cell_ids: list[int],
              fingerprint: MaskFingerprint, **params) -> Path:
     """Run ``op`` on the committed mask and write the whole result to a new
@@ -282,23 +303,15 @@ def stage_op(session, condition: str, base_name: str, kind: str, op: Op, cell_id
     commit lock is held only while it is read, so a save is never held up by
     the computation.
     """
-    if kind == "tracked":
-        raise HTTPException(400, commit.TRACKED_VIEW_ONLY)
-    target = commit.target_path(session, condition, base_name, kind)
-    with commit._target_lock(target):
-        current = commit.fingerprint(target)
-        if current is None:
-            raise HTTPException(404, NO_MASK)
-        if current != fingerprint:
-            raise commit.Conflict(current)
-        masks = np.load(target, allow_pickle=False)
-        if commit.fingerprint(target) != current:
-            raise commit.Conflict(commit.fingerprint(target))
-    if masks.ndim != 2 or masks.dtype.kind not in "iu" or (masks.size and masks.min() < 0):
-        raise HTTPException(422, NOT_LABELS)
+    masks, _fp = read_committed(session, condition, base_name, kind, fingerprint)
     out = _editor_dtype(np.ascontiguousarray(apply_op(masks, op, cell_ids, **params)), masks.dtype)
     del masks
+    return write_staged(out)
 
+
+def write_staged(out: np.ndarray) -> Path:
+    """Write a whole-mask result to a new ``<uuid>.npy`` in the per-user staged
+    folder (sweeping results nobody collected) and return its path."""
     folder = paths.staged_dir()
     _sweep_staged(folder)
     path = folder / f"{uuid.uuid4().hex}.npy"

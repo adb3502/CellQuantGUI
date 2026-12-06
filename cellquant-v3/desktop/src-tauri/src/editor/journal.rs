@@ -57,6 +57,7 @@
 //! (`<file>.orphaned-<YYYYMMDD-HHMMSS>`), never deleted, and the person is
 //! told where it is.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -69,9 +70,10 @@ use serde::{Deserialize, Serialize};
 use super::base_copy::{self, BaseCopy};
 use super::engine_api::Fingerprint;
 use super::history::{History, HistoryEntry, TileDiff};
+use super::labels::{LabelTile, MaskSource};
 use super::pyramid::TILE;
 use super::save::{create_exclusive, random_hex};
-use super::{ops, EditorError, MaskKind, Store};
+use super::{npy, ops, rle, EditorError, MaskKind, Store};
 
 /// The first four bytes of a journal.
 pub const MAGIC: &[u8; 4] = b"CQJ1";
@@ -97,6 +99,9 @@ pub const MAX_RECORDS: usize = 1 << 20;
 /// every one of those pixels, so this bounds its work; memory is bounded per
 /// record (no tile twice, so one record decodes at most the image's tile area).
 pub const MAX_REWRITES: u64 = 256;
+/// Why "Undo recovered edits" was refused.
+pub const NOTHING_RECOVERED: &str =
+    "There are no recovered edits to undo: nothing was recovered, or the image was edited since it was opened";
 /// The longest login tag before it is shortened ([`login_tag`]).
 const MAX_TAG: usize = 64;
 /// Longest copy name in a base-copy record.
@@ -364,6 +369,13 @@ pub fn max_journal_bytes(width: u32, height: u32) -> u64 {
     ((64u64 << 20) + tiles.saturating_mul(4 << 20)).min(MAX_JOURNAL)
 }
 
+/// The most pixels the records of a journal for a `width`x`height` image may
+/// change in all ([`MAX_REWRITES`] rewrites of its tile area).
+pub fn pixel_budget(width: u32, height: u32) -> u64 {
+    let tiles = width.div_ceil(TILE) as u64 * height.div_ceil(TILE) as u64;
+    tiles * (TILE as u64 * TILE as u64) * MAX_REWRITES
+}
+
 /// The records of a journal (from `start`, after its header) for a
 /// `width`×`height` mask, each with its framed bytes, up to the first record
 /// that is short, fails its checksum or is not valid.
@@ -374,14 +386,19 @@ pub fn max_journal_bytes(width: u32, height: u32) -> u64 {
 pub fn parse_records(bytes: &[u8], start: usize, width: u32, height: u32) -> (Vec<(Record, Vec<u8>)>, End) {
     let mut out = Vec::new();
     let mut at = start;
-    let tiles = width.div_ceil(TILE) as u64 * height.div_ceil(TILE) as u64;
-    let budget = tiles * (TILE as u64 * TILE as u64) * MAX_REWRITES;
+    let budget = pixel_budget(width, height);
     let mut pixels = 0u64;
     while at < bytes.len() {
         if out.len() == MAX_RECORDS {
             return (Vec::new(), End::TooLarge(format!("it holds more than {MAX_RECORDS} records")));
         }
         let rest = &bytes[at..];
+        // Zeros to the end (a zero frame, len 0 and CRC 0, included): the
+        // file's new length reached the disk and its data did not, as after
+        // a power cut. An unfinished write, not damage.
+        if rest.iter().all(|&b| b == 0) {
+            return (out, End::Torn);
+        }
         if rest.len() < 8 {
             return (out, End::Torn);
         }
@@ -544,21 +561,70 @@ fn schedule_sync(file: &Arc<File>) {
     }
 }
 
+/// One record in the journal file.
+struct Frame {
+    /// Its place among the journal's appends ([`Journal::position`]). The
+    /// records a compaction writes all carry the place of the last append
+    /// it merged.
+    seq: u64,
+    /// `[len][crc][payload]`.
+    bytes: Vec<u8>,
+    /// Its replay work in pixels ([`charge`]: its diffs, plus the
+    /// rectangles a continuation folds; 0 for a record that is not a user
+    /// action). At least what the reader counts.
+    pixels: u64,
+}
+
+/// What the writer keeps the file within, in the reader's terms: bytes on
+/// disk, records, pixels changed ([`max_journal_bytes`], [`MAX_RECORDS`],
+/// [`pixel_budget`]).
+type Bounds = [u64; 3];
+
 struct Inner {
     /// The fingerprint in the header: the file the records apply to.
     base: Option<Fingerprint>,
     created: String,
     /// The journal file this process created; `None` until the first record.
     file: Option<Arc<File>>,
-    /// Every record in the file, framed, in order.
-    frames: Vec<Vec<u8>>,
+    /// Every record in the file, in order.
+    frames: Vec<Frame>,
+    /// The place the next append takes.
+    next_seq: u64,
+    /// Appends before this place were merged by a compaction.
+    merged_upto: u64,
+    /// The file's size and its replay work (records: `frames.len()`).
+    bytes: u64,
+    pixels: u64,
+    /// What a continuation appended now would fold into ([`charge`]).
+    fold: FoldRects,
+    /// A compaction runs before an append would pass any of these.
+    soft: Bounds,
     /// Base copies recorded in the file (kept for replay; deleted with it).
     copies: Vec<PathBuf>,
     /// Why the journal stopped working; nothing is written after that.
     failed: Option<String>,
+    /// Even compacted, the edits since `base` do not fit the bounds the
+    /// reader accepts: nothing more is written until the next commit or
+    /// discard restarts the journal. The file keeps a state the image had.
+    unprotected: bool,
+    /// Its store was given up (its session closed, or the image reopened in
+    /// another session, which owns the file now): nothing is ever written,
+    /// renamed or deleted again.
+    abandoned: bool,
     /// The file at the journal's path is one this process wrote.
     ours: bool,
+    /// Tests: tighter bounds than the reader's ([`Journal::set_limits`]).
+    limits: Option<Bounds>,
 }
+
+/// User actions replayed when the image was opened: how many, each record
+/// replayed (in order), for "Undo recovered edits", and whether they were
+/// replayed onto the mask file the store opened (not a kept copy of an
+/// earlier one): taking them all back then leaves the labels equal to it.
+pub(crate) type RecoveredActions = (u32, Vec<(EditKind, Vec<TileDiff>)>, bool);
+
+/// Why a save of a store given up mid-save stops before it commits.
+pub(crate) const CLOSED_MID_SAVE: &str = "this image was closed";
 
 /// One store's journal.
 pub struct Journal {
@@ -568,27 +634,146 @@ pub struct Journal {
     kind: MaskKind,
     login: String,
     inner: Mutex<Inner>,
+    /// What recovery replayed, until the person's next edit.
+    recovered: Mutex<Option<RecoveredActions>>,
     /// The failure was reported to the webview ([`JOURNAL_EVENT`]).
     pub(crate) reported: AtomicBool,
+    /// Tests: syncs fail ([`Journal::fail_syncs`]).
+    sync_fails: AtomicBool,
 }
+
+/// What [`JOURNAL_EVENT`] says when the edits do not fit the journal even
+/// compacted. Cleared by the next save.
+pub const UNPROTECTED: &str = "there are too many unsaved edits for the edit journal; they are protected again once they are saved";
 
 fn now_local() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+/// The replay work of each framed record in order ([`charge`]; 0 for one
+/// that is not a user action), and the fold state after them.
+fn recount(frames: &mut [Frame], width: u32, height: u32) -> FoldRects {
+    let mut fold = FoldRects::new();
+    for f in frames {
+        f.pixels = match f.bytes.get(8..).map(|p| decode_payload(p, width, height)) {
+            Some(Ok(Record::Edit { kind, diffs, .. })) => charge(&mut fold, kind, &diffs),
+            _ => 0,
+        };
+    }
+    fold
+}
+
+/// The most record bytes held in memory before a compaction is due, whatever
+/// the file bound (the frames are kept for the post-save rewrite).
+const MEMORY_SOFT: u64 = 32 << 20;
+
+/// Three quarters of each bound: where a compaction is due (sooner for
+/// bytes, which are also held in memory).
+fn soft_of(hard: Bounds) -> Bounds {
+    let mut soft = hard.map(|b| b / 4 * 3);
+    soft[0] = soft[0].min(MEMORY_SOFT);
+    soft
+}
+
+/// A level-0 tile's own pixels (no apron), row-major.
+pub(crate) fn interior(tile: &LabelTile) -> Vec<u32> {
+    let (w, stride) = (tile.w as usize, tile.w as usize + 2);
+    (0..tile.h as usize).flat_map(|y| tile.ids[(y + 1) * stride + 1..(y + 1) * stride + 1 + w].iter().copied()).collect()
+}
+
+/// The change from `old` to `new` (one tile's `w`-wide pixels) as one diff
+/// over the rectangle of the pixels that differ; `None` if none does.
+pub(crate) fn tile_change(tx: u32, ty: u32, w: u32, old: &[u32], new: &[u32]) -> Option<TileDiff> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, (o, n)) in old.iter().zip(new).enumerate() {
+        if o != n {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        }
+    }
+    if x0 >= x1 {
+        return None;
+    }
+    let pick = |v: &[u32]| -> Vec<u32> {
+        (y0..y1).flat_map(|y| v[(y * w + x0) as usize..(y * w + x1) as usize].iter().copied()).collect()
+    };
+    Some(TileDiff {
+        tx,
+        ty,
+        x: x0 as u16,
+        y: y0 as u16,
+        w: (x1 - x0) as u16,
+        h: (y1 - y0) as u16,
+        old: rle::encode(&pick(old)),
+        new: rle::encode(&pick(new)),
+    })
+}
+
+/// The store a journal append comes from, as it is right after the action
+/// (taken under its history lock): what a compaction reads.
+pub(crate) struct Live<'a> {
+    store: &'a Store,
+    /// The open brush stroke's history entry (its segments so far), if a
+    /// stroke is open: a compaction keeps it a record of its own, so later
+    /// segments still fold into one undo entry on replay.
+    stroke: Option<&'a [TileDiff]>,
+    /// The store's complete copy of its base file: (that file, the copy).
+    copy: Option<(Fingerprint, MaskSource)>,
+}
+
+impl<'a> Live<'a> {
+    /// Call with the store's history lock held, never the journal's.
+    pub(crate) fn new(store: &'a Store, history: &'a History) -> Live<'a> {
+        let serial = (*store.stroke.lock().unwrap_or_else(|e| e.into_inner())).and_then(|o| o.serial());
+        let stroke = history
+            .last_undo()
+            .filter(|e| serial == Some(e.serial) && history.redo_len() == 0)
+            .map(|e| &e.diffs[..]);
+        let copy = match &*store.base_copy() {
+            base_copy::CopyState::Ready(c) => Some((c.base, c.source.clone())),
+            _ => None,
+        };
+        Live { store, stroke, copy }
+    }
 }
 
 impl Journal {
     /// A journal at `path` (this login's file) whose records apply to the
     /// mask file `base`. Nothing is written until the first record.
     pub fn new(path: PathBuf, width: u32, height: u32, kind: MaskKind, login: String, base: Option<Fingerprint>) -> Journal {
-        Journal {
+        let journal = Journal {
             path,
             width,
             height,
             kind,
             login,
-            inner: Mutex::new(Inner { base, created: now_local(), file: None, frames: Vec::new(), copies: Vec::new(), failed: None, ours: false }),
+            inner: Mutex::new(Inner {
+                base,
+                created: now_local(),
+                file: None,
+                frames: Vec::new(),
+                next_seq: 0,
+                merged_upto: 0,
+                bytes: 0,
+                pixels: 0,
+                fold: FoldRects::new(),
+                soft: [0; 3],
+                copies: Vec::new(),
+                failed: None,
+                unprotected: false,
+                abandoned: false,
+                ours: false,
+                limits: None,
+            }),
+            recovered: Mutex::new(None),
             reported: AtomicBool::new(false),
+            sync_fails: AtomicBool::new(false),
+        };
+        {
+            let mut inner = journal.inner();
+            inner.soft = soft_of(journal.bounds(&inner));
         }
+        journal
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -604,22 +789,57 @@ impl Journal {
         self.inner().base
     }
 
-    /// Records in the file now: a save's snapshot notes it, so the records
-    /// after it can be kept when the save commits.
+    /// Where the journal stands among its appends: a save's snapshot notes
+    /// it, so the user actions made after it can be kept when it commits.
     pub fn position(&self) -> usize {
-        self.inner().frames.len()
+        self.inner().next_seq as usize
     }
 
     /// Bytes of records in the file now (the header not counted). Every
-    /// record goes through `append_frame`, the one place a writer-side cap
-    /// or compaction would check this before writing.
+    /// record goes through `append_locked`, where the writer's bounds and
+    /// compaction are checked before writing.
     pub fn bytes_written(&self) -> u64 {
-        self.inner().frames.iter().map(|f| f.len() as u64).sum()
+        self.inner().frames.iter().map(|f| f.bytes.len() as u64).sum()
     }
 
     /// Why the journal stopped working, if it did.
     pub fn failure(&self) -> Option<String> {
         self.inner().failed.clone()
+    }
+
+    /// Records in the file now.
+    pub fn records(&self) -> usize {
+        self.inner().frames.len()
+    }
+
+    /// The file's size as written.
+    pub fn bytes(&self) -> u64 {
+        self.inner().bytes
+    }
+
+    /// The unsaved edits do not fit the journal even compacted ([`UNPROTECTED`]).
+    pub fn unprotected(&self) -> bool {
+        self.inner().unprotected
+    }
+
+    /// Tests only, in effect: hold the file to tighter bounds than the
+    /// reader's (each the smaller of the two), so compaction and the stop at
+    /// the bound are reached without writing gigabytes.
+    #[doc(hidden)]
+    pub fn set_limits(&self, bytes: u64, records: u64, pixels: u64) {
+        let mut inner = self.inner();
+        inner.limits = Some([bytes, records, pixels]);
+        inner.soft = soft_of(self.bounds(&inner));
+    }
+
+    /// The reader's bounds for this image ([`parse_records`], [`read_file`]),
+    /// or a test's tighter ones. The writer never crosses them.
+    fn bounds(&self, inner: &Inner) -> Bounds {
+        let reader = [max_journal_bytes(self.width, self.height), MAX_RECORDS as u64, pixel_budget(self.width, self.height)];
+        match inner.limits {
+            Some(l) => [reader[0].min(l[0]), reader[1].min(l[1]), reader[2].min(l[2])],
+            None => reader,
+        }
     }
 
     /// Base copies the journal keeps.
@@ -639,46 +859,213 @@ impl Journal {
         }
     }
 
-    /// Append a user action. Fails (and the journal stops) if the write fails.
+    /// Append a user action, never past the reader's bounds (past them the
+    /// journal stops, [`Journal::unprotected`]). Fails (and the journal
+    /// stops) if the write fails. Ends "Undo recovered edits".
     pub fn append_edit(&self, edit_id: u64, kind: EditKind, diffs: &[TileDiff]) -> Result<(), EditorError> {
-        self.append_frame(encode_edit(edit_id, kind, diffs))
+        self.append_action(edit_id, kind, diffs, None)
     }
 
-    /// A save is about to commit the temp file `written`; the records before
-    /// `covered` are in it. Synced before it returns.
+    /// [`Journal::append_edit`] for an action just applied to `live`'s
+    /// store: when the file would pass three quarters of a bound, it is
+    /// compacted instead (the store already holds this action). If even
+    /// that does not fit, the journal stops until the next save.
+    pub(crate) fn append_live(&self, edit_id: u64, kind: EditKind, diffs: &[TileDiff], live: &Live<'_>) -> Result<(), EditorError> {
+        self.append_action(edit_id, kind, diffs, Some(live))
+    }
+
+    fn append_action(&self, edit_id: u64, kind: EditKind, diffs: &[TileDiff], live: Option<&Live<'_>>) -> Result<(), EditorError> {
+        self.take_recovered();
+        let mut inner = self.inner();
+        let mut fold = inner.fold.clone();
+        let cost = charge(&mut fold, kind, diffs);
+        self.append_locked(&mut inner, encode_edit(edit_id, kind, diffs), cost, Some(fold), live)
+    }
+
+    /// A save is about to commit the temp file `written`; the appends before
+    /// place `covered` are in it. Synced before it returns. Not written when
+    /// a compaction merged actions on both sides of `covered` (none runs
+    /// while a save is in flight) or the journal has stopped for size.
+    /// A journal given up ([`Journal::abandon`]) refuses with `NotFound`: its
+    /// store was closed mid-save, and the save must not commit without the
+    /// marker (recovery would then replay every record onto the old base).
     pub(crate) fn append_saving(&self, written: Fingerprint, covered: usize) -> Result<(), EditorError> {
-        self.append_frame(encode_record(&Record::Saving { written, covered: covered as u64 }))?;
+        {
+            let mut inner = self.inner();
+            if inner.abandoned {
+                return Err(EditorError::NotFound(CLOSED_MID_SAVE.into()));
+            }
+            if inner.unprotected || (covered as u64) < inner.merged_upto {
+                return Ok(());
+            }
+            // The reader counts records in the file.
+            let index = inner.frames.iter().filter(|f| f.seq < covered as u64).count() as u64;
+            self.append_locked(&mut inner, encode_record(&Record::Saving { written, covered: index }), 0, None, None)?;
+        }
         self.sync()
     }
 
-    fn append_frame(&self, frame: Vec<u8>) -> Result<(), EditorError> {
-        let mut inner = self.inner();
+    /// Append one framed record whose replay work is `pixels`; `fold` is the
+    /// fold state after it (a user action).
+    fn append_locked(
+        &self,
+        inner: &mut Inner,
+        frame: Vec<u8>,
+        pixels: u64,
+        fold: Option<FoldRects>,
+        live: Option<&Live<'_>>,
+    ) -> Result<(), EditorError> {
+        if inner.abandoned {
+            return Ok(());
+        }
         if let Some(why) = &inner.failed {
             return Err(EditorError::Io(why.clone()));
         }
+        if inner.unprotected {
+            return Err(EditorError::Io(UNPROTECTED.into()));
+        }
+        let seq = inner.next_seq;
+        inner.next_seq += 1;
+        let header = if inner.file.is_none() { encode_header(&self.header(inner)).len() as u64 } else { 0 };
+        let after = [inner.bytes + header + frame.len() as u64, inner.frames.len() as u64 + 1, inner.pixels + pixels];
+        if let Some(live) = live {
+            // Never while a save is in flight: its snapshot's place must
+            // still split the records exactly when it commits.
+            let saving = live.store.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0;
+            if !saving && (0..3).any(|i| after[i] > inner.soft[i]) {
+                match self.compact(inner, live) {
+                    Ok(true) => return Ok(()), // the compacted file holds this action too
+                    Ok(false) => return Err(self.unprotect(inner)),
+                    Err(e) if inner.failed.is_some() => return Err(e),
+                    Err(_) => {} // the base cannot be read now: append while it fits
+                }
+            }
+        }
+        let hard = self.bounds(inner);
+        if (0..3).any(|i| after[i] > hard[i]) || frame.len() > MAX_RECORD + 8 {
+            return Err(self.unprotect(inner));
+        }
+        let frame = Frame { seq, bytes: frame, pixels };
         let written = match inner.file.clone() {
-            Some(file) => (&*file).write_all(&frame).map_err(EditorError::from),
+            Some(file) => (&*file).write_all(&frame.bytes).map_err(EditorError::from),
             None => {
                 // The first record: the file starts now.
                 let mut frames = std::mem::take(&mut inner.frames);
-                frames.push(frame.clone());
-                let result = self.rewrite(&mut inner, frames);
-                if result.is_ok() {
-                    return Ok(());
-                }
-                result
+                frames.push(frame);
+                return self.rewrite(inner, frames).map_err(|e| self.fail(inner, e));
             }
         };
         match written {
             Ok(()) => {
+                inner.bytes += frame.bytes.len() as u64;
+                inner.pixels += frame.pixels;
                 inner.frames.push(frame);
+                if let Some(fold) = fold {
+                    inner.fold = fold;
+                }
                 if let Some(file) = &inner.file {
                     schedule_sync(file);
                 }
                 Ok(())
             }
-            Err(e) => Err(self.fail(&mut inner, e)),
+            Err(e) => Err(self.fail(inner, e)),
         }
+    }
+
+    /// The journal stops at the bound: the file keeps what it has (a state
+    /// the image had), and nothing more is written until a save restarts it.
+    fn unprotect(&self, inner: &mut Inner) -> EditorError {
+        inner.unprotected = true;
+        EditorError::Io(UNPROTECTED.into())
+    }
+
+    /// Where the bytes of the journal's base file can be read: the file the
+    /// store reads, if it is that file (or the kept copy recovery replayed
+    /// onto), then the store's complete copy of it.
+    fn base_sources(&self, inner: &Inner, live: &Live<'_>) -> Vec<MaskSource> {
+        let mut out = Vec::new();
+        let source = live.store.labels.source();
+        if source.fingerprint == inner.base || inner.copies.contains(&source.path) {
+            out.push(source);
+        }
+        if let Some((base, copy)) = &live.copy {
+            if Some(*base) == inner.base {
+                out.push(copy.clone());
+            }
+        }
+        out
+    }
+
+    /// Rewrite the journal as the net change since its base, whatever the
+    /// number of actions: one record per tile that differs from the base
+    /// file (an apply, then continuations, so replay makes one undo entry of
+    /// them), the open brush stroke's entry as one record of its own (its
+    /// later segments still fold into it), and the base-copy records. Read
+    /// from the store as it is now, so every action so far is in it. Same
+    /// discipline as every rewrite ([`Journal::rewrite`]). `Ok(false)`: it
+    /// would not fit the bounds, and nothing was written. `Err`: the base
+    /// cannot be read now (or the write failed: then the journal stopped).
+    fn compact(&self, inner: &mut Inner, live: &Live<'_>) -> Result<bool, EditorError> {
+        let sources = self.base_sources(inner, live);
+        if sources.is_empty() {
+            return Err(EditorError::Conflict("the journal's base file cannot be read".into()));
+        }
+        let labels = &live.store.labels;
+        let mut tiles: BTreeSet<(u32, u32)> = labels.dirty_tiles().into_iter().collect();
+        if let Some(stroke) = live.stroke {
+            // A stroke tile saved and untouched since is clean, but its state
+            // before the stroke is not the base.
+            tiles.extend(stroke.iter().map(|d| (d.tx, d.ty)));
+        }
+        let seq = inner.next_seq.saturating_sub(1);
+        let mut frames: Vec<Frame> = inner
+            .frames
+            .iter()
+            .filter(|f| frame_op(&f.bytes) == OP_BASE_COPY)
+            .map(|f| Frame { seq, bytes: f.bytes.clone(), pixels: 0 })
+            .collect();
+        let mut net = Vec::new();
+        let mut base = Vec::new();
+        for (tx, ty) in tiles {
+            let tile = labels.tile(0, tx, ty)?;
+            let (tw, th) = (tile.w as u32, tile.h as u32);
+            // The tile as it was before the open stroke began.
+            let mut before = interior(&tile);
+            for d in live.stroke.unwrap_or_default().iter().filter(|d| (d.tx, d.ty) == (tx, ty)) {
+                let old = rle::decode(&d.old);
+                for (j, row) in old.chunks_exact(d.w as usize).enumerate() {
+                    let at = (d.y as usize + j) * tw as usize + d.x as usize;
+                    before[at..at + row.len()].copy_from_slice(row);
+                }
+            }
+            base.clear();
+            base.resize((tw * th) as usize, 0);
+            read_base(&sources, tx * TILE, ty * TILE, tw, th, &mut base)?;
+            net.extend(tile_change(tx, ty, tw, &base, &before));
+        }
+        for (i, d) in net.iter().enumerate() {
+            let kind = if i == 0 { EditKind::Apply } else { EditKind::Extend };
+            frames.push(Frame { seq, bytes: encode_edit(0, kind, std::slice::from_ref(d)), pixels: 0 });
+        }
+        if let Some(stroke) = live.stroke {
+            frames.push(Frame { seq, bytes: encode_edit(0, EditKind::Apply, stroke), pixels: 0 });
+        }
+        recount(&mut frames, self.width, self.height);
+        let total = [
+            encode_header(&self.header(inner)).len() as u64 + frames.iter().map(|f| f.bytes.len() as u64).sum::<u64>(),
+            frames.len() as u64,
+            frames.iter().map(|f| f.pixels).sum(),
+        ];
+        let hard = self.bounds(inner);
+        if (0..3).any(|i| total[i] > hard[i]) || frames.iter().any(|f| f.bytes.len() > MAX_RECORD + 8) {
+            return Ok(false);
+        }
+        self.rewrite(inner, frames).map_err(|e| self.fail(inner, e))?;
+        inner.merged_upto = inner.next_seq;
+        // The next one when the file has grown by half of what is left.
+        let soft = soft_of(hard);
+        inner.soft = std::array::from_fn(|i| soft[i].max(total[i] + (hard[i] - total[i]) / 2));
+        Ok(true)
     }
 
     fn fail(&self, inner: &mut Inner, e: EditorError) -> EditorError {
@@ -688,8 +1075,17 @@ impl Journal {
         EditorError::Io(why)
     }
 
+    /// Tests only: make every later [`Journal::sync`] fail (as a disk error would).
+    #[doc(hidden)]
+    pub fn fail_syncs(&self) {
+        self.sync_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// `sync_data` the file now.
     pub fn sync(&self) -> Result<(), EditorError> {
+        if self.sync_fails.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EditorError::Io("the disk did not confirm the write".into()));
+        }
         let file = self.inner().file.clone();
         match file {
             Some(f) => f.sync_data().map_err(EditorError::from),
@@ -697,11 +1093,24 @@ impl Journal {
         }
     }
 
+    /// Give the journal up (its store's session closed, or the image was
+    /// reopened in another session, which owns the file from now on): the
+    /// file and the copies it keeps stay as they are, and nothing is ever
+    /// written, renamed or deleted through this journal again.
+    pub(crate) fn abandon(&self) {
+        let mut inner = self.inner();
+        inner.abandoned = true;
+        inner.file = None;
+        drop(inner);
+        self.take_recovered();
+    }
+
     /// Keep `copy` (of the journal's base) for replay: record it, with a
-    /// sidecar naming this journal. Returns whether it is now kept.
+    /// sidecar naming this journal. Returns whether it is now kept. The base
+    /// is checked and the record appended under one lock.
     pub(crate) fn record_copy(&self, copy: &BaseCopy) -> bool {
-        let base = self.inner().base;
-        if base != Some(copy.base) || copy.is_kept() {
+        let mut inner = self.inner();
+        if inner.abandoned || inner.unprotected || inner.failed.is_some() || inner.base != Some(copy.base) || copy.is_kept() {
             return false;
         }
         let Some(name) = copy.path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return false };
@@ -709,10 +1118,11 @@ impl Journal {
         if base_copy::write_owner(&copy.path, &self.path).is_err() {
             return false;
         }
-        match self.append_frame(encode_record(&Record::BaseCopy { base: copy.base, copy: own, name })) {
+        let frame = encode_record(&Record::BaseCopy { base: copy.base, copy: own, name });
+        match self.append_locked(&mut inner, frame, 0, None, None) {
             Ok(()) => {
                 copy.keep();
-                self.inner().copies.push(copy.path.clone());
+                inner.copies.push(copy.path.clone());
                 true
             }
             Err(_) => {
@@ -722,21 +1132,27 @@ impl Journal {
         }
     }
 
-    /// A save committed: the mask is now `base`, and the records before
-    /// `covered` are in it. The journal is rewritten with `base` and the
-    /// user actions recorded since (empty if none), and the copies of the
-    /// old base it kept are deleted.
-    pub(crate) fn committed(&self, base: Fingerprint, covered: usize) -> Result<(), EditorError> {
-        self.restart(Some(base), Some(covered))
+    /// A save committed: the mask is now `base`, and the appends before
+    /// place `covered` are in it. The journal is rewritten with `base` and
+    /// the user actions recorded since (empty if none); if the journal had
+    /// stopped for size (or a compaction merged actions on both sides of
+    /// `covered`), it is rebuilt as the net change since `base`, read from
+    /// `live`. The copies of the old base it kept are deleted.
+    pub(crate) fn committed(&self, base: Fingerprint, covered: usize, live: &Live<'_>) -> Result<(), EditorError> {
+        self.restart(Some(base), Some((covered as u64, live)))
     }
 
     /// The edits were discarded: the journal is rewritten empty on `base`.
     pub(crate) fn reset(&self, base: Option<Fingerprint>) -> Result<(), EditorError> {
+        self.take_recovered();
         self.restart(base, None)
     }
 
-    fn restart(&self, base: Option<Fingerprint>, covered: Option<usize>) -> Result<(), EditorError> {
+    fn restart(&self, base: Option<Fingerprint>, covered: Option<(u64, &Live<'_>)>) -> Result<(), EditorError> {
         let mut inner = self.inner();
+        if inner.abandoned {
+            return Ok(());
+        }
         if inner.failed.is_some() {
             // The file it left (if any) is out of date: the save holds its
             // edits, and a later replay of it would only mislead.
@@ -745,18 +1161,57 @@ impl Journal {
             }
             return Ok(());
         }
-        let frames: Vec<Vec<u8>> = match covered {
-            Some(c) => inner.frames.iter().skip(c).filter(|f| is_edit_frame(f)).cloned().collect(),
-            None => Vec::new(),
-        };
         inner.base = base;
         inner.created = now_local();
         let copies = std::mem::take(&mut inner.copies);
-        if inner.file.is_none() && frames.is_empty() {
-            inner.frames.clear();
-        } else if let Err(e) = self.rewrite(&mut inner, frames) {
+        inner.soft = soft_of(self.bounds(&inner));
+        let rebuilt = match covered {
+            Some((c, live)) if c < inner.merged_upto || inner.unprotected => {
+                // The net change since the committed file, read from the store.
+                inner.frames.clear();
+                inner.unprotected = false;
+                match self.compact(&mut inner, live) {
+                    Ok(true) => Ok(()),
+                    Err(e) if inner.failed.is_some() => Err(e),
+                    _ => {
+                        // Still too many (or unreadable): the old file is about
+                        // the old base and would mislead a replay.
+                        inner.unprotected = true;
+                        inner.file = None;
+                        if std::mem::take(&mut inner.ours) {
+                            let _ = std::fs::remove_file(&self.path);
+                        }
+                        (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
+                        Ok(())
+                    }
+                }
+            }
+            _ => {
+                let frames: Vec<Frame> = match covered {
+                    Some((c, _)) => inner.frames.drain(..).filter(|f| f.seq >= c && is_edit_frame(&f.bytes)).collect(),
+                    None => {
+                        inner.unprotected = false;
+                        Vec::new()
+                    }
+                };
+                if inner.file.is_none() && frames.is_empty() {
+                    inner.frames.clear();
+                    (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
+                    Ok(())
+                } else {
+                    self.rewrite(&mut inner, frames)
+                }
+            }
+        };
+        if let Err(e) = rebuilt {
             inner.copies = copies; // still recorded in the old file
             return Err(self.fail(&mut inner, e));
+        }
+        if !inner.unprotected {
+            // Protected again: a new failure is told again.
+            self.reported.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         drop(inner);
         copies.iter().for_each(|c| base_copy::delete_kept(c));
@@ -766,9 +1221,15 @@ impl Journal {
     /// The image closed with nothing unsaved: delete the journal and the
     /// copies it kept.
     pub(crate) fn remove(&self) {
+        self.take_recovered();
         let mut inner = self.inner();
+        if inner.abandoned {
+            return;
+        }
         inner.file = None;
         inner.frames.clear();
+        (inner.bytes, inner.pixels) = (0, 0);
+                    inner.fold.clear();
         let copies = std::mem::take(&mut inner.copies);
         if std::mem::take(&mut inner.ours) {
             let _ = std::fs::remove_file(&self.path);
@@ -779,7 +1240,7 @@ impl Journal {
 
     /// Write the header and `frames` to a new file and rename it over the
     /// journal. The journal's handle is the new file's from then on.
-    fn rewrite(&self, inner: &mut Inner, frames: Vec<Vec<u8>>) -> Result<(), EditorError> {
+    fn rewrite(&self, inner: &mut Inner, frames: Vec<Frame>) -> Result<(), EditorError> {
         let dir = self.path.parent().ok_or_else(|| EditorError::Invalid("the journal has no folder".into()))?;
         // Held until the rename: the folder cannot be swapped for a link meanwhile.
         let pin = pin_plain_dir(dir)?;
@@ -791,11 +1252,12 @@ impl Journal {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
+        let header = encode_header(&self.header(inner));
         let written = (|| {
             let mut out = std::io::BufWriter::new(&file);
-            out.write_all(&encode_header(&self.header(inner)))?;
+            out.write_all(&header)?;
             for f in &frames {
-                out.write_all(f)?;
+                out.write_all(&f.bytes)?;
             }
             out.flush()?;
             drop(out);
@@ -810,6 +1272,10 @@ impl Journal {
             return Err(e);
         }
         inner.file = Some(Arc::new(file));
+        inner.bytes = header.len() as u64 + frames.iter().map(|f| f.bytes.len() as u64).sum::<u64>();
+        let mut frames = frames;
+        inner.fold = recount(&mut frames, self.width, self.height);
+        inner.pixels = frames.iter().map(|f| f.pixels).sum();
         inner.frames = frames;
         inner.ours = true;
         Ok(())
@@ -822,8 +1288,102 @@ impl Journal {
         inner.base = base;
         inner.created = created;
         inner.copies = copies;
+        let frames: Vec<Frame> = frames
+            .into_iter()
+            .enumerate()
+            .map(|(i, bytes)| Frame { seq: i as u64, pixels: 0, bytes })
+            .collect();
+        inner.next_seq = frames.len() as u64;
         self.rewrite(&mut inner, frames).map_err(|e| self.fail(&mut inner, e))
     }
+
+    /// What recovery replayed, taken (so "Undo recovered edits" happens once).
+    pub(crate) fn take_recovered(&self) -> Option<RecoveredActions> {
+        self.recovered.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub(crate) fn set_recovered(&self, actions: Option<RecoveredActions>) {
+        *self.recovered.lock().unwrap_or_else(|e| e.into_inner()) = actions;
+    }
+
+    /// "Undo recovered edits" is still possible (nothing edited since the open).
+    pub fn can_undo_recovery(&self) -> bool {
+        self.recovered.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// Read `[x0, x0 + w) x [y0, y0 + h)` of the base file from the first of
+/// `sources` that is still that file (no file: all background).
+fn read_base(sources: &[MaskSource], x0: u32, y0: u32, w: u32, h: u32, out: &mut [u32]) -> Result<(), EditorError> {
+    let mut last = None;
+    for source in sources {
+        match source.read(|f, header| npy::read_rect(f, header, x0, y0, w, h, out)) {
+            Ok(Some(())) => return Ok(()),
+            Ok(None) => {
+                out.fill(0);
+                return Ok(());
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| EditorError::Conflict("the journal's base file cannot be read".into())))
+}
+
+/// Copy `bytes` (a journal just read at `path`) to a new
+/// `<file name>.orphaned-<YYYYMMDD-HHMMSS>` beside it, created exclusively,
+/// never through a link, and synced. The original stays at its name until
+/// the caller replaces it, so a kill in between leaves it there and the
+/// next open recovers again.
+fn keep_copy_aside(path: &Path, bytes: &[u8]) -> Result<PathBuf, EditorError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let dir = path.parent().ok_or_else(|| EditorError::Invalid("the journal has no folder".into()))?;
+    let pin = pin_plain_dir(dir)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("journal");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    for n in 0..10 {
+        let suffix = if n == 0 { String::new() } else { format!("-{}", n + 1) };
+        let to = path.with_file_name(format!("{name}.orphaned-{stamp}{suffix}"));
+        // A new file only: a name taken (even by a link) is never replaced or followed.
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&to)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let kept = (|| {
+            pin.holds(&file)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok::<(), EditorError>(())
+        })();
+        if let Err(e) = kept {
+            drop(file);
+            let _ = std::fs::remove_file(&to);
+            return Err(e);
+        }
+        return Ok(to);
+    }
+    Err(EditorError::Io(format!("every name to keep a copy of {} beside it is taken", path.display())))
+}
+
+/// Journals of `path` set aside earlier (newest first, at most three).
+fn kept_aside(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
+    let prefix = format!("{name}.orphaned-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .take(10_000)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix)))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out.into_iter().rev().take(3).collect()
 }
 
 /// `dir` exists as a plain folder (created if missing), not a link.
@@ -864,8 +1424,23 @@ pub fn pin_plain_dir(dir: &Path) -> Result<DirPin, EditorError> {
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(not_plain());
     }
+    if NO_FINAL_PATH.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| dir.starts_with(p)) {
+        // As on a redirector that cannot name its open files (tests).
+        return Err(EditorError::Io(format!("Windows cannot name the open folder {}", dir.display())));
+    }
     let path = final_path(&handle)?;
     Ok(DirPin { _handle: handle, path })
+}
+
+/// Folders under which [`pin_plain_dir`] fails as if `GetFinalPathNameByHandleW`
+/// had failed there (a test hook).
+static NO_FINAL_PATH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Tests only: make the journal folder pin fail under `dir`, as on a network
+/// redirector or file system where Windows cannot name an open file.
+#[doc(hidden)]
+pub fn fail_folder_pins_under(dir: &Path) {
+    NO_FINAL_PATH.lock().unwrap_or_else(|e| e.into_inner()).push(dir.to_path_buf());
 }
 
 /// A plain folder held open so that it cannot be renamed or replaced
@@ -1065,25 +1640,49 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         out.notice = (!notices.is_empty()).then(|| notices.join(" "));
         out
     };
+    // Whether it was moved aside. If not, it stays where it is and the store
+    // gets no journal: nothing is ever written over it.
     let aside = |notices: &mut Vec<String>, why: &str| match set_aside(&path) {
-        Ok(to) => notices.push(format!("An edit journal for this image {why}. It was kept in {}.", to.display())),
-        Err(e) => notices.push(format!("An edit journal for this image {why}, and it could not be set aside: {e}.")),
+        Ok(to) => {
+            notices.push(format!("An edit journal for this image {why}. It was kept in {}.", to.display()));
+            true
+        }
+        Err(e) => {
+            notices.push(format!(
+                "An edit journal for this image {why}, and it could not be set aside ({}). It was left where it is, \
+                 and edits to this image are not protected against a crash.",
+                super::save::message_of(&e)
+            ));
+            false
+        }
     };
 
     let bytes = match read_file(&path, max_journal_bytes(width, height)) {
         Ok(None) => {
+            // A journal set aside just before the app stopped (the person may
+            // never have been told): say where it is.
+            let earlier = kept_aside(&path);
+            if !earlier.is_empty() {
+                let names: Vec<String> = earlier.iter().map(|p| p.display().to_string()).collect();
+                notices.push(format!(
+                    "Unsaved edits to this image that could not be recovered earlier are kept in {}.",
+                    names.join(", ")
+                ));
+            }
             out.journal = Some(fresh(mask_fp));
             return finish(out, notices);
         }
         Ok(Some(b)) => b,
         Err(Unreadable::Link) => {
-            aside(&mut notices, "was not read because it is a link");
-            out.journal = Some(fresh(mask_fp));
+            if aside(&mut notices, "was not read because it is a link") {
+                out.journal = Some(fresh(mask_fp));
+            }
             return finish(out, notices);
         }
         Err(Unreadable::Other(why)) => {
-            aside(&mut notices, &format!("could not be read ({why})"));
-            out.journal = Some(fresh(mask_fp));
+            if aside(&mut notices, &format!("could not be read ({why})")) {
+                out.journal = Some(fresh(mask_fp));
+            }
             return finish(out, notices);
         }
     };
@@ -1099,20 +1698,24 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
             return finish(out, notices);
         }
         Ok(_) => {
-            aside(&mut notices, "belongs to another image");
-            out.journal = Some(fresh(mask_fp));
+            if aside(&mut notices, "belongs to another image") {
+                out.journal = Some(fresh(mask_fp));
+            }
             return finish(out, notices);
         }
         Err(why) => {
-            aside(&mut notices, &format!("could not be read: {why}"));
-            out.journal = Some(fresh(mask_fp));
+            if aside(&mut notices, &format!("could not be read: {why}")) {
+                out.journal = Some(fresh(mask_fp));
+            }
             return finish(out, notices);
         }
     };
     let (records, end) = parse_records(&bytes, start, width, height);
     if let End::TooLarge(why) = &end {
-        aside(&mut notices, &format!("cannot be recovered: {why}"));
-        out.journal = Some(fresh(mask_fp));
+        // Never written by this app (the writer stays within the bounds).
+        if aside(&mut notices, &format!("cannot be recovered: {why}")) {
+            out.journal = Some(fresh(mask_fp));
+        }
         return finish(out, notices);
     }
     let corrupt = match &end {
@@ -1158,19 +1761,24 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         Onto::Copy(copy)
     } else {
         match set_aside(&path) {
-            Ok(to) => notices.push(format!(
-                "Unsaved edits made by {} on {} could not be applied because the mask has changed since. They were kept in {}.",
+            Ok(to) => {
+                notices.push(format!(
+                    "Unsaved edits made by {} on {} could not be applied because the mask has changed since. They were kept in {}.",
+                    shown(&header.login),
+                    shown_time(&header.created),
+                    to.display()
+                ));
+                out.journal = Some(fresh(mask_fp));
+            }
+            Err(e) => notices.push(format!(
+                "Unsaved edits made by {} on {} could not be applied because the mask has changed since, and their journal \
+                 could not be set aside ({}). It was left at {}, and edits to this image are not protected against a crash.",
                 shown(&header.login),
                 shown_time(&header.created),
-                to.display()
-            )),
-            Err(e) => notices.push(format!(
-                "Unsaved edits made by {} on {} could not be applied because the mask has changed since, and their journal could not be set aside: {e}.",
-                shown(&header.login),
-                shown_time(&header.created)
+                super::save::message_of(&e),
+                path.display()
             )),
         }
-        out.journal = Some(fresh(mask_fp));
         return finish(out, notices);
     };
 
@@ -1180,6 +1788,15 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         Onto::Mask { start } => (mask_fp, *start),
         Onto::Copy(_) => (header.fingerprint, 0),
     };
+    // Bounded work, decided before anything is replayed.
+    let cost = replay_cost(records.iter().skip(from).map(|(r, _)| r));
+    if cost > pixel_budget(width, height) {
+        let why = format!("replaying it would rewrite more than {MAX_REWRITES} times the whole image");
+        if aside(&mut notices, &format!("cannot be recovered: {why}")) {
+            out.journal = Some(fresh(mask_fp));
+        }
+        return finish(out, notices);
+    }
     if let Onto::Copy(copy) = &onto {
         if let Err(e) = store.labels.read_copy(copy.source.clone()) {
             notices.push(format!("Unsaved edits on this image could not be recovered now ({e}); they stay in {}.", path.display()));
@@ -1199,6 +1816,7 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     *history = History::new(store.labels.fingerprint());
     let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
     let mut kept = Vec::new();
+    let mut replayed = Vec::new();
     let mut failed = None;
     let mut total = 0u32;
     for (i, (record, frame)) in records.iter().enumerate() {
@@ -1217,6 +1835,7 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
                 out.replayed += u32::from(action || own);
                 total += u32::from(!action && own);
                 kept.push(frame.clone());
+                replayed.push((*kind, diffs.clone()));
             }
             Err(e) => {
                 total += u32::from(!action);
@@ -1251,7 +1870,9 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     }
     let unused: Vec<_> = recorded_copies.iter().filter(|c| !keep.iter().any(|k| k.2 == c.2)).cloned().collect();
 
-    // The original is kept aside when some of it could not be used.
+    // The original is kept aside when some of it could not be used: as a
+    // copy, first. The original stays at its name until the new journal
+    // replaces it, so a kill in between runs this recovery again.
     let lost = total - out.replayed;
     if failed.is_some() || corrupt.is_some() {
         let why = failed.clone().or(corrupt.clone()).unwrap_or_default();
@@ -1260,9 +1881,25 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
         } else {
             format!("part of this image's edit journal could not be read ({why})")
         };
-        match set_aside(&path) {
+        match keep_copy_aside(&path, &bytes) {
             Ok(to) => notices.push(format!("{what}. The journal was kept in {}.", to.display())),
-            Err(e) => notices.push(format!("{what}, and the journal could not be set aside: {e}.")),
+            Err(e) => {
+                // Never write over what could not be kept: take the replay
+                // back, leave the journal as it is, and say so.
+                let _ = store.labels.reload();
+                store.stats.rescan(&store.labels);
+                *history = History::new(store.labels.fingerprint());
+                notices.push(format!(
+                    "{what}, and a copy of the journal could not be kept ({}). Nothing was recovered; the journal was left at {}, \
+                     and edits to this image are not protected against a crash.",
+                    super::save::message_of(&e),
+                    path.display()
+                ));
+                out.replayed = 0;
+                out.copy = None;
+                out.rescanned = true;
+                return finish(out, notices);
+            }
         }
     }
 
@@ -1289,6 +1926,7 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     if let Err(e) = journal.adopt(journal_base, header.created.clone(), frames, copies) {
         notices.push(format!("Edits to this image are not protected against a crash: {}.", super::save::message_of(&e)));
     }
+    journal.set_recovered(Some((out.replayed, replayed, matches!(onto, Onto::Mask { .. }))));
     delete_recorded(&unused);
     if let Onto::Copy(copy) = onto {
         // The store reads it: its base copy, under the copy's own fingerprint.
@@ -1296,6 +1934,53 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     }
     out.journal = Some(journal);
     finish(out, notices)
+}
+
+/// The pixels replaying `records` decodes and writes, at most: each record's
+/// own diffs, plus, for a stroke continuation (op 6), the union rectangle of
+/// each tile it shares with the entry it may fold into (folding decodes,
+/// combines and re-encodes that whole rectangle). The entry a continuation
+/// folds into is taken to be the last record's (apply, undo, redo or
+/// continuation), which covers every entry replay can fold into, so this
+/// never counts less than the work done. Pure arithmetic over the counts: a
+/// hostile journal of tiny continuations against a whole-tile entry is
+/// refused before any of it is replayed.
+pub fn replay_cost<'a>(records: impl Iterator<Item = &'a Record>) -> u64 {
+    let mut entry = FoldRects::new();
+    records
+        .filter_map(|r| match r {
+            Record::Edit { kind, diffs, .. } => Some(charge(&mut entry, *kind, diffs)),
+            _ => None,
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Per tile, the rectangle of the history entry a continuation may fold into
+/// (as [`replay_cost`] models it).
+pub(crate) type FoldRects = std::collections::BTreeMap<(u32, u32), [u32; 4]>;
+
+/// The replay work of one user-action record ([`replay_cost`]), updating `entry`.
+pub(crate) fn charge(entry: &mut FoldRects, kind: EditKind, diffs: &[TileDiff]) -> u64 {
+    let rect = |d: &TileDiff| [d.x as u32, d.y as u32, d.x as u32 + d.w as u32, d.y as u32 + d.h as u32];
+    let area = |r: [u32; 4]| (r[2] - r[0]) as u64 * (r[3] - r[1]) as u64;
+    let mut cost: u64 = diffs.iter().map(|d| area(rect(d))).sum();
+    if kind != EditKind::Extend {
+        *entry = diffs.iter().map(|d| ((d.tx, d.ty), rect(d))).collect();
+        return cost;
+    }
+    for d in diffs {
+        let r = rect(d);
+        let merged = match entry.get(&(d.tx, d.ty)) {
+            Some(e) => {
+                let u = [e[0].min(r[0]), e[1].min(r[1]), e[2].max(r[2]), e[3].max(r[3])];
+                cost = cost.saturating_add(area(u));
+                u
+            }
+            None => r,
+        };
+        entry.insert((d.tx, d.ty), merged);
+    }
+    cost
 }
 
 /// Replay one record into the store and its history. Returns whether it
@@ -1318,9 +2003,14 @@ fn replay_one(store: &Store, history: &mut History, kind: EditKind, diffs: &[Til
                 }
                 history.undone(e);
             } else {
-                // Its edit is in the file (saved before the journal restarted).
-                ops::replay_entry(store, &entry, true)?;
-                history.undone(entry);
+                // Its edit is not an entry of this history: it is in the file
+                // (saved before the journal restarted), or merged into a
+                // compacted record. Its reversal becomes an entry of its own,
+                // so every entry still undoes on the labels it left.
+                let reversed = diffs.iter().map(|d| TileDiff { old: d.new.clone(), new: d.old.clone(), ..d.clone() }).collect();
+                let entry = HistoryEntry::new("Recovered edit".into(), reversed);
+                ops::replay_entry(store, &entry, false)?;
+                history.push(entry);
             }
         }
         EditKind::Redo => {
@@ -1332,8 +2022,9 @@ fn replay_one(store: &Store, history: &mut History, kind: EditKind, diffs: &[Til
                 }
                 history.redone(e);
             } else {
+                // As above: a new entry.
                 ops::replay_entry(store, &entry, false)?;
-                history.redone(entry);
+                history.push(entry);
             }
         }
     }
@@ -1410,5 +2101,24 @@ mod tests {
         assert_eq!(login_tag(&long), a, "stable");
         assert_eq!(login_tag(&"a".repeat(64)), "a".repeat(64));
         assert!(login_tag(&"a".repeat(65)).contains('~'));
+    }
+
+    #[test]
+    fn a_journal_given_up_refuses_the_saving_marker() {
+        // Final review M-ED2: a store abandoned between its save's closed check and the marker must not
+        // commit without it.
+        let dir = tempfile::Builder::new().prefix("cq journal abandon marker ").tempdir().unwrap();
+        let path = dir.path().join("A1_masks.npy.tester.cqj");
+        let base = Some(Fingerprint { size: 1, mtime_ns: 1 });
+        let journal = Journal::new(path.clone(), 600, 300, MaskKind::Cell, "tester".into(), base);
+        let written = Fingerprint { size: 2, mtime_ns: 2 };
+        assert!(journal.append_saving(written, 0).is_ok());
+        let before = std::fs::read(&path).ok();
+        journal.abandon();
+        match journal.append_saving(written, 0) {
+            Err(EditorError::NotFound(m)) => assert_eq!(m, CLOSED_MID_SAVE),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).ok(), before, "nothing written through a journal given up");
     }
 }

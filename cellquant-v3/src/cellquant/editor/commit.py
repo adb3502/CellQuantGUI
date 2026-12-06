@@ -27,6 +27,7 @@ import numpy as np
 from fastapi import HTTPException
 
 from cellquant.api.schemas.editor import CommitResponse, MaskFingerprint
+from cellquant.editor import flags as flags_mod
 from cellquant.editor import state
 
 logger = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ def commit_mask(session, condition: str, base_name: str, kind: str, tmp_name: st
         labels = np.load(target)
         ids = np.unique(labels)
         n_cells = int(np.count_nonzero(ids))
+        flags_mod.remember_ids(target, ids.tolist())
         if kind == "cell":
             session.masks.setdefault(condition, {})[base_name] = labels
         elif kind == "video":

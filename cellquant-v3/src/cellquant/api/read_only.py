@@ -55,6 +55,8 @@ def is_exempt_path(path: str) -> bool:
             return True  # opening a project is how one becomes read-only
         if len(parts) == 3 and parts[2] in ("open-folder", "close"):
             return True  # opens Explorer / lets go of the project; writes nothing
+    if parts[0] == "quantification" and len(parts) == 3 and parts[1] == "statistics":
+        return True  # computes statistics from the results in memory; writes nothing
     return False
 
 

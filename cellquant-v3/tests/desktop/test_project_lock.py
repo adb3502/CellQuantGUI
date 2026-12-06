@@ -188,21 +188,41 @@ def save_masks(out: Path) -> None:
         np.save(masks_dir / f"{base}_masks.npy", m)
 
 
+@pytest.fixture
+def editor_routes(monkeypatch):
+    """The editor routes exist only behind the desktop app's launch gate (404
+    otherwise). Turn the gate's flag on after the client's app was built
+    without the token middleware, so requests need no token."""
+    monkeypatch.setenv("CELLQUANT_LAUNCH_TOKEN", "project-lock-test")
+
+
+def editor_save(masks_dir: Path, base: str, labels) -> dict:
+    """The editor's save of ``labels``: a temp file beside the mask, and the
+    commit body that asks the engine to put it in place."""
+    masks_dir.mkdir(parents=True, exist_ok=True)
+    mask = masks_dir / f"{base}_masks.npy"
+    tmp = masks_dir / f".{mask.name}.cq-4242-0123456789abcdef.tmp"
+    with open(tmp, "wb") as f:
+        np.save(f, labels)
+    fp = None
+    if mask.exists():
+        st = mask.stat()
+        fp = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    return {"condition": COND, "base_name": base, "kind": "cell", "tmp_name": tmp.name,
+            "base_fingerprint": fp, "force": False}
+
+
 def derived_gets(sid: str) -> list:
     """GETs that derive (and cache) files from the project, plus plain reads."""
     base = BASES[0]
     return [
         f"{API}/images/{sid}/{COND}/{base}/C0/render",
         f"{API}/images/{sid}/{COND}/{base}/C0/render?size=0&color=%2300FF00",
-        f"{API}/images/{sid}/{COND}/{base}/C0/png",
-        f"{API}/images/{sid}/{COND}/{base}/C0/tile/0/0_0.png",
         f"{API}/images/{sid}/{COND}/{base}/thumbnail",
         f"{API}/masks/{sid}/{COND}/{base}/render",
         f"{API}/masks/{sid}/{COND}/{base}/render?style=outline",
-        f"{API}/masks/{sid}/{COND}/{base}/tile/0/0_0.png",
         f"{API}/masks/{sid}/{COND}/{base}/stats",
-        f"{API}/masks/{sid}/edit-status",
-        f"{API}/masks/{sid}/{COND}/{base}/undo-depth",
+        f"{API}/editor/{sid}/prepare?condition={COND}&base_name={base}&kind=cell",
         f"{API}/training/data/{sid}",
         f"{API}/segmentation/masks/status/{sid}",
     ]
@@ -235,7 +255,7 @@ def test_second_process_opens_read_only(client, tmp_project, holder):
     assert json.loads((out / OWNER_NAME).read_text(encoding="utf-8"))["login"] == "alice"
 
 
-def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, monkeypatch):
+def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, monkeypatch, editor_routes):
     out = output_of(tmp_project)
     base = BASES[0]
     masks_dir = out / "masks" / COND
@@ -250,7 +270,8 @@ def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, mon
     expected = "Project is open read-only — in use by alice"
 
     # Session id in the path.
-    r = client.put(f"{API}/masks/{sid}/{COND}/{base}/delete-cell", json={"cell_id": 1})
+    save = editor_save(masks_dir, base, np.zeros((32, 32), np.int32))
+    r = client.post(f"{API}/editor/{sid}/commit", json=save)
     assert r.status_code == 423
     assert r.json() == {"detail": expected}
     assert (masks_dir / f"{base}_masks.npy").read_bytes() == before
@@ -271,8 +292,6 @@ def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, mon
         assert r.status_code == 423, router
         assert r.json()["detail"] == expected
     assert client.post(f"{API}/training/finetune", json={"session_id": sid}).status_code == 423
-    assert client.post(f"{API}/napari/launch", content=json.dumps(
-        {"session_id": sid, "condition": COND, "base_name": base})).status_code == 423
     # Session id as a query parameter.
 
     # Reads still work.
@@ -289,11 +308,16 @@ def test_read_only_blocks_mutation_allows_reads(client, tmp_project, holder, mon
     assert r.status_code == 200 and opened
 
 
-def test_writable_session_mutations_pass_through(client, tmp_project):
+def test_writable_session_mutations_pass_through(client, tmp_project, editor_routes):
     sid = scan(client, tmp_project)["session_id"]
-    # Reaches the route (no masks yet) rather than the guard.
-    r = client.put(f"{API}/masks/{sid}/{COND}/{BASES[0]}/delete-cell", json={"cell_id": 1})
-    assert r.status_code == 404
+    # Reaches the route rather than the guard: the editor's save is put in place.
+    m = np.zeros((32, 32), np.int32)
+    m[2:8, 2:8] = 1
+    masks_dir = output_of(tmp_project) / "masks" / COND
+    r = client.post(f"{API}/editor/{sid}/commit", json=editor_save(masks_dir, BASES[0], m))
+    assert r.status_code == 200, r.text
+    assert r.json()["n_cells"] == 1
+    assert np.array_equal(np.load(masks_dir / f"{BASES[0]}_masks.npy"), m)
     # A body the guard had to read still reaches the route intact: a lost
     # body would fail validation with 422.
     r = client.post(f"{API}/training/finetune", json={"session_id": sid})
@@ -550,7 +574,7 @@ def test_delete_and_cleanup_never_remove_a_project_output(tmp_path):
     assert child_can_lock(out)
 
 
-def test_read_only_gets_leave_output_untouched(client, tmp_project, holder, tmp_path):
+def test_read_only_gets_leave_output_untouched(client, tmp_project, holder, tmp_path, editor_routes):
     out = output_of(tmp_project)
     save_masks(out)
     holder(out, "alice")
@@ -565,7 +589,7 @@ def test_read_only_gets_leave_output_untouched(client, tmp_project, holder, tmp_
     assert any(p.suffix in (".jpg", ".png") for p in cache.rglob("*")), "previews cached locally"
 
 
-def test_read_only_gets_work_on_unwritable_output(client, tmp_project, unwritable):
+def test_read_only_gets_work_on_unwritable_output(client, tmp_project, unwritable, editor_routes):
     out = output_of(tmp_project)
     save_masks(out)
     unwritable(out)
@@ -750,16 +774,31 @@ NO_SESSION_ROUTES = {
     ("DELETE", "/api/v1/projects/{project_id}"),
     ("POST", "/api/v1/experiments/scan"),
     ("POST", "/api/v1/segmentation/cancel/{task_id}"), ("POST", "/api/v1/nellie/cancel/{task_id}"),
+    # AI assistant: consent and admin settings live in the shared database.
+    ("POST", "/api/v1/ai/consent"), ("PUT", "/api/v1/ai/admin/settings"),
+    ("PUT", "/api/v1/ai/admin/key"), ("DELETE", "/api/v1/ai/admin/key"),
+    ("POST", "/api/v1/ai/chat/{conversation_id}/cancel"), ("DELETE", "/api/v1/ai/chat/{conversation_id}"),
+    ("POST", "/api/v1/ai/proposals/{proposal_id}/outcome"),
+    # Copies the bundled sample into a folder the person chose; no project is open yet.
+    ("POST", "/api/v1/samples/copy"),
+    # Stops a pyramid build in the per-user cache: writes nothing in any project.
+    ("POST", "/api/v1/editor/pyramids/cancel"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {
     ("POST", "/api/v1/experiments/{session_id}/open-folder"),
     ("POST", "/api/v1/experiments/{session_id}/close"),
+    # The assistant only reads the project (tests/ai/test_chat_api.py runs it read-only).
+    ("POST", "/api/v1/ai/chat"),
+    # Needs a login, which this test's client lacks (401 before the check); its
+    # 423 on a read-only project is asserted in tests/ai/test_chat_api.py.
+    ("POST", "/api/v1/ai/proposals/{proposal_id}/apply"),
+    # Computes statistics from the results in memory and writes nothing; a read-only
+    # project gets them too (tests/test_stats_api.py).
+    ("POST", "/api/v1/quantification/statistics/{session_id}"),
 }
 # Requests whose shape cannot be derived from the signature.
-RAW_BODIES = {
-    ("PUT", "/api/v1/masks/{session_id}/{condition}/{base_name}/tiff"): b"II*\x00",
-}
+RAW_BODIES: dict = {}
 PATH_VALUES = {"condition": COND, "base_name": BASES[0], "channel": "C0"}
 
 
@@ -865,26 +904,25 @@ def test_every_mutating_route_refuses_read_only_session(
     assert snapshot(out) == before
 
 
-def test_large_upload_to_writable_session_passes_untouched(client, two_sessions):
+def test_large_upload_to_writable_session_passes_untouched(client, two_sessions, editor_routes):
     _, rw, mine = two_sessions
     base = BASES[0]
     assert client.get(f"{API}/masks/{rw}/{COND}/{base}/stats").status_code == 200
-    side = 2400  # int32: ~23 MB, larger than the guard's JSON cap
-    big = np.zeros((side, side), np.int32)
-    big[10:20, 10:20] = 1
-    big[100:120, 100:120] = 2
-    import io
-    buf = io.BytesIO()
-    tifffile.imwrite(buf, big)
-    payload = buf.getvalue()
+    before = (mine / "masks" / COND / f"{base}_masks.npy").read_bytes()
+    # A JSON body as large as the old TIFF upload (~23 MB, larger than the
+    # guard's JSON cap) reaches the route intact: the route reads the body (a
+    # lost body would fail validation with 422) and answers for this session,
+    # which has no conditions, with its own 404; never the guard's 413 or 423.
+    body = {"condition": COND, "base_name": base, "kind": "cell",
+            "tmp_name": ".not-the-editors.tmp", "base_fingerprint": None, "force": False,
+            "pad": "x" * (2400 * 2400 * 4)}
+    payload = json.dumps(body).encode("utf-8")
     assert len(payload) > 16 * 1024 * 1024
-    for headers in ({"content-type": "image/tiff"}, {}):  # with and without a type
-        r = client.put(f"{API}/masks/{rw}/{COND}/{base}/tiff", content=payload,
-                       headers=headers)
-        assert r.status_code == 200, r.text
-        assert r.json()["n_cells"] == 2
-        saved = np.load(mine / "masks" / COND / f"{base}_masks.npy")
-        assert np.array_equal(saved, big)
+    for headers in ({"content-type": "application/json"}, {}):  # with and without a type
+        r = client.post(f"{API}/editor/{rw}/commit", content=payload, headers=headers)
+        assert r.status_code not in (413, 423), r.text[:200]
+        assert r.status_code == 404 and r.json() == {"detail": f"No condition {COND}"}, r.text[:200]
+        assert (mine / "masks" / COND / f"{base}_masks.npy").read_bytes() == before
 
 
 # ── Closing waits for background previews and refuses new tasks ───────────

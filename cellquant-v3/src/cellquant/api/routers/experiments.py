@@ -447,16 +447,26 @@ async def configure_preprocessing(session_id: str, req: PreprocessingRequest):
     session = get_session(session_id)
     warnings = []
 
-    if req.dark_frame_paths:
+    def image_files(paths, what):
+        """The calibration loaders read image files; a folder is refused by name."""
+        resolved = [_resolve_container_path(p) for p in paths]
+        folders = [raw for raw, p in zip(paths, resolved) if p is not None and p.is_dir()]
+        for raw in folders:
+            warnings.append(f"{what}: '{raw}' is a folder. Choose the {what.lower()} image file itself (TIFF).")
+        return None if folders else resolved
+
+    dark_files = image_files(req.dark_frame_paths, "Dark frame") if req.dark_frame_paths else None
+    if dark_files:
         try:
-            dark = load_dark_frames([_resolve_container_path(p) for p in req.dark_frame_paths])
+            dark = load_dark_frames(dark_files)
             session.dark_master = dark
         except Exception as e:
             warnings.append(f"Dark frame loading failed: {e}")
 
-    if req.flat_field_paths:
+    flat_files = image_files(req.flat_field_paths, "Flat field") if req.flat_field_paths else None
+    if flat_files:
         try:
-            flat = load_flat_field([_resolve_container_path(p) for p in req.flat_field_paths])
+            flat = load_flat_field(flat_files)
             session.flat_norm = flat
         except Exception as e:
             warnings.append(f"Flat field loading failed: {e}")
@@ -487,27 +497,25 @@ async def configure_channels(session_id: str, config: ChannelConfigSchema):
 @router.post("/{session_id}/save-channel-roles")
 async def save_channel_roles(session_id: str, body: dict):
     """Save full channel role configuration to disk next to the experiment folder."""
-    import json
+    from cellquant.sessions.channel_roles import ROLES_FILE, write_roles
     session = get_session(session_id)
     if not session.experiment_path:
         raise HTTPException(400, "No experiment folder loaded")
-    config_path = Path(session.experiment_path) / ".cellquant_channel_config.json"
-    config_path.write_text(json.dumps(body.get("roles", []), indent=2), encoding="utf-8")
+    config_path = Path(session.experiment_path) / ROLES_FILE
+    write_roles(config_path, body.get("roles", []))
     return {"status": "ok", "path": str(config_path)}
 
 
 @router.get("/{session_id}/load-channel-roles")
 async def load_channel_roles(session_id: str):
-    """Load saved channel role configuration from disk."""
-    import json
+    """Load saved channel role configuration from disk (older files: the
+    Nucleus / Cytoplasm defaults they saved are reset, see channel_roles)."""
+    from cellquant.sessions.channel_roles import ROLES_FILE, read_roles
     session = get_session(session_id)
     if not session.experiment_path:
         return {"roles": None}
-    config_path = Path(session.experiment_path) / ".cellquant_channel_config.json"
-    if not config_path.exists():
+    config_path = Path(session.experiment_path) / ROLES_FILE
+    roles = read_roles(config_path)
+    if roles is None:
         return {"roles": None}
-    try:
-        roles = json.loads(config_path.read_text(encoding="utf-8"))
-        return {"roles": roles, "path": str(config_path)}
-    except Exception:
-        return {"roles": None}
+    return {"roles": roles, "path": str(config_path)}

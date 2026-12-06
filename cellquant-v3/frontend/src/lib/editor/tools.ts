@@ -14,6 +14,7 @@
  * - Split: drag the line; it is sent on release. Esc cancels.
  * - Wand: click the background.
  */
+import { isKey } from './keys';
 import type { EditOp } from './protocol';
 
 export type Tool = 'select' | 'brush' | 'erase' | 'draw' | 'split' | 'wand';
@@ -63,6 +64,8 @@ export interface ToolDeps {
 	run(op: EditOp, t0: number): Promise<unknown>;
 	/** Close a brush stroke; resolves once Rust has it on disk. */
 	endStroke(strokeId: number): Promise<unknown>;
+	/** Closing a stroke failed (it stays applied, but may not be safe from a crash yet). */
+	failed?(err: unknown): void;
 	/** The selected cell ids. */
 	selection(): number[];
 	radius(): number;
@@ -152,8 +155,9 @@ function brush(deps: ToolDeps, erase: boolean): ToolController {
 		settled = inflight;
 	}
 
+	/** Exactly once per stroke: `end` marks it ended, and only the last segment's answer (or `end` itself) gets here. */
 	function finish(s: Stroke) {
-		settled = deps.endStroke(s.id).catch(() => {});
+		settled = deps.endStroke(s.id).catch((err) => deps.failed?.(err));
 		if (stroke === s) stroke = null;
 		show(s.trail.length ? s.trail[s.trail.length - 1] : null);
 	}
@@ -212,7 +216,8 @@ function brush(deps: ToolDeps, erase: boolean): ToolController {
 			deps.preview(null);
 		},
 		async idle() {
-			while (inflight || stroke) await (inflight ?? settled);
+			// An open stroke with nothing in flight waits for its end, not in a busy loop.
+			while (inflight || stroke?.ended) await (inflight ?? settled);
 			await settled;
 		}
 	};
@@ -310,11 +315,11 @@ function draw(deps: ToolDeps): ToolController {
 		},
 		key(e) {
 			if (!points.length) return false;
-			if (e.key === 'Enter') {
+			if (isKey(e, 'close-shape')) {
 				close();
 				return true;
 			}
-			if (e.key === 'Escape') {
+			if (isKey(e, 'cancel-shape')) {
 				cancel();
 				return true;
 			}
@@ -357,7 +362,7 @@ function split(deps: ToolDeps): ToolController {
 			if (line.length >= 2) settled = deps.run({ op: 'split', points: line }, e.time).catch(() => {});
 		},
 		key(e) {
-			if (e.key !== 'Escape' || !points.length) return false;
+			if (!isKey(e, 'cancel-shape') || !points.length) return false;
 			cancel();
 			return true;
 		},

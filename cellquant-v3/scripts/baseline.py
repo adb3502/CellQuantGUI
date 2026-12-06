@@ -40,7 +40,6 @@ import math
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path, PureWindowsPath, PurePosixPath
 from types import SimpleNamespace
@@ -61,6 +60,15 @@ MIN_MEAN_IOU = 0.90
 # `compare --strict` makes these exact too.
 RELAXED_SUFFIXES = ("_StdIntensity",)
 RELAXED_RTOL = 1e-12
+
+# Cross-platform identity (`compare --cross-platform`): for a capture taken on another platform (the
+# Docker app runs on Linux; the desktop engine on Windows). Measured on the 2026-12-04 capture of the
+# live app (3.1.0, d802c79): the same code re-run on Windows differed only in float last digits (CTCF
+# max rel 3.5e-12 from cancellation on small values; Background 1e-14; eccentricity 8e-16), and was
+# bit-identical to that code re-run in the same Windows venv. So: every column that is not float, and
+# every float column whose values are all whole numbers (ids, areas, pixel counts, sums of integer
+# pixels), is compared exactly; the remaining float columns to CROSS_PLATFORM_RTOL relative (atol 0).
+CROSS_PLATFORM_RTOL = 1e-10
 
 
 # ── HTTP ───────────────────────────────────────────────────────────────
@@ -202,7 +210,6 @@ def _torch_version() -> str | None:
 def capture(args) -> int:
     import numpy as np
     import pandas as pd
-    from PIL import Image
 
     out = Path(args.out)
     if (out / "params.json").exists() and not args.force:
@@ -230,6 +237,9 @@ def capture(args) -> int:
     engine.wait(task["task_id"], "quantification", args.timeout)
 
     out.mkdir(parents=True, exist_ok=True)
+    # The engine has no route that serves a mask file any more (the old editor's were removed):
+    # the masks are read from the engine's output folder, as written by the segmentation.
+    output = Path(args.output_dir or scan["output_path"])
     conditions = {}
     for cond in scan["conditions"]:
         conditions[cond["name"]] = {
@@ -237,12 +247,11 @@ def capture(args) -> int:
             "image_sets": {s["base_name"]: s["channels"] for s in cond["image_sets"]},
         }
         for base in conditions[cond["name"]]["image_sets"]:
-            tiff = engine.request(
-                "GET",
-                f"{API}/masks/{sid}/{urllib.parse.quote(cond['name'], safe='')}/{urllib.parse.quote(base, safe='')}/tiff",
-                raw=True,
-            )
-            mask = np.array(Image.open(io.BytesIO(tiff))).astype(np.int32)
+            source = output / "masks" / cond["name"] / f"{base}_masks.npy"
+            if not source.is_file():
+                raise SystemExit(f"{source} not found: pass --output-dir, the engine's output folder "
+                                 f"({scan['output_path']}) as this machine sees it")
+            mask = np.load(source).astype(np.int32)
             target = out / "masks" / cond["name"] / f"{base}.npy"
             target.parent.mkdir(parents=True, exist_ok=True)
             np.save(target, mask)
@@ -410,7 +419,24 @@ def rerun_quantification(baseline: Path, images: Path | None):
     return pd.read_csv(io.StringIO(csv), float_precision="round_trip")
 
 
-def check_identity(baseline: Path, images: Path | None, strict: bool = False) -> dict:
+def _cross_platform_split(expected) -> tuple[list, list]:
+    """(exact, tolerant) columns for a cross-platform identity check."""
+    import numpy as np
+
+    exact, tolerant = [], []
+    for c in expected.columns:
+        col = expected[c]
+        if col.dtype.kind == "f":
+            values = col.to_numpy()
+            finite = values[np.isfinite(values)]
+            (exact if np.array_equal(finite, np.round(finite)) else tolerant).append(c)
+        else:
+            exact.append(c)
+    return exact, tolerant
+
+
+def check_identity(baseline: Path, images: Path | None, strict: bool = False,
+                   cross_platform: bool = False) -> dict:
     import numpy as np
     import pandas as pd
     from pandas.testing import assert_frame_equal
@@ -420,18 +446,25 @@ def check_identity(baseline: Path, images: Path | None, strict: bool = False) ->
         actual = rerun_quantification(baseline, images)
     except Exception as exc:  # a missing image is a failed check, not a crash
         return {"passed": False, "reason": f"{type(exc).__name__}: {exc}"}
-    relaxed = [] if strict else [c for c in expected.columns if c.endswith(RELAXED_SUFFIXES)]
-    exact = [c for c in expected.columns if c not in relaxed]
+    if cross_platform:
+        exact, relaxed = _cross_platform_split(expected)
+        rtol = CROSS_PLATFORM_RTOL
+    else:
+        relaxed = [] if strict else [c for c in expected.columns if c.endswith(RELAXED_SUFFIXES)]
+        exact = [c for c in expected.columns if c not in relaxed]
+        rtol = RELAXED_RTOL
     try:
         if list(actual.columns) != list(expected.columns):
             raise AssertionError(f"columns differ: {list(actual.columns)} vs {list(expected.columns)}")
         assert_frame_equal(actual[exact], expected[exact], check_exact=True)
         if relaxed:
-            assert_frame_equal(actual[relaxed], expected[relaxed], check_exact=False, rtol=RELAXED_RTOL, atol=0)
+            assert_frame_equal(actual[relaxed], expected[relaxed], check_exact=False, rtol=rtol, atol=0)
     except AssertionError as exc:
         return {"passed": False, "reason": str(exc).strip()[:2000],
                 "rows_expected": len(expected), "rows_actual": len(actual)}
     result = {"passed": True, "rows": len(expected), "columns": len(expected.columns)}
+    if cross_platform:
+        result["mode"] = f"cross-platform (exact: {len(exact)} columns; rtol {rtol:g}: {len(relaxed)})"
     if relaxed:
         # Reported, not hidden: how far these columns are from bit-identical.
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -449,7 +482,8 @@ def compare(args) -> int:
     report: dict = {"baseline": str(baseline), "candidate": str(args.candidate) if args.candidate else None}
     checks = {"identity", "segmentation"} if args.check == "all" else {args.check}
     if "identity" in checks:
-        report["identity"] = check_identity(baseline, Path(args.images) if args.images else None, args.strict)
+        report["identity"] = check_identity(baseline, Path(args.images) if args.images else None, args.strict,
+                                            args.cross_platform)
     if "segmentation" in checks:
         if not args.candidate:
             raise SystemExit("--candidate is required for the segmentation check")
@@ -476,6 +510,8 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--launch-token", help="per-launch token of a desktop-started engine")
     cap.add_argument("--folder", required=True, help="the dataset folder as the engine sees it")
     cap.add_argument("--out", required=True)
+    cap.add_argument("--output-dir", help="the engine's output folder as this machine sees it (default: "
+                     "the path the engine reports, right when the engine runs here)")
     cap.add_argument("--torch-version", default="unknown", help="the engine's torch version, if known")
     cap.add_argument("--timeout", type=float, default=3600, help="seconds to wait for each task")
     cap.add_argument("--force", action="store_true", help="overwrite an existing capture")
@@ -487,6 +523,9 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_.add_argument("--images", help="local copy of the dataset folder, for the identity re-run")
     cmp_.add_argument("--strict", action="store_true",
                       help="compare the standard-deviation columns exactly too (see RELAXED_SUFFIXES)")
+    cmp_.add_argument("--cross-platform", action="store_true",
+                      help="the baseline was captured on another platform: whole-number and non-float "
+                           "columns exact, other floats to CROSS_PLATFORM_RTOL")
     cmp_.add_argument("--check", choices=["all", "identity", "segmentation"], default="all")
     cmp_.add_argument("--report", help="also write the JSON report to this file")
     cmp_.set_defaults(run=compare)

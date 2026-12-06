@@ -80,6 +80,8 @@ struct Engine {
     staged: PathBuf,
     editable: bool,
     answer_kind: Option<MaskKind>,
+    /// The view-only reason it gives when `editable` is false.
+    reason: Option<&'static str>,
     commits: AtomicUsize,
     ops: AtomicUsize,
 }
@@ -92,7 +94,7 @@ impl EngineApi for Engine {
             height: H,
             kind: self.answer_kind.unwrap_or(req.kind),
             editable: self.editable,
-            view_only_reason: None,
+            view_only_reason: if self.editable { None } else { self.reason.map(String::from) },
             available_kinds: vec!["cell".into(), "nuclear".into(), "tracked".into()],
             login: LOGIN.into(),
             mask_exists: mask.exists(),
@@ -164,6 +166,7 @@ impl Dataset {
             staged: self.dir.path().join("staged"),
             editable,
             answer_kind,
+            reason: None,
             commits: AtomicUsize::new(0),
             ops: AtomicUsize::new(0),
         })
@@ -197,6 +200,20 @@ fn request(kind: MaskKind) -> OpenRequest {
 }
 
 impl App {
+    /// Wait until the store's background base copy is made and its journal records it. A real crash
+    /// stops every thread with the process; dropping the host does not stop the copier, which would
+    /// append its record to the journal after the "crash". Waiting first makes the journal on disk
+    /// the one a crash at this point leaves (in the app, a store's journal is never written once the
+    /// store is abandoned or closed: `record_copy` checks that under the journal's lock).
+    fn settle_journal(&self, handle: u32) {
+        let journal = self.host.store(handle).unwrap().journal().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while journal.kept_copies().is_empty() {
+            assert!(Instant::now() < until, "no base copy was kept");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn open(&self, kind: MaskKind) -> OpenInfo {
         let info = self.host.open(request(kind)).unwrap();
         self.host.store(info.handle).unwrap().stats.wait_ready().unwrap();
@@ -275,13 +292,30 @@ fn a_tracked_mask_is_view_only_even_when_the_engine_says_editable() {
 }
 
 #[test]
-fn a_read_only_reason_is_kept_for_a_tracked_mask() {
+fn a_tracked_mask_gives_the_tracked_reason_first() {
     let ds = Dataset::new("cq kinds tracked ro ");
+    // The engine named no reason: the core gives the tracked one.
     let app = ds.launch(ds.engine(false, None));
     let info = app.open(MaskKind::Tracked);
-    // The engine named no reason here; the core gives the tracked one.
     assert_eq!(info.view_only_reason.as_deref(), Some(TRACKED_VIEW_ONLY));
     assert!(!info.editable);
+
+    // The engine named another (a read-only project): the tracked reason
+    // still comes first, at open and at every refused edit.
+    let mut engine = Arc::into_inner(ds.engine(false, None)).unwrap();
+    engine.reason = Some("Project is open read-only");
+    let app = ds.launch(Arc::new(engine));
+    let info = app.open(MaskKind::Tracked);
+    assert_eq!(info.view_only_reason.as_deref(), Some(TRACKED_VIEW_ONLY));
+    is_view_only(app.host.edit(info.handle, &EditOp::Delete { ids: vec![201] }), "delete");
+    // A cell mask keeps the engine's reason.
+    let cell = app.open(MaskKind::Cell);
+    assert_eq!(cell.view_only_reason.as_deref(), Some("Project is open read-only"));
+
+    // Opened as a preview (stepping preloads), it says tracked, not preview.
+    let app = ds.launch(ds.engine(true, None));
+    let preview = app.host.open(OpenRequest { preview: true, ..request(MaskKind::Tracked) }).unwrap();
+    is_view_only(app.host.edit(preview.handle, &EditOp::Delete { ids: vec![201] }), "preview delete");
 }
 
 #[test]
@@ -345,6 +379,7 @@ fn a_journal_of_one_kind_is_never_replayed_into_another() {
     let app = ds.launch(ds.engine(true, None));
     let cell = app.open(MaskKind::Cell).handle;
     app.delete(cell, 5);
+    app.settle_journal(cell);
     drop(app); // the crash: the cell journal holds one edit
     let cell_journal = std::fs::read(ds.journal(MaskKind::Cell)).unwrap();
     std::fs::write(ds.journal(MaskKind::Nuclear), &cell_journal).unwrap();

@@ -140,11 +140,17 @@ describe('hygiene', () => {
 		expect(files.filter(([, text]) => bad.test(text)).map(([path]) => path)).toEqual([]);
 	});
 
-	it('ImageJViewer never touches token-bearing helpers', () => {
-		const src = sources['/src/lib/components/viewer/ImageJViewer.svelte'];
-		expect(src).toBeTruthy();
-		expect(src).not.toMatch(/(apiUrl|wsUrl|launchHeaders)/);
-		expect(src).toMatch(/isDesktop()/);
+	it('the ImageJ.JS viewer (which had to stay clear of the token) is gone', () => {
+		// It was removed with the old editor paths (ROI editor plan Task 13); the desktop editor
+		// replaces it, so no third-party viewer page sees an engine URL.
+		expect(sources['/src/lib/components/viewer/ImageJViewer.svelte']).toBeUndefined();
+	});
+
+	it('no legacy viewer code', () => {
+		const legacy = /imjoy|from ['"]ol[/'"]|import\(['"]ol\/|ImageJViewer|MaskOverlay|ChannelControls|MaskEditor\b|launchNapari/;
+		const own = '/src/lib/api/base.test.ts';
+		const hits = Object.entries(sources).filter(([path, text]) => path !== own && legacy.test(text));
+		expect(hits.map(([path]) => path)).toEqual([]);
 	});
 
 	it('app.html sends no Referer', async () => {

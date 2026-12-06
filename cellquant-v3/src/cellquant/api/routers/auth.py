@@ -142,6 +142,8 @@ async def logout(
 ):
     response.delete_cookie("cellquant_token")
     set_current_login(None)
+    from cellquant.ai.conversations import STORE  # the next person must not see this one's chat
+    STORE.drop_user(current_user.id)
     await act.log(current_user, "logout", request=request)
     return {"detail": "Logged out"}
 

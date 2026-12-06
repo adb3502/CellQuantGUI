@@ -98,7 +98,7 @@
 		transform: translateX(-50%);
 		z-index: 9000;
 		padding: 10px 18px;
-		border-radius: 8px;
+		border-radius: var(--cq-r);
 		background: rgba(20, 24, 33, 0.92);
 		color: #fff;
 		pointer-events: none;
@@ -106,7 +106,7 @@
 	.drop-card {
 		padding: 28px 44px;
 		border: 2px dashed #fff;
-		border-radius: 14px;
+		border-radius: var(--cq-r);
 		color: #fff;
 		font-size: 1.25rem;
 		font-weight: 600;

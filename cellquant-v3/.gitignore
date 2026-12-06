@@ -22,3 +22,7 @@ nul
 
 # Env
 .env
+
+# Live-app baseline captures are too large to commit (masks); keep them outside the repo
+# and point CELLQUANT_BASELINE_CAPTURE at one (see tests/fixtures/baseline/README.md).
+tests/fixtures/baseline/*/

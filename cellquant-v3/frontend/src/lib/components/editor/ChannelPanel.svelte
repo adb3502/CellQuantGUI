@@ -101,8 +101,6 @@
 		font-size: 11px;
 		font-weight: 500;
 		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
 	}
 
 	.channel {

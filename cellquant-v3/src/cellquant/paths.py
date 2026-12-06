@@ -42,6 +42,11 @@ def jwt_secret_path() -> Path:
     return data_dir() / "jwt.secret"
 
 
+def ai_key_path() -> Path:
+    """The Anthropic API key the administrator set, shared by every account."""
+    return data_dir() / "anthropic.key"
+
+
 def gpu_lock_path() -> Path:
     return data_dir() / "gpu.lock"
 
@@ -118,3 +123,8 @@ def staged_dir() -> Path:
 def tracked_cache_dir() -> Path:
     """Tracked time-lapse masks written out for the editor, created if missing."""
     return _cache_subdir("tracked")
+
+
+def ai_cache_dir() -> Path:
+    """The assistant's own files (prompt files for the test provider), created if missing."""
+    return _cache_subdir("ai")

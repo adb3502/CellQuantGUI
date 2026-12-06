@@ -17,8 +17,12 @@
         "title": "CellQuant",
         "width": 1440,
         "height": 900,
-        "minWidth": 1100,
-        "minHeight": 700,
+        "minWidth": 1024,
+        "minHeight": 600,
+        "decorations": false,
+        "visible": false,
+        "shadow": true,
+        "backgroundColor": "#1E1F22",
         "dragDropEnabled": true
       }
     ],

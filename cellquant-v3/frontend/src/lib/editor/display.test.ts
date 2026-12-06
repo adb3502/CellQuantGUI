@@ -19,7 +19,8 @@ function info(channels: number, dtype: 'u16' | 'f32' = 'u16'): OpenInfo {
 			display_min: 10 + i,
 			display_max: 1000 + i,
 			plane_min: -1.5 - i,
-			plane_max: 3000 + i
+			plane_max: 3000 + i,
+			ready_from: 0
 		})),
 		editable: true,
 		view_only_reason: null,

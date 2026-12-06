@@ -65,7 +65,7 @@
 <div class="user-menu">
 	<button
 		bind:this={chip}
-		class="user-chip font-ui"
+		class="user-chip"
 		type="button"
 		aria-haspopup="menu"
 		aria-expanded={open}
@@ -78,7 +78,7 @@
 
 	{#if open}
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-		<div bind:this={menu} class="menu font-ui" role="menu" tabindex="-1" onkeydown={onMenuKeydown}>
+		<div bind:this={menu} class="menu" role="menu" tabindex="-1" onkeydown={onMenuKeydown}>
 			<button class="item" role="menuitem" type="button" disabled={busy} onclick={leave}>
 				Switch user
 			</button>
@@ -93,6 +93,7 @@
 </div>
 
 <style>
+	/* Studio Panels: the title bar's user chip (initials on --cq-accent-deep, then the login). */
 	.user-menu {
 		position: relative;
 	}
@@ -100,32 +101,33 @@
 	.user-chip {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		background: var(--accent-soft);
-		border: 1px solid transparent;
-		border-radius: var(--radius-pill);
-		color: var(--accent);
-		cursor: pointer;
-		font-size: 11px;
-		font-weight: 600;
-		padding: 2px 10px 2px 3px;
+		gap: var(--cq-s3);
+		height: 24px;
+		padding: 0 var(--cq-s3) 0 2px;
+		background: transparent;
+		border: 0;
+		border-radius: var(--cq-r-sm);
+		color: var(--cq-muted);
+		cursor: default;
+		font-size: var(--cq-fs-base);
 	}
 
-	.user-chip:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
+	.user-chip:hover,
+	.user-chip[aria-expanded='true'] {
+		background: var(--cq-p2);
+		color: var(--cq-ink);
 	}
 
 	.initial {
-		align-items: center;
-		background: var(--accent);
-		border-radius: 50%;
-		color: var(--bg-elevated);
-		display: inline-flex;
-		font-size: 11px;
-		height: 20px;
-		justify-content: center;
+		display: inline-grid;
+		place-items: center;
 		width: 20px;
+		height: 20px;
+		border-radius: var(--cq-r-sm);
+		background: var(--cq-accent-deep);
+		color: var(--cq-accent);
+		font-size: var(--cq-fs-xs);
+		font-weight: 600;
 	}
 
 	.user-name {
@@ -136,49 +138,49 @@
 	}
 
 	.menu {
-		background: var(--bg-elevated);
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-dropdown);
+		position: absolute;
+		right: 0;
+		top: calc(100% + 4px);
+		z-index: var(--cq-z-menu);
 		display: flex;
 		flex-direction: column;
 		min-width: 180px;
-		padding: 4px;
-		position: absolute;
-		right: 0;
-		top: calc(100% + 6px);
-		z-index: 50;
+		padding: var(--cq-s2);
+		background: var(--cq-p1);
+		border: 1px solid var(--cq-line);
+		border-radius: var(--cq-r-lg);
+		box-shadow: var(--cq-e1);
 	}
 
 	.item {
+		height: 24px;
+		padding: 0 var(--cq-s5);
 		background: none;
 		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		cursor: pointer;
-		font-size: 13px;
-		padding: 8px 12px;
+		border-radius: var(--cq-r-sm);
+		color: var(--cq-ink);
+		cursor: default;
+		font-size: var(--cq-fs-base);
 		text-align: left;
 	}
 
 	.item:hover:not(:disabled),
 	.item:focus-visible {
-		background: var(--accent-soft);
-		color: var(--accent);
+		background: var(--cq-sel-soft);
 		outline: none;
 	}
 
 	.item:disabled {
 		cursor: wait;
-		opacity: 0.6;
+		color: var(--cq-faint);
 	}
 
 	.menu-error {
-		border-top: 1px solid var(--border);
-		color: var(--error);
-		font-size: 12px;
-		margin: 4px 0 0;
 		max-width: 260px;
-		padding: 8px 12px 6px;
+		margin: var(--cq-s2) 0 0;
+		padding: var(--cq-s4) var(--cq-s5) var(--cq-s3);
+		border-top: 1px solid var(--cq-line);
+		color: var(--cq-bad);
+		font-size: var(--cq-fs-base);
 	}
 </style>

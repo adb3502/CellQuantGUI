@@ -10,7 +10,15 @@
 	import { KIND_LABELS, VIDEO_ROI_NOTICE, kindButtons, stepKind, switchNotice, type EditorKind } from '$lib/editor/kinds';
 	import { editor, saveStates } from '$lib/editor/state';
 
-	let { kind, onSwitch }: { kind: EditorKind; onSwitch: (kind: EditorKind) => void } = $props();
+	/**
+	 * `onSwitch` may refuse (the editor page's leave guard: a stroke or a Mask
+	 * operation in progress) by answering false; the switcher then says nothing
+	 * about the kind it did not leave.
+	 */
+	let {
+		kind,
+		onSwitch
+	}: { kind: EditorKind; onSwitch: (kind: EditorKind) => void | boolean | Promise<void | boolean> } = $props();
 
 	let available = $derived($editor.info?.available_kinds ?? ['cell']);
 	let buttons = $derived(kindButtons(available, kind));
@@ -19,13 +27,17 @@
 	let leftNotice = $derived(left ? switchNotice(left.label, $saveStates.get(left.handle)?.state) : null);
 	let videoNotice = $derived(kind === 'video' && $editor.info?.kind === 'video' && $editor.viewOnly === null && !$editor.info.preview);
 
-	function choose(next: EditorKind) {
+	async function choose(next: EditorKind) {
 		if (next === kind || !available.includes(next)) return;
 		const s = get(editor);
-		if (s.handle !== null && s.info && s.info.editable && !s.info.preview) {
-			left = { handle: s.handle, label: KIND_LABELS[s.info.kind] };
-		}
-		onSwitch(next);
+		const leaving =
+			s.handle !== null && s.info && s.info.editable && !s.info.preview
+				? { handle: s.handle, label: KIND_LABELS[s.info.kind] }
+				: null;
+		// Said at once (the switch never waits for a save); taken back if the switch was refused.
+		const before = left;
+		if (leaving) left = leaving;
+		if ((await onSwitch(next)) === false) left = before;
 	}
 
 	/** The K / Shift+K shortcut. */
@@ -35,7 +47,7 @@
 	}
 </script>
 
-<div class="kind-row font-ui">
+<div class="kind-row font-ui" data-cq-control="editor.kind_switcher">
 	<div class="kind-switcher" role="group" aria-label="Mask kind (K: next, Shift+K: previous)">
 		{#each buttons as b (b.kind)}
 			<button

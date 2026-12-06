@@ -17,7 +17,7 @@ use std::time::Duration;
 use cellquant_desktop_lib::editor::engine_api::{CommitRequest, Committed, EngineApi, OpRequest, Prepared, Staged};
 use cellquant_desktop_lib::editor::labels::{fingerprint_of, MemBudget};
 use cellquant_desktop_lib::editor::npy;
-use cellquant_desktop_lib::editor::ops::{EditOp, STAGE_BATCH_PX, STAGE_PATCH_PX};
+use cellquant_desktop_lib::editor::ops::{EditOp, STAGE_BATCH_PX, STAGE_PATCH_PX, TOO_BIG};
 use cellquant_desktop_lib::editor::{EditorError, EditorHost, EventSink, MaskKind, MenuOp, MenuOpKind, OpenRequest};
 
 const T: u32 = 512;
@@ -223,6 +223,10 @@ fn fixture(labels: &Labels) -> Fixture {
 }
 
 fn fixture_opts(labels: &Labels, editable: bool, journal: bool) -> Fixture {
+    fixture_budget(labels, editable, journal, Arc::new(MemBudget::new(1 << 30)))
+}
+
+fn fixture_budget(labels: &Labels, editable: bool, journal: bool, budget: Arc<MemBudget>) -> Fixture {
     let dir = tempfile::Builder::new().prefix("cq menu op ").tempdir().unwrap();
     let mask = dir.path().join("A1_masks.npy");
     write_mask(&mask, labels);
@@ -239,7 +243,7 @@ fn fixture_opts(labels: &Labels, editable: bool, journal: bool) -> Fixture {
     });
     std::fs::create_dir_all(&engine.staged).unwrap();
     let sink: EventSink = Arc::new(|_, _| {});
-    let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, Arc::new(MemBudget::new(1 << 30)), sink);
+    let host = EditorHost::new(Arc::clone(&engine) as Arc<dyn EngineApi>, budget, sink);
     let handle = host.open(request()).unwrap().handle;
     host.store(handle).unwrap().stats.wait_ready().unwrap();
     Fixture { host, engine, mask, handle, _dir: dir }
@@ -542,25 +546,42 @@ fn a_second_operation_on_the_same_image_is_refused_while_one_runs() {
     assert!(f.run(MenuOpKind::Dilate, &[]).is_ok());
 }
 
+/// The edit gate's "an operation is running" step: an edit, undo or redo
+/// asked for while the engine works is refused with [`OP_RUNNING`] and changes
+/// nothing; the operation's own result then applies. (An edit that passed the
+/// gate just before the operation started is the race covered by the crate's
+/// `an_edit_that_passed_the_gate_before_an_operation_refuses_its_result`.)
 #[test]
-fn an_edit_made_while_the_operation_ran_refuses_its_result() {
+fn an_edit_asked_for_while_the_operation_runs_is_refused() {
+    use cellquant_desktop_lib::editor::OP_RUNNING;
     let _g = serial();
     let f = Arc::new(fixture(&four_cells()));
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![4] }).unwrap();
+    f.host.undo(f.handle).unwrap(); // something to redo
     let host = f.host.clone();
     let handle = f.handle;
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&refused);
     f.on_engine(move |e, req| {
         let staged = e.committed_then(req, |m| m.dilated(&[]))?;
         // The person edits while the engine works.
-        host.edit(handle, &EditOp::Delete { ids: vec![3] }).unwrap();
+        let mut seen = seen.lock().unwrap();
+        seen.push(host.edit(handle, &EditOp::Delete { ids: vec![3] }).map(drop));
+        seen.push(host.undo(handle).map(drop));
+        seen.push(host.redo(handle).map(drop));
         Ok(staged)
     });
-    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
-    assert!(matches!(&err, EditorError::Invalid(m) if m.contains("changed while the operation ran")), "{err:?}");
-    let now = f.labels();
-    assert_eq!(now.count(3), 0, "their edit stands");
-    assert_eq!(now.count(1), 50 * 50, "and the stale result was not applied");
-    assert_eq!(f.undo_len(), 1);
-    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new(), "the staged file is deleted on this path too");
+    let result = f.run(MenuOpKind::Dilate, &[]).unwrap();
+    assert!(result.meta.edit_id > 0, "the operation's result applied");
+    for r in refused.lock().unwrap().iter() {
+        assert!(matches!(r, Err(EditorError::Invalid(m)) if m == OP_RUNNING), "{r:?}");
+    }
+    assert_eq!(refused.lock().unwrap().len(), 3);
+    assert!(f.labels().count(3) > 0, "the refused delete changed nothing");
+    assert_eq!(f.undo_len(), 1, "only the operation is on the undo list");
+    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+    // Once it ended, editing works again.
+    f.host.edit(f.handle, &EditOp::Delete { ids: vec![3] }).unwrap();
 }
 
 // ── the staged file is untrusted ─────────────────────────
@@ -764,6 +785,65 @@ fn a_failure_part_way_takes_the_written_batches_back() {
         assert_eq!(f.cell_area(id), Some(want), "cell {id}'s area is as it was");
     }
     assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_result_that_would_pin_more_than_the_memory_cap_is_refused_whole() {
+    // spread_cells' dilation changes four tiles; two full tiles (514 x 514 x 4 bytes each, apron
+    // included) are more than a 2 MiB cap. Batches of one tile: the first is written, then taken back.
+    let _g = serial();
+    let before = spread_cells();
+    let budget = Arc::new(MemBudget::new(2 << 20));
+    let f = fixture_budget(&before, true, true, Arc::clone(&budget));
+    f.engine_dilates();
+    STAGE_BATCH_PX.store(1, Ordering::Relaxed);
+    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
+    let EditorError::Invalid(message) = &err else { panic!("{err:?}") };
+    assert!(message.contains(TOO_BIG) && message.contains("nothing was changed"), "{message}");
+    assert!(message.contains("more than 2 MB"), "{message}");
+    assert!(message.contains("nothing was changed. Select the cells"), "one space between sentences: {message}");
+    assert_eq!(f.labels(), before, "nothing changed");
+    assert_eq!(f.undo_len(), 0);
+    assert_eq!(budget.dirty_bytes(), 0, "the tiles written and taken back are no longer pinned");
+    assert!(f.host.store(f.handle).unwrap().labels.dirty_tiles().is_empty());
+    assert_eq!(f.engine.staged_files(), Vec::<PathBuf>::new());
+    // The person's next edits still work, and the same operation on one cell fits.
+    let one = f.run(MenuOpKind::Dilate, &[5]).unwrap();
+    assert!(one.meta.edit_id > 0);
+    assert_eq!(f.labels(), before.dilated(&[5]));
+}
+
+#[test]
+fn the_undo_record_of_a_result_counts_against_the_memory_cap() {
+    // One full tile relabelled: its pin (514 x 514 x 4 bytes, about 1 MB) fits a 2 MiB cap, but the
+    // undo record holds the tile's old and new pixels too (512 x 512 x 8 bytes, 2 MB). Counting only
+    // the pins let a refused 16k Dilate reach 3.2 GB of memory before it was refused.
+    let _g = serial();
+    let before = Labels::new(1100, 600).rect((0, 0, 512, 512), 7).rect((600, 520, 700, 580), 4);
+    let budget = Arc::new(MemBudget::new(2 << 20));
+    let f = fixture_budget(&before, true, false, Arc::clone(&budget));
+    f.on_engine(|e, req| {
+        e.committed_then(req, |m| {
+            let mut out = m.clone();
+            out.px.iter_mut().filter(|p| **p == 7).for_each(|p| *p = 8);
+            out
+        })
+    });
+    let err = f.run(MenuOpKind::Dilate, &[]).unwrap_err();
+    let EditorError::Invalid(message) = &err else { panic!("{err:?}") };
+    assert!(message.contains(TOO_BIG), "{message}");
+    assert_eq!(f.labels(), before, "nothing changed");
+    assert_eq!(budget.dirty_bytes(), 0);
+}
+
+#[test]
+fn a_result_within_the_memory_cap_applies() {
+    let _g = serial();
+    let before = spread_cells();
+    let f = fixture_budget(&before, true, false, Arc::new(MemBudget::new(8 << 20)));
+    f.engine_dilates();
+    f.run(MenuOpKind::Dilate, &[]).unwrap();
+    assert_eq!(f.labels(), before.dilated(&[]));
 }
 
 #[test]

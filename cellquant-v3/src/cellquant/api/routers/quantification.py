@@ -4,16 +4,22 @@ import io
 import math
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 
 from cellquant.api.dependencies import get_session, get_task_queue
 from cellquant.api.schemas.segmentation import TaskResponse
 from cellquant.api.schemas.quantification import (
     QuantificationRequest,
     ResultsPageResponse,
+    ResultsViewResponse,
     SummaryStatsResponse,
     QCSummaryResponse,
+    UpdateRequest,
+    StatisticsRequest,
 )
+from cellquant.api.statistics import statistics_for
+from cellquant.results_view import ViewError, cached_order, parse_filters, results_order, results_version
 from cellquant.tasks.worker import run_quantification_task
 
 router = APIRouter(prefix="/quantification", tags=["quantification"])
@@ -31,12 +37,27 @@ async def start_quantification(req: QuantificationRequest):
         "marker_names": req.marker_names,
         "mitochondrial_markers": req.mitochondrial_markers,
         "qc_filters": req.qc_filters.model_dump(),
-        "jc1": req.jc1.model_dump() if req.jc1.enabled else None,
+        # 'enabled' only says whether to run it; JC1Config takes the settings.
+        "jc1": req.jc1.model_dump(exclude={"enabled"}) if req.jc1.enabled else None,
         "negative_control_path": req.negative_control_path,
         "manual_background_value": req.manual_background_value,
         "outlier_threshold": req.outlier_threshold,
         "use_gpu": req.use_gpu,
     }
+    # Only when asked for: a request without them records exactly the old settings.
+    if req.background_scope is not None:
+        quant_params["background_scope"] = req.background_scope
+    for field in ("nuclear_quant_markers", "cyto_quant_markers"):
+        names = list(dict.fromkeys(getattr(req, field)))
+        unknown = [n for n in names if n not in req.marker_names]
+        if unknown:
+            raise HTTPException(400, f"{', '.join(unknown)}: not a marker of this run, so it cannot be "
+                                     "measured in the nucleus or cytoplasm.")
+        if names:
+            quant_params[field] = names
+    if (req.nuclear_quant_markers or req.cyto_quant_markers) and not _nuclear_channel(session):
+        from cellquant.tasks.worker import NO_NUCLEAR_CHANNEL
+        raise HTTPException(400, NO_NUCLEAR_CHANNEL)
 
     task_id = queue.submit(
         session_id=req.session_id,
@@ -45,17 +66,94 @@ async def start_quantification(req: QuantificationRequest):
         queue=queue,
         session=session,
         quant_params=quant_params,
-        # Only the mitochondrial correction loads a model (Cellpose nuclei).
-        gpu=req.use_gpu and bool(req.mitochondrial_markers),
+        # Only finding nuclei loads a model (Cellpose nuclei).
+        gpu=req.use_gpu and _needs_nuclei(quant_params),
     )
 
     return TaskResponse(task_id=task_id)
 
 
+def _needs_nuclei(params: dict) -> bool:
+    return any(params.get(k) for k in ("mitochondrial_markers", "nuclear_quant_markers", "cyto_quant_markers"))
+
+
+def _nuclear_channel(session):
+    """The nuclear channel the worker finds nuclei on (as the worker picks it)."""
+    return (session.channel_config or {}).get("nuclear_suffix") or next(
+        (c.get("nuclear_suffix") for c in (session.conditions or {}).values() if c.get("nuclear_suffix")), None)
+
+
+_REGION_CTCF = ("_Nuc_CTCF", "_Cyto_CTCF")
+
+
+def _json_records(df) -> list:
+    """Rows for a JSON answer: an empty value (NaN, e.g. the nucleus / cytoplasm
+    values of a cell without a nucleus) becomes null, which JSON can carry."""
+    if df.isna().to_numpy().any():
+        df = df.astype(object).where(df.notna(), None)
+    return df.to_dict(orient="records")
+
+
+def _finite(value):
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+STATE_UNREADABLE = ("CellQuant cannot tell which images were edited: the editor's state file "
+                    "cannot be read. Try again in a moment.")
+
+
+@router.post("/update", response_model=TaskResponse)
+async def update_quantification(req: UpdateRequest):
+    """Re-quantify only the images edited since the last quantification,
+    with that run's recorded settings (``editor.stale.update_mode``)."""
+    from cellquant.editor import stale as edit_stale
+    from cellquant.editor.state import StateUnreadable
+
+    session = get_session(req.session_id)
+    try:
+        stale = edit_stale.stale_ctcf(session)
+    except StateUnreadable:
+        raise HTTPException(503, STATE_UNREADABLE)
+    if not stale:
+        raise HTTPException(409, "Nothing to update")
+    mode, params = edit_stale.update_mode(session, "quantification")
+    if mode == "unavailable":
+        raise HTTPException(409, edit_stale.UNRECORDED)
+    only = [(s["condition"], s["base_name"]) for s in stale] if mode == "partial" else None
+    task_id = get_task_queue().submit(
+        session_id=req.session_id,
+        task_type="quantification",
+        fn=run_quantification_task,
+        queue=get_task_queue(),
+        session=session,
+        quant_params=params,
+        only=only,
+        gpu=bool(params.get("use_gpu", True)) and _needs_nuclei(params),
+    )
+    return TaskResponse(task_id=task_id)
+
+
 @router.get("/results/{session_id}/page/{page}", response_model=ResultsPageResponse)
-async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000):
-    """Get paginated quantification results."""
+async def get_results_page(
+    session_id: str,
+    page: int = 0,
+    per_page: int = 1000,
+    sort: str | None = None,
+    desc: bool | None = None,
+    hide_flagged: bool | None = None,
+    conditions: list[str] | None = Query(None),
+    filters: str | None = None,
+):
+    """Get paginated quantification results.
+
+    With none of sort/desc/hide_flagged/conditions/filters the response is exactly as before.
+    With any of them the rows come from results_view.results_order, and the response adds
+    row_ids (each row's position in the full table), unfiltered_rows and version.
+    """
     session = get_session(session_id)
+    if any(v is not None for v in (sort, desc, hide_flagged, conditions, filters)):
+        return _results_view_page(session, session_id, page, per_page, sort, bool(desc), bool(hide_flagged), conditions, filters)
 
     if session.results_df is None:
         session.load_results()
@@ -79,8 +177,42 @@ async def get_results_page(session_id: str, page: int = 0, per_page: int = 1000)
         total_rows=total_rows,
         total_pages=total_pages,
         columns=list(df.columns),
-        data=page_df.to_dict(orient="records"),
+        data=_json_records(page_df),
     )
+
+
+def _results_view_page(session, session_id, page, per_page, sort, desc, hide_flagged, conditions, filters):
+    """A page of the sorted and filtered view (Studio Panels Results table)."""
+    if session.results_df is None:
+        session.load_results()
+    df = session.results_df
+    if df is None or len(df) == 0:
+        body = ResultsViewResponse(page=0, per_page=per_page, total_rows=0, total_pages=0, columns=[], data=[],
+                                   row_ids=[], unfiltered_rows=0, version="")
+        return JSONResponse(jsonable_encoder(body))
+    try:
+        parsed = parse_filters(filters)
+        key = (sort, desc, hide_flagged, tuple(conditions or ()), tuple(parsed))
+        order = cached_order(session_id, df, key, lambda: results_order(
+            df, sort=sort, desc=desc, hide_flagged=hide_flagged, conditions=conditions, filters=parsed))
+    except ViewError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    total_rows = len(order)
+    per_page = max(1, per_page)
+    start = max(0, page) * per_page
+    ids = order[start:start + per_page]
+    body = ResultsViewResponse(
+        page=page,
+        per_page=per_page,
+        total_rows=total_rows,
+        total_pages=math.ceil(total_rows / per_page),
+        columns=list(df.columns),
+        data=df.iloc[ids].to_dict(orient="records"),
+        row_ids=[int(i) for i in ids],
+        unfiltered_rows=len(df),
+        version=results_version(df),
+    )
+    return JSONResponse(jsonable_encoder(body))
 
 
 @router.get("/chart-data/{session_id}")
@@ -111,9 +243,21 @@ async def get_chart_data(session_id: str):
 
     return {
         "columns": list(chart_df.columns),
-        "data": chart_df.to_dict(orient="records"),
+        "data": _json_records(chart_df),
         "total_rows": len(chart_df),
     }
+
+
+@router.post("/statistics/{session_id}")
+async def get_statistics(session_id: str, req: StatisticsRequest):
+    """Compare the conditions of a Results figure at every level: cells, fields of view and,
+    when the results have one, replicates; both test families at each level (core/stats)."""
+    session = get_session(session_id)
+    if session.results_df is None:
+        session.load_results()
+    if session.results_df is None or len(session.results_df) == 0:
+        raise HTTPException(404, "No results yet")
+    return statistics_for(session.results_df, req)
 
 
 @router.get("/summary/{session_id}", response_model=SummaryStatsResponse)
@@ -134,7 +278,8 @@ async def get_summary(session_id: str):
 
     for cond in df["Condition"].unique():
         cond_df = df[df["Condition"] == cond]
-        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF")]
+        # Whole-cell CTCF per marker (the nucleus / cytoplasm columns are not markers)
+        ctcf_cols = [c for c in df.columns if c.endswith("_CTCF") and not c.endswith(_REGION_CTCF)]
 
         stats = {
             "condition": cond,
@@ -143,9 +288,9 @@ async def get_summary(session_id: str):
         }
         for col in ctcf_cols:
             marker = col.replace("_CTCF", "")
-            stats[f"{marker}_mean"] = float(cond_df[col].mean())
-            stats[f"{marker}_std"] = float(cond_df[col].std())
-            stats[f"{marker}_median"] = float(cond_df[col].median())
+            stats[f"{marker}_mean"] = _finite(cond_df[col].mean())
+            stats[f"{marker}_std"] = _finite(cond_df[col].std())
+            stats[f"{marker}_median"] = _finite(cond_df[col].median())
 
         per_condition.append(stats)
 
@@ -178,8 +323,8 @@ async def get_qc_summary(session_id: str):
     summary_df = hierarchical_summary(df, fov_df)
 
     return QCSummaryResponse(
-        summary=summary_df.to_dict(orient="records") if len(summary_df) > 0 else [],
-        fov_data=fov_df.to_dict(orient="records") if len(fov_df) > 0 else [],
+        summary=_json_records(summary_df) if len(summary_df) > 0 else [],
+        fov_data=_json_records(fov_df) if len(fov_df) > 0 else [],
     )
 
 

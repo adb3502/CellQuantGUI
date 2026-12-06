@@ -15,7 +15,7 @@
 		getCells,
 		idsInRect,
 		onCellsReady,
-		onJournalEvent,
+		onPyramidProgress,
 		openImage,
 		redo,
 		runOp,
@@ -23,8 +23,9 @@
 		undo
 	} from '$lib/editor/core';
 	import { nextMaskMode, toggleChannel, TOO_MANY_CHANNELS, type DisplaySettings } from '$lib/editor/display';
-	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
-	import { installEditorHooks, markFrame, markInput, markTilesComplete } from '$lib/editor/perf';
+	import { actionFor, channelOf, EDIT_ACTIONS, isTypingTarget, NAV_ACTIONS, releases, TOOL_ACTIONS, type EditorAction } from '$lib/editor/keys';
+	import { carryDisplay, centreOnCell, inOrder, takePreloaded } from '$lib/editor/nav';
+	import { installEditorHooks, markAt, markFrame, markInput, markPhases, markPress, markTileBatch, markTilesComplete, perfEnabled } from '$lib/editor/perf';
 	import {
 		EditorError,
 		toEditorError,
@@ -32,8 +33,8 @@
 		type EditResult,
 		type MaskKind,
 		type MenuOp,
-		type TileBatch,
 		type OpenInfo,
+		type PyramidEvent,
 		type TileReq
 	} from '$lib/editor/protocol';
 	import { EditorRenderer, NO_WEBGL2 } from '$lib/editor/renderer';
@@ -42,28 +43,37 @@
 		applyEditResult,
 		clearSelection,
 		closeEditor,
+		conflictReason,
+		hideOptimistically,
 		editor,
 		idToIndex,
 		pickAt,
 		pickCoarse,
 		refreshIndexState,
+		saveStates,
 		select,
 		selectMany,
 		setCells,
 		setIndexSink,
 		setOpened,
-		tileCache
+		tileCache,
+		unhide
 	} from '$lib/editor/state';
 	import { tileKey } from '$lib/editor/tilecache';
+	import { importRois as importRoisCall, openInFiji as openInFijiCall, previewImport as previewImportCall, type ImportPreview } from '$lib/editor/core';
+	import { afterLeaving, describeRoiset, setCurrentImage, writeRoisetFor, type ImageRef } from '$lib/editor/imagej';
 	import { createToolController, resizeBrush, type Tool, type ToolController, type ToolPointer, type ToolPreview } from '$lib/editor/tools';
 	import {
 		clientToDevice,
 		fit,
 		imageToScreen,
+		limitToReady,
 		oneToOne,
 		panBy,
 		screenToImage,
 		tilesForView,
+		takeBatches,
+		tilesToFetch,
 		zoomAt,
 		type Viewport
 	} from '$lib/editor/viewport';
@@ -73,18 +83,47 @@
 		condition,
 		baseName,
 		kind = 'cell',
+		onready,
+		onescape,
 		onKindStep
 	}: {
 		sessionId: string;
 		condition: string;
 		baseName: string;
 		kind?: MaskKind;
+		/** The opened image's view first drew complete (once per image): time to preload its neighbours. */
+		onready?: (info: OpenInfo) => void;
+		/** Esc reached the selection: true when the page used it (it ended cell stepping), so the selection stays. */
+		onescape?: () => boolean;
 		/** K / Shift+K: open the next or previous available kind of this image (the page owns the kind). */
 		onKindStep?: (dir: 1 | -1) => void;
 	} = $props();
 
-	/** Tiles per `editor_tiles` call: small batches let the view fill in progressively. */
-	const BATCH = 8;
+	/**
+	 * Tile bytes per IPC call. The webview's main thread is held while an
+	 * answer is handed over, about 5 ms per MB (measured: 2 MB 12 ms, 4 MB
+	 * 22 ms), so 8-tile batches of 5 MB dropped frames at 16k, and 1.1 MB
+	 * batches still pushed the pan p95 to 23-24 ms; half a megabyte (two
+	 * label tiles) holds it about 3 ms.
+	 */
+	const BATCH_BYTES = 0.55 * 1024 * 1024;
+	/**
+	 * While the zoom keeps changing, only the coarsest level is fetched: each
+	 * wheel step can show a new pyramid level, and streaming every level the
+	 * zoom passes through (megabytes of tiles over IPC) dropped frames at fit
+	 * on a 16k image. The tiles of the level the zoom settles on are fetched
+	 * this long after its last change; the coarser tiles already held are
+	 * drawn meanwhile.
+	 */
+	const ZOOM_SETTLE_MS = 120;
+	/**
+	 * Tile batches in flight at once. Every batch the view needed used to go
+	 * out together (48 tiles, ~40 MB, after a zoom at fit), and their answers
+	 * landed in a burst. The next batch goes when one lands; three small
+	 * ones keep the IPC busy (each answer takes ~20-50 ms to arrive).
+	 */
+	const MAX_BATCHES_IN_FLIGHT = 3;
+	let flights = { gen: -1, n: 0 };
 	/** A press that moves less than this (CSS pixels) is a click. */
 	const CLICK_SLOP = 4;
 	const ZOOM_STEP = 1.25;
@@ -94,8 +133,6 @@
 	let renderer: EditorRenderer | null = null;
 	let noWebgl = $state(false);
 	let message = $state<string | null>(null);
-	/** What the person must know about this image's edit journal; stays until another image opens. */
-	let journalNotice = $state<string | null>(null);
 	let opening = $state(false);
 	let band = $state<{ left: number; top: number; width: number; height: number } | null>(null);
 	/** The active tool's preview in CSS pixels of the canvas, redrawn with every frame. */
@@ -108,11 +145,23 @@
 	let generation = 0;
 	let needsFit = false;
 	let drawQueued = false;
+	let zoomChangedAt = -Infinity;
+	let settleTimer: ReturnType<typeof setTimeout> | null = null;
 	let tilesMarked = false;
+	let firstPixelsMarked = false;
+	/**
+	 * Per channel, the finest pyramid level that can be read: while a large image's fine levels are
+	 * still being built, its tiles are asked for at this level (and drawn finer once they land).
+	 */
+	let readyFrom: number[] = [];
+	/** The latest pyramid progress of each store, kept for an open that has not answered yet. */
+	const pyramidEvents = new Map<number, PyramidEvent>();
 	/** A tile load failed for this image: stop asking until it is opened again. */
 	let loadFailed = false;
 	const inflight = new Set<string>();
 	let lastDisplay: DisplaySettings | null = null;
+	/** The last opened image and its display, which the next image inherits. */
+	let carried: { display: DisplaySettings | null; info: OpenInfo } | null = null;
 	/**
 	 * Bumped by every applied edit. A label tile fetched before an edit but
 	 * arriving after it holds the old labels: it is dropped and fetched again.
@@ -120,6 +169,8 @@
 	let labelEpoch = 0;
 	/** Edits run one after another, so their results apply in order. */
 	let editQueue: Promise<void> = Promise.resolve();
+	/** Edits queued or in flight: tile fetches wait for them (see `requestTiles`). */
+	let editsPending = 0;
 	/** The view-only toast is shown for the first edit shortcut of an image only. */
 	let viewOnlyToastShown = false;
 
@@ -148,17 +199,26 @@
 		drawQueued = false;
 		// While the context is lost nothing can be drawn; the restore redraws.
 		if (!renderer || renderer.contextLost) return;
+		const start = performance.now();
 		renderer.draw(view);
 		drawOverlay();
-		markFrame();
+		markFrame(start, renderer.lastUploadBytes);
+		if (info && renderer.lastDrawCovered && !firstPixelsMarked) {
+			firstPixelsMarked = true;
+			markAt('first-pixels');
+		}
+		// Tiles left for the next frames by the per-frame upload budget.
+		if (renderer.uploadsDeferred) requestDraw();
 		if (info && renderer.lastDrawComplete && !tilesMarked) {
 			tilesMarked = true;
 			markTilesComplete();
+			onready?.(info);
 		}
 		requestTiles();
 	}
 
 	function setView(v: Viewport) {
+		if (v.zoom !== view.zoom) zoomChangedAt = performance.now();
 		view = v;
 		editor.update((s) => ({ ...s, viewport: v }));
 		requestDraw();
@@ -178,12 +238,30 @@
 	 */
 	function requestTiles() {
 		if (!info || handle === null || view.width <= 0) return;
-		const needed = tilesForView(view, info, layers());
+		const needed = limitToReady(tilesForView(view, info, layers()), readyFrom);
 		const keys = needed.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		tileCache.touch([...keys].reverse()); // the most needed (the coarsest) ends up the most recent
 		if (loadFailed) return;
-		const reqs: TileReq[] = needed.filter((_, i) => !tileCache.has(keys[i]) && !inflight.has(keys[i]));
-		for (let i = 0; i < reqs.length; i += BATCH) load(reqs.slice(i, i + BATCH));
+		// A stroke in progress, and any edit, goes first: they share the IPC with the tiles, and tile
+		// batches answered ahead of an edit delayed it by tens of ms. Only the coarsest level then.
+		const settling = performance.now() - zoomChangedAt < ZOOM_SETTLE_MS || gesture?.kind === 'tool' || editsPending > 0;
+		if (settling && settleTimer === null) {
+			settleTimer = setTimeout(() => {
+				settleTimer = null;
+				requestTiles();
+				requestDraw();
+			}, ZOOM_SETTLE_MS);
+		}
+		const reqs = tilesToFetch(needed, (_, i) => tileCache.has(keys[i]) || inflight.has(keys[i]), settling, info.levels - 1);
+		const busy = flights.gen === generation ? flights.n : 0;
+		for (const batch of takeBatches(reqs, tileBytes, BATCH_BYTES, MAX_BATCHES_IN_FLIGHT - busy)) load(batch);
+	}
+
+	/** About how many bytes a tile of `r` is: a full 512 tile with its apron (labels u32, channels by dtype). */
+	function tileBytes(r: TileReq): number {
+		const T = (info?.tile ?? 512) + 2;
+		const perPixel = r.layer === 0 ? 4 : info?.channels[r.layer - 1]?.dtype === 'u16' ? 2 : 4;
+		return T * T * perPixel;
 	}
 
 	function load(reqs: TileReq[]) {
@@ -192,16 +270,25 @@
 		const h = handle!;
 		const keys = reqs.map((r) => tileKey(r.layer, r.level, r.tx, r.ty));
 		keys.forEach((k) => inflight.add(k));
+		if (flights.gen !== gen) flights = { gen, n: 0 };
+		flights.n++;
+		const sent = performance.now();
 		fetchTiles(h, reqs)
 			.then((batch) => {
 				if (gen !== generation) return;
+				const landed = performance.now();
 				// Indices first: the tiles below may use them.
 				addIndexPairs(batch.newIndices);
 				for (const t of batch.tiles) {
 					if (t.layer === 0 && epoch !== labelEpoch) continue; // read before an edit: refetched
-					tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-					renderer?.upload(t);
+					const key = tileKey(t.layer, t.level, t.tx, t.ty);
+					tileCache.put(key, t);
+					// A replacement (a refetch after an edit) goes up now; a new tile is uploaded by the
+					// frames that draw it, within their budget, not all in this callback.
+					if (renderer?.has(key)) renderer.upload(t);
 				}
+				const mb = batch.tiles.reduce((n, t) => n + t.data.byteLength, 0) / 1048576;
+				markTileBatch(sent, landed - sent, performance.now() - landed, mb);
 				requestDraw();
 			})
 			.catch((e) => {
@@ -210,7 +297,11 @@
 				report(e, 'Could not load the image');
 			})
 			.finally(() => {
-				if (gen === generation) keys.forEach((k) => inflight.delete(k));
+				if (flights.gen === gen) flights.n--;
+				if (gen === generation) {
+					keys.forEach((k) => inflight.delete(k));
+					requestDraw(); // the next batch, if the view still needs tiles
+				}
 			});
 	}
 
@@ -229,25 +320,36 @@
 		const key = JSON.stringify(req);
 		const previous = handle;
 		const previousKey = openKey;
+		// The display settings go on to the next image (Task 9); a failed open keeps the last good ones.
+		if (info && get(editor).display) carried = { display: get(editor).display, info };
+		// Leaving an image: save it now (not awaited; the close below also makes its save due).
+		if (previous !== null && previousKey !== key && info && info.editable && !info.preview) save(previous).catch(() => {});
+		const leaving = previous !== null && previousKey !== key ? leavingImage(previous, previousKey) : null;
 		openKey = key;
 		handle = null;
 		info = null;
 		inflight.clear();
 		tilesMarked = false;
+		firstPixelsMarked = false;
+		readyFrom = [];
+		pyramidEvents.clear();
 		loadFailed = false;
 		viewOnlyToastShown = false;
 		message = null;
-		journalNotice = null;
 		opening = true;
 		closeEditor();
 		renderer?.setImage(null);
 		requestDraw();
 		if (previous !== null && previousKey !== key) closeImage(previous).catch(() => {});
+		if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+		setCurrentImage(null);
 		markInput('open');
 
 		let opened: OpenInfo;
 		try {
+			markAt('open-sent');
 			opened = await openImage({ ...req, preview: false });
+			markAt('open-answered');
 		} catch (e) {
 			if (gen === generation) {
 				report(e, 'Could not open the image');
@@ -263,16 +365,31 @@
 		opening = false;
 		info = opened;
 		handle = opened.handle;
+		readyFrom = opened.channels.map((c) => c.ready_from);
 		setOpened(opened);
+		const progress = pyramidEvents.get(opened.handle);
+		if (progress) applyPyramid(progress);
+		setCurrentImage(req, cellCount, opened.editable && !opened.preview);
 		if (!opened.preview) {
-			journalNotice = opened.journal_notice;
+			// The editor page's JournalNotice says the rest (and offers to undo them).
 			if (opened.recovered_edits > 0) {
 				showToast(`Recovered ${opened.recovered_edits} unsaved edit(s) on ${req.condition}/${req.base_name}`, 'info');
 			}
 		}
 		renderer?.setImage(opened);
-		lastDisplay = get(editor).display;
-		if (lastDisplay) renderer?.setDisplay(lastDisplay);
+		const display = carryDisplay(carried?.display ?? null, carried?.info ?? null, opened);
+		editor.update((s) => ({ ...s, display }));
+		lastDisplay = display;
+		renderer?.setDisplay(display);
+		// What a preview of this image already fetched (Task 9's preload).
+		const seed = takePreloaded(key, opened);
+		if (seed) {
+			addIndexPairs(seed.pairs);
+			for (const t of seed.tiles) {
+				tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
+				renderer?.upload(t);
+			}
+		}
 		refreshIndexState();
 		needsFit = true;
 		fitIfSized();
@@ -284,6 +401,17 @@
 		} catch (e) {
 			if (gen === generation) report(e, 'Could not index the cells');
 		}
+	}
+
+	/** The open image's pyramid moved on: draw the levels that landed, and say how far it is. */
+	function applyPyramid(ev: PyramidEvent) {
+		if (ev.handle !== handle) return;
+		pyramidEvents.delete(ev.handle);
+		readyFrom = ev.ready_from;
+		const preparing = ev.complete || ev.error ? null : ev.percent;
+		editor.update((s) => (s.handle === ev.handle ? { ...s, preparing, preparingError: ev.error } : s));
+		if (ev.complete) markAt('full-quality');
+		requestDraw();
 	}
 
 	function fitIfSized() {
@@ -308,7 +436,7 @@
 	function runEdit(action: EditorAction, fromKey: boolean) {
 		const s = get(editor);
 		if (!info || handle === null) return;
-		if (refuseViewOnly(fromKey) || refuseWhileOperating(fromKey)) return;
+		if (refuseViewOnly(fromKey) || refuseWhileOperating(fromKey) || refuseInConflict()) return;
 		const ids = [...s.selection];
 		if (action === 'delete' && ids.length === 0) return;
 		const t0 = performance.now();
@@ -329,7 +457,18 @@
 					return redo(h).then((r) => ({ r }));
 			}
 		};
-		void queueEdit(run, action, t0);
+		if (action !== 'delete') {
+			void queueEdit(run, action, t0);
+			return;
+		}
+		// Shown gone in this frame; the label tiles Rust patches say the truth once it answers (or fails).
+		hideOptimistically(ids);
+		markInput('delete-shown', t0);
+		requestDraw();
+		void queueEdit(run, action, t0).finally(() => {
+			unhide(ids);
+			requestDraw();
+		});
 	}
 
 	/** A view-only mask: refuse an edit, with a toast the first time (per image) the person asks by key or pointer. */
@@ -351,10 +490,26 @@
 		return true;
 	}
 
+	/** A save conflict waits for the person: refuse an edit, saying why (once per conflict). */
+	let conflictToastShown = false;
+	function refuseInConflict(): boolean {
+		const why = conflictReason(handle, get(saveStates));
+		if (why === null) {
+			conflictToastShown = false;
+			return false;
+		}
+		if (!conflictToastShown) {
+			conflictToastShown = true;
+			showToast(why, 'info');
+		}
+		return true;
+	}
+
 	/** A drawing tool's op: run it in turn, and mark the latency from its earliest input (`t0`). */
 	function runToolOp(op: EditOp, t0: number): Promise<void> {
-		if (!info || handle === null || refuseViewOnly(true) || refuseWhileOperating(true)) return Promise.resolve();
-		const h = handle;
+		// While the view unmounts, the tail of a stroke still goes to the image being left.
+		const h = handle ?? leavingHandle;
+		if (!info || h === null || refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
 		return queueEdit(() => edit(h, op).then((r) => ({ r })), op.op, t0, op.op === 'brush');
 	}
 
@@ -371,51 +526,48 @@
 		failure = 'Could not edit'
 	): Promise<void> {
 		const gen = generation;
-		const h = handle!;
+		const h = (handle ?? leavingHandle)!;
+		const t: Record<string, number> = { input: t0, queued: performance.now() };
+		editsPending++;
 		editQueue = editQueue
-			.then(run)
-			.then(async ({ r, selection }) => {
+			.then(() => {
+				t.sent = performance.now();
+				t.tiles = flights.gen === generation ? flights.n : 0; // perf: tile answers it may wait behind
+				return run();
+			})
+			.then(({ r, selection }) => {
+				t.answered = performance.now();
 				if (gen !== generation) return;
 				if (r.meta.message && !(quiet && r.meta.edit_id === 0)) showToast(r.meta.message, 'info');
 				if (r.meta.edit_id === 0) return;
-				// The coarser tiles the edit made stale that the view holds are
-				// fetched first (Rust already has the edit), so they are swapped in
-				// with the level-0 patches and no frame shows the old labels.
-				const stale = r.meta.coarse_invalid.map(([level, tx, ty]) => ({ layer: 0, level, tx, ty }));
 				// A whole-image result carries no patches: every label tile is fetched again.
 				const resync = r.meta.resync === true;
-				const held = resync ? [] : stale.filter((q) => {
-					const key = tileKey(0, q.level, q.tx, q.ty);
-					return tileCache.has(key) || renderer?.has(key);
-				});
-				const fresh: TileBatch | null = held.length ? await fetchTiles(h, held).catch(() => null) : null;
-				if (gen !== generation) return;
 				labelEpoch++;
 				try {
+					// The level-0 patches, and the coarser tiles patched from them
+					// (no refetch: that cost tens of ms per edit), in this frame.
 					applyEditResult(r, renderer, selection);
-					if (resync) {
-						resyncLabels(h, gen);
-					} else if (fresh) {
-						addIndexPairs(fresh.newIndices);
-						for (const t of fresh.tiles) {
-							tileCache.put(tileKey(t.layer, t.level, t.tx, t.ty), t);
-							renderer?.upload(t);
-						}
-					} else {
-						for (const q of stale) renderer?.forget(tileKey(0, q.level, q.tx, q.ty));
-					}
+					if (resync) resyncLabels(h, gen);
 				} catch (e) {
 					// Rust has the edit; the webview's copy cannot be trusted now.
 					resyncLabels(h, gen);
 					showToast(describe(toEditorError(e), 'Could not show the edit'), 'error');
 				}
+				t.applied = performance.now();
+				markPhases(mark, t);
 				markInput(mark, t0);
 				requestDraw();
 			})
 			.catch((e) => {
-				if (gen !== generation) return;
+				// A failed edit is said even once the view has moved on (another
+				// image, or the editor left while it was queued): it is not in the mask.
+				if (gen !== generation && leavingHandle !== h) return;
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, failure), 'error');
+			})
+			.finally(() => {
+				editsPending--;
+				requestDraw(); // the tiles the edit held back
 			});
 		return editQueue;
 	}
@@ -429,7 +581,7 @@
 	 */
 	export function runMaskOp(req: MenuOp) {
 		if (!info || handle === null) return;
-		if (refuseViewOnly(true) || refuseWhileOperating(true)) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 		const h = handle;
 		editor.update((s) => ({ ...s, opRunning: req.op }));
 		const run = () =>
@@ -441,6 +593,88 @@
 			// Not a newer image's flag.
 			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
 		});
+	}
+
+	// ── ImageJ / Fiji ──────────────────────────────────────
+
+	/** The open image's cell count, once the cell index is ready. */
+	function cellCount(): number | null {
+		const cells = get(editor).cells;
+		return cells?.ready ? cells.cells.length : null;
+	}
+
+	/** What the person is leaving: image `h` (opened as `key`), its cell count and whether it saves. */
+	function leavingImage(h: number, key: string): { handle: number; ref: ImageRef; cells: number | null; editable: boolean } | null {
+		if (!key) return null;
+		const s = get(editor);
+		return { handle: h, ref: JSON.parse(key) as ImageRef, cells: cellCount(), editable: s.viewOnly === null && !(info?.preview ?? true) };
+	}
+
+	/**
+	 * Step 1 of an ImageJ import: what importing `path` as `replace` or `add`
+	 * would do, for the person to confirm (nothing is applied). The image's
+	 * other edits are off while the engine reads the file. `null` when refused
+	 * (said in a toast).
+	 */
+	export async function previewImport(path: string, mode: 'replace' | 'add'): Promise<ImportPreview | null> {
+		if (!info || handle === null) return null;
+		// The edit gate, in Rust's order: view-only, an operation running, a save conflict.
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return null;
+		const h = handle;
+		editor.update((s) => ({ ...s, opRunning: 'import' }));
+		try {
+			return await previewImportCall(h, path, mode);
+		} catch (e) {
+			showToast(describe(toEditorError(e), 'Could not read the ROIs'), 'error');
+			return null;
+		} finally {
+			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
+		}
+	}
+
+	/**
+	 * Step 2: apply the previewed import `token` as one undoable edit, through
+	 * the engine like a Mask-menu operation: the image's other edits are off
+	 * meanwhile. The result's message (what stayed, changed, is new, was left
+	 * out) is shown as a toast.
+	 */
+	export function importRois(token: number) {
+		if (!info || handle === null) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
+		const h = handle;
+		editor.update((s) => ({ ...s, opRunning: 'import' }));
+		const run = () => importRoisCall(h, token).then((r) => ({ r }));
+		void queueEdit(run, 'import-rois', performance.now(), false, 'Could not import the ROIs').finally(() => {
+			if (get(editor).handle === h) editor.update((s) => ({ ...s, opRunning: null }));
+		});
+	}
+
+	/**
+	 * Save, then write this image's RoiSet whatever its size (Write RoiSet).
+	 * Through the edit gate: not while an operation runs (the RoiSet would miss
+	 * its result) or a save conflict waits (it would not be the mask on screen).
+	 */
+	export async function writeRoisetNow(): Promise<void> {
+		if (!info || handle === null || !openKey) return;
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
+		const ref = JSON.parse(openKey) as ImageRef;
+		try {
+			await save(handle);
+		} catch (e) {
+			showToast(describe(toEditorError(e), 'The RoiSet was not written because the image could not be saved'), 'error');
+			return;
+		}
+		const r = await writeRoisetFor(ref, false);
+		if (r) showToast(`${describeRoiset(ref, r)} (${r.roiset_path})`, 'info');
+		else showToast('The RoiSet was not written: see the note under the toolbar', 'error');
+	}
+
+	/** Open this image with its RoiSet in Fiji (the program the desktop app keeps). Rejects as an EditorError. */
+	export function openInFiji(): Promise<void> {
+		if (!info || handle === null) return Promise.reject(toEditorError({ kind: 'NotFound', message: 'No image is open' }));
+		// Rust refuses in the same order (EditorHost::open_in_fiji goes through the edit gate).
+		if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
+		return openInFijiCall(handle);
 	}
 
 	/**
@@ -471,6 +705,43 @@
 		loadFailed = false;
 		message = null;
 		resyncLabels(handle, generation);
+	}
+
+	/** Centre the view on a cell's bbox `[x0, y0, x1, y1)` (no IPC: the frame fetches what it then needs). */
+	export function centreOn(bbox: [number, number, number, number]) {
+		if (!info) return;
+		markInput('centre-cell');
+		setView(centreOnCell(view, bbox));
+	}
+
+	/**
+	 * A pointer gesture or a drawing is in progress (a brush stroke, a polygon
+	 * being drawn, a split line): moving to another cell or image now would cut it.
+	 */
+	export function busy(): boolean {
+		if (gesture !== null) return true;
+		return toolPreview?.kind === 'polygon' && toolPreview.points.length > 0;
+	}
+
+	/** A Mask-menu operation is running on this image (the leave guard refuses to move on meanwhile). */
+	export function operating(): boolean {
+		return handle !== null && get(editor).handle === handle && get(editor).opRunning !== null;
+	}
+
+	/** Resolves once the tool's last segment and every queued edit reached Rust and were applied. */
+	export async function settle(): Promise<void> {
+		await tool?.idle();
+		await editQueue;
+	}
+
+	/** How long leaving the editor waits for queued edits before the image is closed anyway. */
+	const LEAVE_SETTLE_MS = 15_000;
+	/** The image being left while its last edits drain (the view is already gone). */
+	let leavingHandle: number | null = null;
+
+	/** `p`, or a resolved promise after `ms`, whichever comes first (a failure counts as done). */
+	function settleWithin(p: Promise<void>, ms: number): Promise<void> {
+		return Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
 	}
 
 	export function runAction(action: EditorAction, fromKey = false) {
@@ -542,12 +813,20 @@
 	let spaceDown = false;
 
 	function onKeydown(e: KeyboardEvent) {
+		markPress({ ev: 'key', key: e.key });
 		if (tool && !isTypingTarget(e.target) && tool.key(e)) {
 			e.preventDefault();
 			return;
 		}
 		const action = actionFor(e, { tool: get(editor).tool, typing: isTypingTarget(e.target) });
 		if (!action) return;
+		// Cells, images and conditions: the editor page's (Tab keeps its default outside the editor area).
+		if (NAV_ACTIONS.has(action)) return;
+		// Esc: a drawing in progress was cancelled above; next it ends cell stepping (the page's), then clears the selection.
+		if (action === 'clear-selection' && onescape?.()) {
+			e.preventDefault();
+			return;
+		}
 		if (action === 'pan-hold') {
 			// Space on a focused button presses it; anywhere else it is the pan key.
 			if (e.target instanceof HTMLButtonElement) return;
@@ -588,6 +867,11 @@
 		if (!info) return;
 		canvas.focus();
 		const [sx, sy] = devicePoint(e);
+		if (perfEnabled()) {
+			const r = canvas.getBoundingClientRect();
+			const [ix, iy] = screenToImage(view, sx, sy);
+			markPress({ ev: 'down', shift: e.shiftKey, busy: gesture?.kind ?? '', x: Math.round(ix), y: Math.round(iy), top: r.top, left: r.left, cx: e.clientX, cy: e.clientY });
+		}
 		if (e.button === 1 || (e.button === 0 && spaceDown)) {
 			e.preventDefault();
 			canvas.setPointerCapture?.(e.pointerId);
@@ -596,7 +880,7 @@
 		}
 		if (e.button !== 0) return;
 		if (tool && activeTool !== 'select') {
-			if (refuseViewOnly(true)) return;
+			if (refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return;
 			e.preventDefault();
 			canvas.setPointerCapture?.(e.pointerId);
 			gesture = { kind: 'tool', id: e.pointerId };
@@ -632,7 +916,18 @@
 			g.y = sy;
 			return;
 		}
+		if (g?.kind === 'tool') {
+			// Another pointer (a second finger, a hovering mouse) is not this gesture.
+			if (g.id !== e.pointerId) return;
+			// The press was lost (Alt+Tab mid-drag, a system dialog): never paint on hover.
+			if ((e.buttons & 1) === 0) {
+				endToolGesture();
+				return;
+			}
+		}
 		if (g?.kind === 'tool' || (!g && activeTool !== 'select')) {
+			// Perf mode: the pointer event -> the frame whose overlay shows the stroke reaching it.
+			if (g?.kind === 'tool' && (activeTool === 'brush' || activeTool === 'erase')) markInput('brush-preview', e.timeStamp);
 			for (const c of e.getCoalescedEvents?.() ?? [e]) tool?.move(toolPointer(c));
 			if (!g) hoverAt(...screenToImage(view, sx, sy));
 			return;
@@ -654,30 +949,56 @@
 		hoverAt(...screenToImage(view, sx, sy));
 	}
 
-	/** The pointer was taken away: the gesture ends without acting (a cancelled press is not a click). */
+	/**
+	 * The pointer was taken away (`pointercancel`, or `lostpointercapture`
+	 * without a `pointerup`): the gesture ends without acting (a cancelled
+	 * press is not a click). A brush stroke is closed as it is.
+	 */
 	function onPointerCancel(e: PointerEvent) {
+		markPress({ ev: e.type, id: e.pointerId, busy: gesture?.kind ?? '' });
 		if (gesture?.id !== e.pointerId) return;
 		if (gesture.kind === 'tool') tool?.cancel();
 		gesture = null;
 		band = null;
 	}
 
+	/** End a tool gesture whose press was lost (no button, window blurred or hidden). */
+	function endToolGesture() {
+		if (gesture?.kind !== 'tool') return;
+		const id = gesture.id;
+		gesture = null;
+		tool?.cancel();
+		if (canvas?.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
+	}
+
+	function onWindowBlur() {
+		spaceDown = false;
+		endToolGesture();
+	}
+
+	/** A click and a quick shift-click select in the order they were made, whichever pick answers first. */
+	const pressesInOrder = inOrder();
+
 	async function onPointerUp(e: PointerEvent) {
 		const g = gesture;
+		markPress({ ev: 'up', id: e.pointerId, busy: g?.kind ?? '', dragged: g?.kind === 'press' && g.dragged });
 		if (!g || g.id !== e.pointerId) return;
 		gesture = null;
 		band = null;
 		if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 		if (g.kind === 'tool') {
 			tool?.up(toolPointer(e));
+			requestDraw(); // the tiles the stroke held back
 			return;
 		}
 		if (g.kind !== 'press' || handle === null) return;
 		const gen = generation;
-		const start = await g.exact;
+		const start = await pressesInOrder(g.exact);
 		if (gen !== generation || start < 0) return;
 		if (!g.dragged) {
-			markInput('select');
+			// From the release itself, not from when the exact pick came back.
+			markInput('select', e.timeStamp);
+			markPress({ ev: 'select', cell: start, additive: g.additive });
 			select(start, g.additive);
 			return;
 		}
@@ -773,7 +1094,11 @@
 				? null
 				: createToolController(next, {
 						run: runToolOp,
-						endStroke: (id) => (handle === null ? Promise.resolve() : endStroke(handle, id)),
+						endStroke: (id) => {
+							const h = handle ?? leavingHandle;
+							return h === null ? Promise.resolve() : endStroke(h, id);
+						},
+						failed: (err) => showToast(toEditorError(err).message, 'error'),
 						selection: () => [...get(editor).selection],
 						radius: () => get(editor).brushRadius,
 						setRadius: (r) => editor.update((s) => ({ ...s, brushRadius: r })),
@@ -826,7 +1151,7 @@
 	// ── lifecycle ──────────────────────────────────────────
 
 	let unlistenCells: (() => void) | null = null;
-	let unlistenJournal: (() => void) | null = null;
+	let unlistenPyramid: (() => void) | null = null;
 	let uninstallHooks = () => {};
 	let resizer: ResizeObserver | null = null;
 	let stopDprWatch = () => {};
@@ -894,16 +1219,17 @@
 				else unlistenCells = fn;
 			})
 			.catch(() => {});
-
-		onJournalEvent((ev) => {
-			if (ev.handle !== handle || info?.preview) return;
-			journalNotice = journalNotice ? `${journalNotice} ${ev.message}` : ev.message;
+		onPyramidProgress((ev) => {
+			pyramidEvents.set(ev.handle, ev); // until its open has answered
+			applyPyramid(ev);
 		})
 			.then((fn) => {
 				if (stopped) fn();
-				else unlistenJournal = fn;
+				else unlistenPyramid = fn;
 			})
 			.catch(() => {});
+
+
 
 		const unsubscribe = editor.subscribe((s) => {
 			useTool(s.tool);
@@ -916,6 +1242,7 @@
 
 		uninstallHooks = installEditorHooks({
 			pick: (sx, sy) => pickAt(...screenToImage(view, sx, sy)),
+			selection: () => [...get(editor).selection],
 			capture: () => renderer!.capture(),
 			viewport: () => (info ? view : null),
 			setViewport: (v) => setView({ ...view, ...v }),
@@ -935,18 +1262,34 @@
 	});
 
 	onDestroy(() => {
+		if (settleTimer !== null) clearTimeout(settleTimer);
+		// The editor is left (another workspace): the open stroke is closed as it
+		// is and, with every edit still queued, reaches Rust before the image is
+		// closed. Closing first could remove the store under them (final review M-ED3).
+		const h = handle;
+		leavingHandle = h;
+		tool?.cancel();
+		const flushed = h !== null ? settleWithin(settle(), LEAVE_SETTLE_MS) : Promise.resolve();
 		generation++;
+		const lastKey = openKey;
 		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands
 		stopDprWatch();
-		if (handle !== null) closeImage(handle).catch(() => {});
+		const leaving = h !== null ? leavingImage(h, lastKey) : null;
+		if (h !== null) {
+			void flushed.then(() => {
+				closeImage(h).catch(() => {});
+				if (leavingHandle === h) leavingHandle = null;
+				if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+			});
+		}
+		setCurrentImage(null);
 		handle = null;
 		unlistenCells?.();
-		unlistenJournal?.();
+		unlistenPyramid?.();
 		uninstallHooks();
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);
 		setIndexSink(null);
-		tool?.cancel();
 		tool = null;
 		renderer?.destroy();
 		renderer = null;
@@ -954,7 +1297,8 @@
 	});
 </script>
 
-<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={() => (spaceDown = false)} />
+<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={onWindowBlur} />
+<svelte:document onvisibilitychange={() => document.hidden && endToolGesture()} />
 
 <div class="editor-canvas" bind:this={host}>
 	<canvas
@@ -965,6 +1309,7 @@
 		onpointermove={onPointerMove}
 		onpointerup={onPointerUp}
 		onpointercancel={onPointerCancel}
+		onlostpointercapture={onPointerCancel}
 		onpointerleave={onPointerLeave}
 		onmousedown={(e) => e.button === 1 && e.preventDefault()}
 		oncontextmenu={(e) => e.preventDefault()}
@@ -995,9 +1340,7 @@
 			style="left: {band.left}px; top: {band.top}px; width: {band.width}px; height: {band.height}px"
 		></div>
 	{/if}
-	{#if journalNotice}
-		<div class="journal-notice font-ui" role="status" data-testid="journal-notice">{journalNotice}</div>
-	{/if}
+
 	{#if noWebgl}
 		<div class="canvas-notice font-ui">{NO_WEBGL2}</div>
 	{:else if message}
@@ -1091,22 +1434,5 @@
 
 	.canvas-error {
 		color: var(--error);
-	}
-
-	.journal-notice {
-		position: absolute;
-		left: 12px;
-		right: 12px;
-		bottom: 12px;
-		padding: 8px 12px;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--warning, #d29922);
-		background: var(--bg-elevated);
-		color: var(--text);
-		font-size: 12px;
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-		box-shadow: var(--shadow-dropdown);
-		pointer-events: none;
 	}
 </style>
