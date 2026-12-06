@@ -623,6 +623,9 @@ struct Inner {
 /// earlier one): taking them all back then leaves the labels equal to it.
 pub(crate) type RecoveredActions = (u32, Vec<(EditKind, Vec<TileDiff>)>, bool);
 
+/// Why a save of a store given up mid-save stops before it commits.
+pub(crate) const CLOSED_MID_SAVE: &str = "this image was closed";
+
 /// One store's journal.
 pub struct Journal {
     path: PathBuf,
@@ -883,10 +886,16 @@ impl Journal {
     /// place `covered` are in it. Synced before it returns. Not written when
     /// a compaction merged actions on both sides of `covered` (none runs
     /// while a save is in flight) or the journal has stopped for size.
+    /// A journal given up ([`Journal::abandon`]) refuses with `NotFound`: its
+    /// store was closed mid-save, and the save must not commit without the
+    /// marker (recovery would then replay every record onto the old base).
     pub(crate) fn append_saving(&self, written: Fingerprint, covered: usize) -> Result<(), EditorError> {
         {
             let mut inner = self.inner();
-            if inner.abandoned || inner.unprotected || (covered as u64) < inner.merged_upto {
+            if inner.abandoned {
+                return Err(EditorError::NotFound(CLOSED_MID_SAVE.into()));
+            }
+            if inner.unprotected || (covered as u64) < inner.merged_upto {
                 return Ok(());
             }
             // The reader counts records in the file.
@@ -2092,5 +2101,24 @@ mod tests {
         assert_eq!(login_tag(&long), a, "stable");
         assert_eq!(login_tag(&"a".repeat(64)), "a".repeat(64));
         assert!(login_tag(&"a".repeat(65)).contains('~'));
+    }
+
+    #[test]
+    fn a_journal_given_up_refuses_the_saving_marker() {
+        // Final review M-ED2: a store abandoned between its save's closed check and the marker must not
+        // commit without it.
+        let dir = tempfile::Builder::new().prefix("cq journal abandon marker ").tempdir().unwrap();
+        let path = dir.path().join("A1_masks.npy.tester.cqj");
+        let base = Some(Fingerprint { size: 1, mtime_ns: 1 });
+        let journal = Journal::new(path.clone(), 600, 300, MaskKind::Cell, "tester".into(), base);
+        let written = Fingerprint { size: 2, mtime_ns: 2 };
+        assert!(journal.append_saving(written, 0).is_ok());
+        let before = std::fs::read(&path).ok();
+        journal.abandon();
+        match journal.append_saving(written, 0) {
+            Err(EditorError::NotFound(m)) => assert_eq!(m, CLOSED_MID_SAVE),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).ok(), before, "nothing written through a journal given up");
     }
 }

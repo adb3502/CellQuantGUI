@@ -729,9 +729,17 @@ impl EditorHost {
             // If the app dies after the replace and before the journal is
             // rewritten, this tells recovery which records the mask holds.
             if let (Some(journal), Some(w)) = (store.journal(), written) {
-                if let Err(e) = journal.append_saving(w, snapshot.journal_pos) {
-                    self.journal_failed(store, &journal, &e);
+                match journal.append_saving(w, snapshot.journal_pos) {
+                    Err(EditorError::NotFound(m)) => return Err(EditorError::NotFound(m)), // given up meanwhile
+                    Err(e) => self.journal_failed(store, &journal, &e),
+                    Ok(()) => {}
                 }
+            }
+            // Given up between the check above and the marker (`abandon` sets
+            // `closed` before it takes the journal away): no commit. A marker
+            // written for a file that never lands is ignored by recovery.
+            if store.closed.load(Ordering::SeqCst) {
+                return Err(EditorError::NotFound(super::journal::CLOSED_MID_SAVE.into()));
             }
             store.labels.begin_commit();
             let _window = CommitWindow(&store.labels);
