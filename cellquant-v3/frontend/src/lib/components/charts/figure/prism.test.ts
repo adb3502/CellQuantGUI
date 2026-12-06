@@ -342,7 +342,7 @@ describe('drawn statistics, caption and engine describe the same cells', () => {
 	}
 	const groupTop = (sc: Scene) => {
 		const g = sc.elements[0];
-		return g.t === 'group' ? Number(/translate\([\d.]+ ([\d.-]+)\)/.exec(g.transform)![1]) : 0;
+		return g.t === 'group' ? Number(/translate\([\d.]+ ([\d.-]+)\)/.exec(g.transform ?? '')![1]) : 0;
 	};
 
 	it('violin median and quartile lines use every cell even when outliers are hidden', () => {
