@@ -146,3 +146,17 @@ export function bracketStats(r: EngineStats | null, level: StatsLevel, family: T
 	}
 	return { comparisons, caption: parts.join(' ') };
 }
+
+/**
+ * Whether a figure can be exported now, and what its caption must add. When the figure draws
+ * brackets (`wanted`), an export made before the engine answers would silently have none, so it
+ * waits; when the request failed, the export goes ahead and the caption says why there are none.
+ */
+export function statsExport(s: { wanted: boolean; loading: boolean; error: string | null; ready: boolean }): { exportable: boolean; note: string } {
+	if (!s.wanted || s.ready) return { exportable: true, note: '' };
+	if (s.error && !s.loading) {
+		const msg = s.error.trim();
+		return { exportable: true, note: `Statistics unavailable: ${msg}${/[.!?]$/.test(msg) ? '' : '.'}` };
+	}
+	return { exportable: false, note: '' };
+}

@@ -41,7 +41,7 @@
 	import { buildScatter, buildSpatial } from '$lib/components/charts/figure/maps';
 	import { metricName, metricTitle } from '$lib/components/charts/figure/format';
 	import { cellsByCondition, fieldMedianCells, measurementValue, type Measurement, type StatsRequest } from '$lib/components/charts/figure/cells';
-	import { bracketStats, type BracketStats, type EngineStats, type StatsLevel } from '$lib/components/charts/figure/engine-stats';
+	import { bracketStats, statsExport, type BracketStats, type EngineStats, type StatsLevel } from '$lib/components/charts/figure/engine-stats';
 	import { colourConditions, PALETTES, resolvePalette, type FigureMode } from '$lib/components/charts/figure/palettes';
 	import { sizeById, type FigureSize } from '$lib/components/charts/figure/style';
 	import { ERROR_OPTIONS, figureStyle, GRAPH_OPTIONS, levelKey, SIG_OPTIONS, statsPrefs, WHISKER_OPTIONS, type FigureGraph, type StatsPrefs } from '$lib/components/charts/figure/prefs';
@@ -124,11 +124,17 @@
 	});
 
 	let chartLoading = $state(false);
+	/** Bumped whenever chart data is (re)loaded; part of the statistics key. */
+	let chartGen = $state(0);
 
 	async function loadChartData() {
 		if (!$sessionId) return;
 		chartLoading = true;
-		try { chartData = await getChartData($sessionId); } catch {}
+		try {
+			chartData = await getChartData($sessionId);
+			// New data: statistics fetched for the old data must not be drawn on it.
+			chartGen++;
+		} catch {}
 		chartLoading = false;
 	}
 
@@ -194,6 +200,8 @@
 				}
 			: null
 	);
+	/** A statistics answer belongs to one request on one load of the data (Refresh reloads it). */
+	const statsKeyOf = (req: StatsRequest | null, gen: number) => JSON.stringify([req, gen]);
 	let engineStats = $state<{ key: string; result: EngineStats } | null>(null);
 	let statsError = $state<string | null>(null);
 	let statsLoading = $state(false);
@@ -203,7 +211,7 @@
 		const sid = $sessionId;
 		void chartData;
 		const seq = ++statsSeq;
-		const key = JSON.stringify(req);
+		const key = statsKeyOf(req, chartGen);
 		if (!req || !sid) {
 			engineStats = null;
 			statsError = null;
@@ -228,10 +236,19 @@
 		return () => ctl.abort();
 	});
 	/** The engine's answer for the request on screen (an older answer is never drawn on a newer figure). */
-	const currentStats = $derived(engineStats && engineStats.key === JSON.stringify(statsRequest) ? engineStats.result : null);
+	const currentStats = $derived(engineStats && engineStats.key === statsKeyOf(statsRequest, chartGen) ? engineStats.result : null);
 	const statsKey = $derived(levelKey($figureStyle.graph, activeTab === 'perfov'));
 	const bracketLevel = $derived<StatsLevel>($statsPrefs.level[statsKey]);
 	const brackets = $derived<BracketStats | null>(bracketStats(currentStats, bracketLevel, bracketLevel === 'cells' ? $statsPrefs.cellTests : $statsPrefs.fieldTests));
+	/** Export waits for the statistics a bracketed figure draws, and says so when they failed. */
+	const figureStats = $derived(
+		statsExport({
+			wanted: statsRequest !== null && $figureStyle.significance !== 'off' && $figureStyle.graph !== 'histogram' && $figureStyle.graph !== 'density',
+			loading: statsLoading,
+			error: statsError,
+			ready: currentStats !== null
+		})
+	);
 	function setStatsPrefs(patch: Partial<StatsPrefs>) {
 		statsPrefs.update((s) => ({ ...s, ...patch }));
 	}
@@ -658,7 +675,7 @@
 					{#snippet actions()}
 						<Select label="Chart" value={activeTab} options={CHART_KINDS} onchange={(v) => (activeTab = v as TabId)} data-testid="results-chart-kind" />
 						{#if activeTab !== 'qcsummary'}
-							<FigureExport source={exportSource} title={figure.title} caption={figure.kind === 'scene' ? (screenFigure?.caption ?? '') : caption} disabled={!exportSource} onsavestats={statsRequest ? doExportStatistics : undefined} />
+							<FigureExport source={exportSource} title={figure.title} caption={figure.kind === 'scene' ? [screenFigure?.caption ?? '', figureStats.note].filter(Boolean).join(' ') : caption} disabled={!exportSource || !figureStats.exportable} onsavestats={statsRequest ? doExportStatistics : undefined} />
 						{/if}
 					{/snippet}
 					{#if activeTab !== 'qcsummary'}
