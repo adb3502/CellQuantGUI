@@ -46,6 +46,11 @@ const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// Log lines reported as the error of a failed engine.
 const LOG_TAIL_LINES: usize = 20;
+/// The header that carries the launch token (`cellquant/api/launch_token.py`).
+const LAUNCH_HEADER: &str = "x-cellquant-launch";
+/// A gated path the readiness check asks with our token: any answer but 401 means the engine on
+/// the port holds our token (it is not another session's engine that won the port race).
+const LAUNCH_CHECK_PATH: &str = "/api/launch-check";
 
 /// How to launch the engine; the supervisor appends host, port and
 /// `--no-browser` to `args`.
@@ -383,6 +388,9 @@ enum End {
     Exited,
     /// The engine could not be started; the error to report.
     Failed(String),
+    /// The process exited before it was ready (for example, it lost the port to another
+    /// process); retried once on a new port before it counts as Failed.
+    ExitedEarly(String),
     Request(Request),
 }
 
@@ -415,6 +423,8 @@ impl Worker {
         let mut auto_restarted_at: Option<Instant> = None;
         // The previous engine's port; a relaunch always gets a different one.
         let mut last_port: Option<u16> = None;
+        // An exit before ready is retried once on a new port, then reported.
+        let mut retried_early_exit = false;
         loop {
             let end = match self.launch(last_port) {
                 Ok(mut engine) => {
@@ -434,10 +444,21 @@ impl Worker {
                         ))),
                         End::Exited => {
                             engine.log.note("engine exited unexpectedly; restarting it");
+                            retried_early_exit = false;
                             auto_restarted_at = Some(Instant::now());
                             continue;
                         }
-                        end => end,
+                        End::ExitedEarly(_) if self.shared.stop_requested() => End::Request(Request::Stop),
+                        End::ExitedEarly(_) if !retried_early_exit => {
+                            engine.log.note("engine exited before it was ready; trying once more on a new port");
+                            retried_early_exit = true;
+                            continue;
+                        }
+                        End::ExitedEarly(error) => End::Failed(error),
+                        end => {
+                            retried_early_exit = false;
+                            end
+                        }
                     }
                 }
                 Err(end) => end,
@@ -454,7 +475,7 @@ impl Worker {
                         _ => return,
                     }
                 }
-                End::Exited => unreachable!("handled above"),
+                End::Exited | End::ExitedEarly(_) => unreachable!("handled above"),
             }
         }
     }
@@ -530,15 +551,24 @@ impl Worker {
     ) -> Result<(), End> {
         let deadline = Instant::now() + self.timeouts.ready;
         let health = format!("{}/api/health", engine.base_url);
+        let check = format!("{}{LAUNCH_CHECK_PATH}", engine.base_url);
         loop {
             if let Some(request) = self.shared.wait(Some(Duration::ZERO)) {
                 return Err(End::Request(request));
             }
             if let Ok(Some(status)) = engine.child.try_wait() {
                 let message = format!("engine exited ({status}) before it was ready");
-                return Err(End::Failed(engine.log.fail(&message)));
+                return Err(End::ExitedEarly(engine.log.fail(&message)));
             }
-            if http.get(&health).send().is_ok_and(|r| r.status() == reqwest::StatusCode::OK) {
+            // Health is not gated, so a 200 alone may come from another session's engine that
+            // took the port first; it must also accept our token.
+            if http.get(&health).send().is_ok_and(|r| r.status() == reqwest::StatusCode::OK)
+                && http
+                    .get(&check)
+                    .header(LAUNCH_HEADER, &self.token)
+                    .send()
+                    .is_ok_and(|r| r.status() != reqwest::StatusCode::UNAUTHORIZED)
+            {
                 return Ok(());
             }
             if Instant::now() >= deadline {

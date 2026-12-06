@@ -8,6 +8,8 @@ Behaviour is steered by environment variables:
 - ``FAKE_DELAY``: seconds to wait before listening (a slow engine start).
 - ``FAKE_EXIT_CODE``: print "boom" and exit immediately with this code.
 - ``FAKE_DIE_AFTER``: once listening, exit with code 1 after this many seconds.
+- ``FAKE_FOREIGN``: act as another session's engine: health answers, every other path is 401
+  (the supervisor's token check must refuse it).
 
 ``GET /api/health?echo=1`` adds this process's pid, its parent's pid and the
 environment variables the supervisor is expected to set.
@@ -35,6 +37,9 @@ ECHOED_ENV = (
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path != "/api/health" and os.environ.get("FAKE_FOREIGN"):
+            self.send_error(401)
+            return
         if url.path != "/api/health":
             self.send_error(404)
             return
