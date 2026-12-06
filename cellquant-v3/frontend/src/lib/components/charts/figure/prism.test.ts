@@ -3,7 +3,7 @@ import { beeswarm, strideSample } from './beeswarm';
 import { axisTitleRuns, exactP, linearAxis, logAxis, stars } from './format';
 import { ci95, t975 } from './stats';
 import { buildColumnFigure, boxStats, stackBrackets, type ColumnGroup, type ColumnOptions } from './column';
-import { buildFrequencyFigure } from './frequency';
+import { buildFrequencyFigure, frequencySeries } from './frequency';
 import { colourConditions, forDark, hexToOklab, isOrderedSeries, PALETTES, resolvePalette } from './palettes';
 import { sceneToSvg, type Element, type Scene } from './scene';
 import { SIZES, ptToMm, sizeById } from './style';
@@ -328,8 +328,58 @@ describe('the column figure (Prism conventions)', () => {
 		const fig = buildColumnFigure(g, { ...base, showOutliers: false });
 		expect(fig.caption).toMatch(/cells? beyond 1\.5 × IQR not drawn/);
 		const log = buildColumnFigure(g, { ...base, log: true });
-		expect(log.caption).toContain('1 cell at or below 0 cannot sit on a log axis');
+		expect(log.caption).toContain('1 cell at or below 0 cannot sit on a log axis and is left out of the figure and the statistics.');
 		expect(texts(log.scene).some((e) => e.runs.some((r) => r.sup))).toBe(true);
+	});
+});
+
+describe('drawn statistics, caption and engine describe the same cells', () => {
+	/** A right-skewed condition: the upper tail is beyond the fences, so hiding outliers trims it. */
+	function skewed(): ColumnGroup[] {
+		const g = groups(['DMSO', 'B'], 100);
+		for (const x of g) for (let i = 0; i < 12; i++) x.cells.push({ value: 4e5 + i * 1e4, field: 'f1', row: 500 + i, id: 500 + i });
+		return g;
+	}
+	const groupTop = (sc: Scene) => {
+		const g = sc.elements[0];
+		return g.t === 'group' ? Number(/translate\([\d.]+ ([\d.-]+)\)/.exec(g.transform)![1]) : 0;
+	};
+
+	it('violin median and quartile lines use every cell even when outliers are hidden', () => {
+		const fig = buildColumnFigure(skewed(), { ...base, graph: 'violin', showOutliers: false });
+		const top = groupTop(fig.scene);
+		const dashed = flat(fig.scene.elements).filter((e): e is Extract<Element, { t: 'line' }> => e.t === 'line' && !!e.dash && e.dash.startsWith('3.2'));
+		expect(dashed).toHaveLength(2);
+		// The hit sits at the summary median (every cell); the drawn median line must sit there too.
+		const hitYs = fig.scene.hits.map((h) => h.y - top);
+		for (const [i, d] of dashed.entries()) expect(d.y1).toBeCloseTo(hitYs[i], 6);
+		expect(fig.caption).toMatch(/cells? beyond 1\.5 × IQR not drawn/);
+		expect(fig.caption).not.toContain('truncated at the data range');
+		expect(fig.caption).toContain('Statistics use every cell.');
+	});
+
+	it('histogram percentages are of every cell of the condition, so hidden outliers leave bars short of 100 %', () => {
+		const g = skewed();
+		const opts = { kind: 'histogram' as const, valueTitle: 'x', log: false, showOutliers: false, mode: 'light' as const, size: sizeById('single') };
+		const series = frequencySeries(g, opts);
+		for (const x of series) {
+			const sum = x.pct.reduce((a, b) => a + b, 0);
+			expect(sum).toBeCloseTo((100 * x.t.length) / x.all.length, 6);
+			expect(sum).toBeLessThan(100);
+		}
+		const all = frequencySeries(g, { ...opts, showOutliers: true });
+		for (const x of all) expect(x.pct.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 6);
+	});
+
+	it('on a log axis the caption says cells at or below 0 are left out of the statistics, and how many', () => {
+		const g = groups(['DMSO', 'B'], 100);
+		g[0].cells.push({ value: -10, field: 'f2', row: 998, id: 998 }, { value: 0, field: 'f2', row: 997, id: 997 });
+		const fig = buildColumnFigure(g, { ...base, log: true });
+		expect(fig.caption).toContain('2 cells at or below 0 cannot sit on a log axis and are left out of the figure and the statistics.');
+		expect(fig.caption).not.toContain('Statistics use every cell.');
+		expect(fig.summary.rows[0].nCells).toBe(100);
+		const hist = buildFrequencyFigure(g, { kind: 'histogram', valueTitle: 'x', log: true, showOutliers: true, mode: 'light', size: sizeById('single') });
+		expect(hist.caption).toContain('2 cells at or below 0 cannot sit on a log axis and are left out of the figure and the statistics.');
 	});
 });
 
