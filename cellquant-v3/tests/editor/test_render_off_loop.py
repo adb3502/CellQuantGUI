@@ -53,3 +53,36 @@ def test_a_preview_is_written_whole_or_not_at_all(tiny_project, tmp_path):
     for t in threads:
         t.join(30)
     assert codes == [200] * 4
+
+
+def test_a_preview_render_waits_for_an_image_opening_in_the_editor(tiny_project, monkeypatch):
+    """While an image opened in the editor builds its pyramid, an uncached preview waits for it: both
+    read whole planes, and a 16k open took twice as long with the sidebar's thumbnail rendering."""
+    from types import SimpleNamespace
+
+    from cellquant.editor import pyramid
+
+    client, sid, _out = tiny_project
+    rendered = threading.Event()
+    real = thumbnail.render_image
+
+    def render(*args, **kwargs):
+        rendered.set()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(thumbnail, "render_image", render)
+    with pyramid._builds_changed:
+        pyramid._builds["probe build"] = SimpleNamespace(foreground=True)
+    answers = {}
+    t = threading.Thread(target=lambda: answers.update(
+        code=client.get(f"{API}/images/{sid}/c1/A1/DAPI/render", params={"size": 48}).status_code))
+    try:
+        t.start()
+        assert not rendered.wait(1.0), "the preview rendered while the editor's build ran"
+    finally:
+        with pyramid._builds_changed:
+            pyramid._builds.pop("probe build", None)
+            pyramid._builds_changed.notify_all()
+    assert rendered.wait(10), "the preview never rendered once the build ended"
+    t.join(30)
+    assert answers.get("code") == 200

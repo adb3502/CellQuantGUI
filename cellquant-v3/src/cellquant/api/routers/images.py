@@ -14,6 +14,9 @@ from cellquant.api.dependencies import get_session
 
 router = APIRouter(prefix="/images", tags=["images"])
 
+# How long a preview render waits for an editor open's pyramid build to finish before going ahead.
+PREVIEW_DEFERS_S = 30.0
+
 
 def _resolve_image_path(session, condition: str, base_name: str, channel: str) -> Path:
     """Resolve a channel to its file path on disk."""
@@ -65,7 +68,11 @@ def _render_preview_impl(
     cache_path = cache_dir / f"{channel}_{size}_{color_tag}.jpg"
 
     if not cache_path.exists():
+        from cellquant.editor.pyramid import wait_foreground_idle
         from cellquant.tiles.thumbnail import render_image
+        # An image opening in the editor goes first: rendering a large preview meanwhile reads the
+        # same whole planes and doubled the open of a never-seen 16k image. The wait is bounded.
+        wait_foreground_idle(PREVIEW_DEFERS_S)
         render_image(src, cache_path, max_size=size if size > 0 else 0, color=color)
 
     return FileResponse(
