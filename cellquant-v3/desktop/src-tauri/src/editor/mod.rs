@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use engine_api::{EngineApi, Fingerprint, Prepared};
-use history::{History, SavePoint};
+use history::{History, HistoryCache, SavePoint};
 use index::DisplayIndex;
 use journal::EditKind;
 use labels::{LabelStore, LabelTile, MaskSource, MemBudget};
@@ -322,6 +322,8 @@ pub struct MemStats {
     pub dirty_bytes: u64,
     pub cap_bytes: u64,
     pub open_stores: u32,
+    /// Bytes held by the undo histories (open and closed images).
+    pub history_bytes: u64,
 }
 
 /// Receives editor events (`name`, JSON payload); the app forwards them to
@@ -709,9 +711,9 @@ struct HostInner {
     /// One gate per key being opened, so concurrent opens of one key share a store.
     opening: Mutex<HashMap<StoreKey, Arc<Mutex<()>>>>,
     next_handle: AtomicU32,
-    /// Undo and redo per store key, for the app's lifetime (closing and
-    /// reopening an image keeps them while the mask file is unchanged).
-    histories: Mutex<HashMap<StoreKey, Arc<Mutex<History>>>>,
+    /// Undo and redo per store key (closing and reopening an image keeps
+    /// them while the mask file is unchanged and they fit [`HistoryCache`]).
+    histories: Mutex<HistoryCache<StoreKey>>,
     /// The next edit id (0 means "nothing changed").
     next_edit: AtomicU64,
     /// The time autosave runs on.
@@ -1066,15 +1068,16 @@ impl EditorHost {
     /// (the fingerprint `prepare` just reported) and started afresh otherwise:
     /// diffs of another file must never be applied.
     fn history_for(&self, key: &StoreKey, base: Option<Fingerprint>) -> Arc<Mutex<History>> {
-        let mut histories = self.0.histories.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = histories.get(key) {
-            if h.lock().unwrap_or_else(|e| e.into_inner()).base == base {
-                return Arc::clone(h);
-            }
+        self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).open(key, base)
+    }
+
+    /// The store of `key` is gone: its history is kept for a reopen only
+    /// while it fits ([`HistoryCache::close`]). Not if the key was opened again meanwhile.
+    fn retire_history(&self, key: &StoreKey) {
+        if self.stores().by_key.contains_key(key) {
+            return;
         }
-        let h = Arc::new(Mutex::new(History::new(base)));
-        histories.insert(key.clone(), Arc::clone(&h));
-        h
+        self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).close(key);
     }
 
     /// Apply an edit ([`EditOp`]). Refuses a store that may not be edited
@@ -1240,7 +1243,13 @@ impl EditorHost {
             return Err(EditorError::NotFound(format!("editor store {handle} was closed")));
         }
         let _batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let (result, segment) = run(&store, &mut history)?;
+        let (mut result, segment) = run(&store, &mut history)?;
+        if let Some(note) = history.take_trim_note() {
+            result.meta.message = Some(match result.meta.message.take() {
+                Some(m) => format!("{m}. {note}"),
+                None => note.to_string(),
+            });
+        }
         if result.meta.edit_id != 0 {
             // Under the history lock: journal records and save states follow
             // the edits' order, and the record is written before the edit returns.
@@ -1408,6 +1417,7 @@ impl EditorHost {
             stores.by_key.remove(&store.key);
         }
         drop(stores);
+        self.retire_history(&store.key);
         self.cancel_unfinished_pyramids(store);
         true
     }
@@ -1455,6 +1465,7 @@ impl EditorHost {
             stores.by_key.remove(&store.key);
         }
         drop(stores);
+        self.retire_history(&store.key);
         self.cancel_unfinished_pyramids(store);
         let mut abandoned = self.0.abandoned.lock().unwrap_or_else(|e| e.into_inner());
         abandoned.retain(|w| w.strong_count() > 0);
@@ -1548,6 +1559,7 @@ impl EditorHost {
             dirty_bytes: budget.dirty_bytes(),
             cap_bytes: budget.cap_bytes(),
             open_stores,
+            history_bytes: self.0.histories.lock().unwrap_or_else(|e| e.into_inner()).bytes() as u64,
         }
     }
 }

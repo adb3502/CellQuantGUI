@@ -351,7 +351,10 @@ fn over_tiles(store: &Store, bbox: [u32; 4], mut f: impl FnMut(&mut Region)) -> 
 /// Undo the last edit.
 pub(crate) fn undo(store: &Store, history: &mut History, edit_ids: &AtomicU64) -> Result<EditResult, EditorError> {
     store.end_stroke();
-    let Some(entry) = history.pop_undo() else { return Ok(nothing(store, history, "Nothing to undo")) };
+    let Some(entry) = history.pop_undo() else {
+        let message = history.nothing_to_undo();
+        return Ok(nothing(store, history, message));
+    };
     match replay(store, &entry, true) {
         Ok(mut applied) => {
             let label = entry.label.clone();

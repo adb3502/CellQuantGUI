@@ -150,6 +150,8 @@ export interface MemStats {
 	dirty_bytes: number;
 	cap_bytes: number;
 	open_stores: number;
+	/** Bytes held by the undo histories (open and closed images); older steps are let go past a budget. */
+	history_bytes: number;
 }
 
 /** Every editor failure, as Rust reports it. */
