@@ -507,8 +507,9 @@
 
 	/** A drawing tool's op: run it in turn, and mark the latency from its earliest input (`t0`). */
 	function runToolOp(op: EditOp, t0: number): Promise<void> {
-		if (!info || handle === null || refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
-		const h = handle;
+		// While the view unmounts, the tail of a stroke still goes to the image being left.
+		const h = handle ?? leavingHandle;
+		if (!info || h === null || refuseViewOnly(true) || refuseWhileOperating(true) || refuseInConflict()) return Promise.resolve();
 		return queueEdit(() => edit(h, op).then((r) => ({ r })), op.op, t0, op.op === 'brush');
 	}
 
@@ -525,7 +526,7 @@
 		failure = 'Could not edit'
 	): Promise<void> {
 		const gen = generation;
-		const h = handle!;
+		const h = (handle ?? leavingHandle)!;
 		const t: Record<string, number> = { input: t0, queued: performance.now() };
 		editsPending++;
 		editQueue = editQueue
@@ -558,7 +559,9 @@
 				requestDraw();
 			})
 			.catch((e) => {
-				if (gen !== generation) return;
+				// A failed edit is said even once the view has moved on (another
+				// image, or the editor left while it was queued): it is not in the mask.
+				if (gen !== generation && leavingHandle !== h) return;
 				const err = toEditorError(e);
 				showToast(err.kind === 'ViewOnly' ? `This mask is view-only — ${err.message}` : describe(err, failure), 'error');
 			})
@@ -729,6 +732,16 @@
 	export async function settle(): Promise<void> {
 		await tool?.idle();
 		await editQueue;
+	}
+
+	/** How long leaving the editor waits for queued edits before the image is closed anyway. */
+	const LEAVE_SETTLE_MS = 15_000;
+	/** The image being left while its last edits drain (the view is already gone). */
+	let leavingHandle: number | null = null;
+
+	/** `p`, or a resolved promise after `ms`, whichever comes first (a failure counts as done). */
+	function settleWithin(p: Promise<void>, ms: number): Promise<void> {
+		return Promise.race([p.catch(() => {}), new Promise<void>((r) => setTimeout(r, ms))]);
 	}
 
 	export function runAction(action: EditorAction, fromKey = false) {
@@ -1081,7 +1094,10 @@
 				? null
 				: createToolController(next, {
 						run: runToolOp,
-						endStroke: (id) => (handle === null ? Promise.resolve() : endStroke(handle, id)),
+						endStroke: (id) => {
+							const h = handle ?? leavingHandle;
+							return h === null ? Promise.resolve() : endStroke(h, id);
+						},
 						failed: (err) => showToast(toEditorError(err).message, 'error'),
 						selection: () => [...get(editor).selection],
 						radius: () => get(editor).brushRadius,
@@ -1247,13 +1263,25 @@
 
 	onDestroy(() => {
 		if (settleTimer !== null) clearTimeout(settleTimer);
+		// The editor is left (another workspace): the open stroke is closed as it
+		// is and, with every edit still queued, reaches Rust before the image is
+		// closed. Closing first could remove the store under them (final review M-ED3).
+		const h = handle;
+		leavingHandle = h;
+		tool?.cancel();
+		const flushed = h !== null ? settleWithin(settle(), LEAVE_SETTLE_MS) : Promise.resolve();
 		generation++;
 		const lastKey = openKey;
 		openKey = ''; // an open still in flight is superseded: its handle is closed when it lands
 		stopDprWatch();
-		const leaving = handle !== null ? leavingImage(handle, lastKey) : null;
-		if (handle !== null) closeImage(handle).catch(() => {});
-		if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+		const leaving = h !== null ? leavingImage(h, lastKey) : null;
+		if (h !== null) {
+			void flushed.then(() => {
+				closeImage(h).catch(() => {});
+				if (leavingHandle === h) leavingHandle = null;
+				if (leaving) void afterLeaving(leaving.handle, leaving.ref, leaving.cells, leaving.editable);
+			});
+		}
 		setCurrentImage(null);
 		handle = null;
 		unlistenCells?.();
@@ -1262,7 +1290,6 @@
 		resizer?.disconnect();
 		canvas?.removeEventListener('wheel', onWheel);
 		setIndexSink(null);
-		tool?.cancel();
 		tool = null;
 		renderer?.destroy();
 		renderer = null;

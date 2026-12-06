@@ -210,6 +210,7 @@ describe('EditorCanvas', () => {
 		expect(errors[0].textContent).toContain('The mask file changed on disk');
 		expect(get(editor).selection.size).toBe(0);
 		unmount(app);
+		await settle(); // closed once its queued edits are through
 		expect(core.closeImage).toHaveBeenCalledWith(3);
 	});
 
@@ -306,6 +307,58 @@ describe('EditorCanvas', () => {
 		press({ key: 'b', code: 'KeyB' });
 		expect(get(editor).tool).toBe('select');
 		unmount(app);
+	});
+
+	it('leaving the editor mid-stroke: the stroke’s tail and queued edits reach Rust before the image is closed', async () => {
+		// Final review M-ED3: the close went first, so a clean store could be removed under them.
+		core.openImage.mockResolvedValue(info(12));
+		const first = deferred<EditResult>();
+		core.edit.mockReturnValueOnce(first.promise).mockResolvedValue(noResult());
+		core.endStroke.mockResolvedValue(undefined);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		press({ key: 'b', code: 'KeyB' });
+		pointer(canvas, 'pointerdown', 100, 50);
+		pointer(canvas, 'pointermove', 110, 52);
+		pointer(canvas, 'pointermove', 120, 54);
+		await settle();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		unmount(app); // another workspace, mid-stroke, the first segment still in Rust
+		await settle();
+		expect(core.closeImage).not.toHaveBeenCalled();
+		first.resolve(noResult());
+		await settle();
+		const ops = core.edit.mock.calls.map((c) => c[1]);
+		expect(core.edit.mock.calls.every((c) => c[0] === 12)).toBe(true);
+		expect(ops).toHaveLength(2);
+		expect(ops[1].points).toEqual([[99.5, 49.5], [109.5, 51.5], [119.5, 53.5]]);
+		expect(core.endStroke).toHaveBeenCalledWith(12, ops[0].stroke_id);
+		expect(core.closeImage).toHaveBeenCalledWith(12);
+		const closedAt = core.closeImage.mock.invocationCallOrder[0];
+		expect(Math.max(...core.edit.mock.invocationCallOrder, ...core.endStroke.mock.invocationCallOrder)).toBeLessThan(closedAt);
+	});
+
+	it('an edit that fails after the editor was left is still said', async () => {
+		toasts.set([]);
+		core.openImage.mockResolvedValue(info(13));
+		let refuse!: (e: unknown) => void;
+		core.edit.mockReturnValueOnce(new Promise<EditResult>((_, reject) => (refuse = reject)));
+		core.endStroke.mockResolvedValue(undefined);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		const canvas = target.querySelector('canvas')!;
+		vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+		if (get(editor).tool !== 'brush') press({ key: 'b', code: 'KeyB' }); // B toggles; an earlier test may leave it in hand
+		pointer(canvas, 'pointerdown', 100, 50);
+		await settle();
+		expect(core.edit).toHaveBeenCalledTimes(1);
+		unmount(app);
+		refuse({ kind: 'Io', message: 'disk full' });
+		await settle();
+		expect(get(toasts).some((t) => t.message.includes('disk full'))).toBe(true);
+		expect(core.closeImage).toHaveBeenCalledWith(13);
 	});
 
 	describe('a brush stroke whose press is lost ends there, its end sent once, and nothing paints on hover', () => {
