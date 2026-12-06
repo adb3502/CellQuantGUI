@@ -299,13 +299,15 @@ def dunnett_vs_reference(groups, ref: int) -> list[dict]:
     for i in others:
         se = math.sqrt(s2 * (1 / n[i] + 1 / n[ref]))
         t = (gs[i].mean() - gs[ref].mean()) / se if se > 0 else float("nan")
-        p = 1.0 - dunnett_cdf(abs(t), lam, nu) if math.isfinite(t) else float("nan")
-        if math.isfinite(p):
+        p = float("nan")
+        if math.isfinite(t):
             # The adjusted P lies between the single comparison's P and k - 1 times it. 1 - CDF
-            # loses its digits below about 1e-12; there the Bonferroni bound (exact to within the
-            # factor k - 1, and conservative) is reported instead of a meaningless 0.
+            # settles at the quadrature's error floor (about 1e-12) in the far tail, so it is
+            # judged on the single P: below 1e-10 the Bonferroni bound (exact to within the
+            # factor k - 1, and conservative) is reported instead of that artefact.
             single = float(2.0 * ss.t.sf(abs(t), nu))
-            p = min(1.0, len(others) * single) if p < 1e-12 else min(max(p, single), 1.0)
+            bound = len(others) * single
+            p = min(1.0, bound) if bound < 1e-10 else min(max(1.0 - dunnett_cdf(abs(t), lam, nu), single), 1.0)
         rows.append({"index": i, "statistic_name": "t", "statistic": float(t), "df": nu,
                      "p": None, "p_adjusted": float(p) if math.isfinite(p) else None})
     return rows

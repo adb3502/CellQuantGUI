@@ -219,6 +219,20 @@ def test_dunnett_never_reports_zero_and_stays_within_its_bounds():
         assert single * (1 - 1e-9) <= d["p_adjusted"] <= 3 * single * (1 + 1e-9)
 
 
+def test_dunnett_far_tail_reports_the_bonferroni_bound_not_the_quadrature_floor():
+    """With very large t, 1 - CDF settles at the quadrature's error floor (about 1.2e-12, the
+    same for every comparison). Below 1e-10 the Bonferroni bound from the single P is used."""
+    r = np.random.default_rng(31)
+    gs = [r.normal(0, 1, 2000), r.normal(0.5, 1, 2000), r.normal(0.6, 1, 2000)]
+    rows = dunnett_vs_reference(gs, 0)
+    nu = sum(g.size for g in gs) - len(gs)
+    s2 = sum(((g - g.mean()) ** 2).sum() for g in gs) / nu
+    for d, g in zip(rows, gs[1:]):
+        t = (g.mean() - gs[0].mean()) / math.sqrt(s2 * (1 / g.size + 1 / gs[0].size))
+        assert close(d["p_adjusted"], min(1.0, 2 * 2 * ss.t.sf(abs(t), nu)))
+    assert rows[0]["p_adjusted"] != rows[1]["p_adjusted"]
+
+
 def test_dunnett_published_critical_values():
     # Dunnett (1964) two-sided 5% critical values for equal n and infinite df: 2.21 (2 treatments),
     # 2.35 (3), 2.44 (4); tables give them to 2 decimals.
