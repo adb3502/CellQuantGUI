@@ -1,4 +1,10 @@
-"""Image previews: the rendered channel, its size, and the thumbnail."""
+"""Image previews: the rendered channel, its size, and the thumbnail.
+
+The routes that read or render whole images are plain ``def`` routes, so
+FastAPI runs them in its threadpool: as ``async`` routes they ran on the
+event loop, and the preview of a 16k image (about 15 s) held up every other
+request, the editor's prepare included.
+"""
 
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
@@ -22,7 +28,7 @@ def _resolve_image_path(session, condition: str, base_name: str, channel: str) -
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/render")
-async def render_preview(
+def render_preview(
     session_id: str,
     condition: str,
     base_name: str,
@@ -37,10 +43,10 @@ async def render_preview(
     size=0: full native resolution, lossless.
     color: optional hex color for false-color LUT rendering.
     """
-    return await _render_preview_impl(session_id, condition, base_name, channel, size, color)
+    return _render_preview_impl(session_id, condition, base_name, channel, size, color)
 
 
-async def _render_preview_impl(
+def _render_preview_impl(
     session_id: str,
     condition: str,
     base_name: str,
@@ -70,7 +76,7 @@ async def _render_preview_impl(
 
 
 @router.get("/{session_id}/{condition}/{base_name}/{channel}/metadata")
-async def get_image_metadata(
+def get_image_metadata(
     session_id: str, condition: str, base_name: str, channel: str
 ):
     """Get image dimensions and metadata.
@@ -109,7 +115,7 @@ def _stored_dtype(path: Path) -> str:
 
 # Keep legacy thumbnail routes for backward compatibility
 @router.get("/{session_id}/{condition}/{base_name}/thumbnail")
-async def get_thumbnail(session_id: str, condition: str, base_name: str):
+def get_thumbnail(session_id: str, condition: str, base_name: str):
     """Legacy: redirect to render endpoint using first channel."""
     session = get_session(session_id)
     cond_data = session.conditions.get(condition, {})
@@ -117,4 +123,4 @@ async def get_thumbnail(session_id: str, condition: str, base_name: str):
     if not channels_data:
         raise HTTPException(404, "Image set not found")
     first_channel = next(iter(channels_data.keys()))
-    return await _render_preview_impl(session_id, condition, base_name, first_channel, size=512)
+    return _render_preview_impl(session_id, condition, base_name, first_channel, size=512)

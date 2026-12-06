@@ -781,6 +781,8 @@ NO_SESSION_ROUTES = {
     ("POST", "/api/v1/ai/proposals/{proposal_id}/outcome"),
     # Copies the bundled sample into a folder the person chose; no project is open yet.
     ("POST", "/api/v1/samples/copy"),
+    # Stops a pyramid build in the per-user cache: writes nothing in any project.
+    ("POST", "/api/v1/editor/pyramids/cancel"),
 }
 # Routes allowed on a read-only session.
 EXEMPT_ROUTES = {

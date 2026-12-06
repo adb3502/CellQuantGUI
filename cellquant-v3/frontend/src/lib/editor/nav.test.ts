@@ -56,8 +56,8 @@ const info = (handle: number, over: Partial<OpenInfo> = {}): OpenInfo => ({
 	tile: 512,
 	levels: 2,
 	channels: [
-		{ name: 'w1', dtype: 'u16', display_min: 10, display_max: 100, plane_min: 0, plane_max: 200 },
-		{ name: 'w2', dtype: 'u16', display_min: 20, display_max: 200, plane_min: 0, plane_max: 300 }
+		{ name: 'w1', dtype: 'u16', display_min: 10, display_max: 100, plane_min: 0, plane_max: 200, ready_from: 0 },
+		{ name: 'w2', dtype: 'u16', display_min: 20, display_max: 200, plane_min: 0, plane_max: 300, ready_from: 0 }
 	],
 	editable: false,
 	view_only_reason: null,
@@ -270,8 +270,8 @@ describe('display', () => {
 		prev.channels[1] = { ...prev.channels[1], min: 5, max: 6 }; // set by hand
 		const b = info(2, {
 			channels: [
-				{ name: 'w2', dtype: 'u16', display_min: 30, display_max: 300, plane_min: 0, plane_max: 400 },
-				{ name: 'w1', dtype: 'u16', display_min: 11, display_max: 111, plane_min: 0, plane_max: 222 }
+				{ name: 'w2', dtype: 'u16', display_min: 30, display_max: 300, plane_min: 0, plane_max: 400, ready_from: 0 },
+				{ name: 'w1', dtype: 'u16', display_min: 11, display_max: 111, plane_min: 0, plane_max: 222, ready_from: 0 }
 			]
 		});
 		const d = carryDisplay(prev, a, b);

@@ -16,6 +16,7 @@ const core = vi.hoisted(() => ({
 	closeImage: vi.fn(),
 	memStats: vi.fn(),
 	onCellsReady: vi.fn(),
+	onPyramidProgress: vi.fn(),
 	onJournalEvent: vi.fn(),
 	edit: vi.fn(),
 	undo: vi.fn(),
@@ -83,7 +84,7 @@ const info = (handle: number): OpenInfo => ({
 	height: 300,
 	tile: 512,
 	levels: 1,
-	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20 }],
+	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 0 }],
 	editable: true,
 	view_only_reason: null,
 	available_kinds: ['cell'],
@@ -116,6 +117,7 @@ beforeEach(() => {
 	core.getCells.mockResolvedValue({ ready: false, max_id: 0, cells: [], error: null });
 	core.closeImage.mockResolvedValue(undefined);
 	core.onCellsReady.mockResolvedValue(() => {});
+	core.onPyramidProgress.mockResolvedValue(() => {});
 	core.onJournalEvent.mockResolvedValue(() => {});
 	vi.stubGlobal(
 		'ResizeObserver',
@@ -739,5 +741,70 @@ describe('EditorCanvas', () => {
 			unmount(app);
 		});
 	});
+
+	it('opens a large image on its coarse levels, asks for finer channel tiles as they land, and says how far it is', async () => {
+		let progress: ((e: import('$lib/editor/protocol').PyramidEvent) => void) | null = null;
+		core.onPyramidProgress.mockImplementation(async (cb: typeof progress) => {
+			progress = cb;
+			return () => {};
+		});
+		const big: OpenInfo = {
+			...info(21),
+			width: 1300,
+			height: 700,
+			levels: 3,
+			channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 2 }]
+		};
+		core.openImage.mockResolvedValue(big);
+		// Every tile asked for arrives (tiny), so the view moves on to the next ones.
+		core.fetchTiles.mockImplementation(async (_h: number, reqs: { layer: number; level: number; tx: number; ty: number }[]) => ({
+			tiles: reqs.map((r) => ({ ...r, w: 1, h: 1, apron: r.layer === 0 ? 1 : 0, data: r.layer === 0 ? new Uint32Array(9) : new Uint16Array(1) })),
+			newIndices: []
+		}));
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		await new Promise((r) => setTimeout(r, 200)); // past the fit's zoom settling: the view's own level
+		await settle();
+		const asked = () => core.fetchTiles.mock.calls.flatMap((c) => c[1] as { layer: number; level: number }[]);
+		expect(asked().some((r) => r.layer === 0 && r.level < 2)).toBe(true);
+		expect(asked().filter((r) => r.layer === 1).every((r) => r.level === 2)).toBe(true);
+		expect(get(editor).preparing).toBe(0);
+
+		progress!({ handle: 21, ready_from: [2], percent: 40, complete: false, error: null });
+		await settle();
+		expect(get(editor).preparing).toBe(40);
+		core.fetchTiles.mockClear();
+		progress!({ handle: 99, ready_from: [0], percent: 100, complete: true, error: null }); // another store's
+		progress!({ handle: 21, ready_from: [0], percent: 100, complete: true, error: null });
+		await settle();
+		await new Promise((r) => setTimeout(r, 50));
+		await settle();
+		expect(get(editor).preparing).toBeNull();
+		expect(asked().some((r) => r.layer === 1 && r.level < 2)).toBe(true);
+		unmount(app);
+	});
+
+	it('a pyramid event that lands before the open answers is applied when it does', async () => {
+		let progress: ((e: import('$lib/editor/protocol').PyramidEvent) => void) | null = null;
+		core.onPyramidProgress.mockImplementation(async (cb: typeof progress) => {
+			progress = cb;
+			return () => {};
+		});
+		const pending = deferred<OpenInfo>();
+		core.openImage.mockReturnValue(pending.promise);
+		const app = mount(EditorCanvas, { target, props });
+		await settle();
+		progress!({ handle: 31, ready_from: [0], percent: 100, complete: true, error: null });
+		pending.resolve({
+			...info(31),
+			channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 1 }]
+		});
+		await settle();
+		expect(get(editor).handle).toBe(31);
+		expect(get(editor).preparing).toBeNull();
+		unmount(app);
+	});
 });
+
+
 

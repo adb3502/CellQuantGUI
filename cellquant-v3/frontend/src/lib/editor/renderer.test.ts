@@ -46,7 +46,7 @@ const info: OpenInfo = {
 	height: 100,
 	tile: 512,
 	levels: 1,
-	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20 }],
+	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 0 }],
 	editable: true,
 	view_only_reason: null,
 	available_kinds: ['cell'],

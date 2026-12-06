@@ -48,6 +48,13 @@ export interface EditorState {
 	viewOnly: string | null;
 	/** The Mask-menu operation running on this image, if one is; its edit actions are off meanwhile. */
 	opRunning: string | null;
+	/**
+	 * How far the image's pyramid is built (percent), while its fine levels are still being written;
+	 * null once complete. Editing does not wait for it: edits work on the labels, not the image.
+	 */
+	preparing: number | null;
+	/** The engine stopped building the image's pyramid: what it has is shown. */
+	preparingError: string | null;
 }
 
 function empty(): EditorState {
@@ -65,8 +72,15 @@ function empty(): EditorState {
 		flags: new Set(),
 		onlyFlagged: false,
 		viewOnly: null,
-		opRunning: null
+		opRunning: null,
+		preparing: null,
+		preparingError: null
 	};
+}
+
+/** The toolbar's line while an image's fine levels are still being built. */
+export function preparingLabel(percent: number): string {
+	return `Preparing image… ${Math.max(0, Math.min(99, Math.floor(percent)))}%`;
 }
 
 export const editor = writable<EditorState>(empty());
@@ -112,6 +126,7 @@ export function setOpened(info: OpenInfo): void {
 		info,
 		display: defaultDisplay(info),
 		cellsReady: info.cells_ready,
+		preparing: info.channels.some((c) => c.ready_from > 0) ? 0 : null,
 		viewOnly: !info.editable && !info.preview ? (info.view_only_reason ?? 'this mask cannot be edited') : null
 	});
 }

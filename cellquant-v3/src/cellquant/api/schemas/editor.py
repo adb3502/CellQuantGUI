@@ -15,6 +15,23 @@ class EditorChannel(BaseModel):
     display_max: float
     plane_min: float
     plane_max: float
+    # The finest pyramid level already written; > 0 while the finer ones are still being built
+    # (follow GET /editor/pyramids/progress).
+    ready_from: int = 0
+
+
+class PyramidDirs(BaseModel):
+    dirs: List[str]
+
+
+class PyramidProgress(BaseModel):
+    dir: str
+    ready_from: Optional[int] = None
+    done_bytes: int
+    total_bytes: int
+    complete: bool
+    cancelled: bool
+    error: Optional[str] = None
 
 
 class MaskFingerprint(BaseModel):

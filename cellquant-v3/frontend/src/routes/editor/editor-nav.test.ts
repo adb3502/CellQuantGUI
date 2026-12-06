@@ -24,6 +24,7 @@ const core = vi.hoisted(() => ({
 	closeAll: vi.fn(),
 	memStats: vi.fn(),
 	onCellsReady: vi.fn(),
+	onPyramidProgress: vi.fn(),
 	onJournalEvent: vi.fn(),
 	edit: vi.fn(),
 	undo: vi.fn(),
@@ -93,7 +94,7 @@ const info = (preview: boolean): OpenInfo => ({
 	height: 300,
 	tile: 512,
 	levels: 1,
-	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20 }],
+	channels: [{ name: 'w1', dtype: 'u16', display_min: 0, display_max: 10, plane_min: 0, plane_max: 20, ready_from: 0 }],
 	editable: !preview,
 	view_only_reason: null,
 	available_kinds: ['cell'],
@@ -133,6 +134,7 @@ beforeEach(() => {
 		patches: []
 	});
 	core.onCellsReady.mockResolvedValue(() => {});
+	core.onPyramidProgress.mockResolvedValue(() => {});
 	core.onJournalEvent.mockResolvedValue(() => {});
 	api.getCellFlags.mockResolvedValue({ quantified: true, stale: false, flags: {}, project_quantified: true });
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

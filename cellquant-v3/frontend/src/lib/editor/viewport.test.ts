@@ -14,6 +14,7 @@ import {
 	screenToImage,
 	visibleTiles,
 	zoomAt,
+	limitToReady,
 	type Viewport
 } from './viewport';
 import type { TileReq } from './protocol';
@@ -176,5 +177,33 @@ describe('takeBatches', () => {
 
 	it('a request larger than the limit goes alone', () => {
 		expect(takeBatches([5, 1, 1], size, 3, 9)).toEqual([[5], [1, 1]]);
+	});
+});
+
+describe('limitToReady', () => {
+	it('asks for a channel at the finest level built so far, once per covering tile; labels as asked', () => {
+		const needed = [
+			{ layer: 1, level: 3, tx: 0, ty: 0 },
+			{ layer: 0, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 4, ty: 3 },
+			{ layer: 2, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 0, tx: 9, ty: 2 }
+		];
+		expect(limitToReady(needed, [2, 0])).toEqual([
+			{ layer: 1, level: 3, tx: 0, ty: 0 },
+			{ layer: 0, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 2, tx: 1, ty: 0 },
+			{ layer: 2, level: 0, tx: 5, ty: 2 },
+			{ layer: 1, level: 2, tx: 2, ty: 0 }
+		]);
+	});
+
+	it('changes nothing once every level is built (or for a channel it knows nothing of)', () => {
+		const needed = [
+			{ layer: 1, level: 0, tx: 1, ty: 1 },
+			{ layer: 3, level: 0, tx: 1, ty: 1 }
+		];
+		expect(limitToReady(needed, [0])).toEqual(needed);
 	});
 });

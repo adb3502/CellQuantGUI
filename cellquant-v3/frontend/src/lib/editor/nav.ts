@@ -13,7 +13,7 @@ import { defaultDisplay, MAX_VISIBLE_CHANNELS, type DisplaySettings } from './di
 import { isTypingTarget } from './keys';
 import { parseEditorQuery, resolveDeepLink, type EditorKind, type ProjectConditions } from './kinds';
 import type { CellStat, MaskKind, OpenInfo, Tile, TileReq } from './protocol';
-import { centreOnBox, fit, tilesForView, type Viewport } from './viewport';
+import { centreOnBox, fit, limitToReady, tilesForView, type Viewport } from './viewport';
 
 // ── cells ──────────────────────────────────────────────────
 
@@ -508,7 +508,8 @@ function fitTiles(info: OpenInfo, ctx: PreloadContext): TileReq[] {
 	const display = carryDisplay(ctx.display, ctx.info, info);
 	const layers = [0];
 	display.channels.forEach((c, i) => c.visible && layers.push(1 + i));
-	return tilesForView(v, info, layers, 0);
+	// A pyramid still being built: only the levels written so far.
+	return limitToReady(tilesForView(v, info, layers, 0), info.channels.map((c) => c.ready_from));
 }
 
 /**

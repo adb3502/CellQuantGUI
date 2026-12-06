@@ -7,7 +7,7 @@
 	import { CircleMinus, CirclePlus, Eye, EyeOff, Maximize, Merge, Layers, Redo2, Trash2, Undo2 } from 'lucide-svelte';
 	import type { EditorAction } from '$lib/editor/keys';
 	import type { MenuOp } from '$lib/editor/protocol';
-	import { conflictReason, editBlockedReason, editor, saveStates } from '$lib/editor/state';
+	import { conflictReason, editBlockedReason, editor, preparingLabel, saveStates } from '$lib/editor/state';
 	import MaskMenu from './MaskMenu.svelte';
 	import ImageJMenu from './ImageJMenu.svelte';
 	import type { ImportPreview } from '$lib/editor/core';
@@ -127,6 +127,11 @@
 	</button>
 
 	<div class="status">
+		{#if $editor.preparing !== null}
+			<span role="status" data-testid="editor-preparing">{preparingLabel($editor.preparing)}</span>
+		{:else if $editor.preparingError}
+			<span class="scan-error" role="status" title={$editor.preparingError}>Image detail incomplete</span>
+		{/if}
 		{#if blocked}
 			<span class:scan-error={$editor.cells?.error} role="status">{blocked}</span>
 		{:else if $editor.cells}

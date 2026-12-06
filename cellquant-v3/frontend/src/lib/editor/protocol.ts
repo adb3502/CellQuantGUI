@@ -24,6 +24,8 @@ export interface ChannelInfo {
 	/** The finite min and max of the level-0 plane (0 and 1 when no pixel is finite). */
 	plane_min: number;
 	plane_max: number;
+	/** The finest pyramid level that can be read now; 0 once the image's pyramid is complete. */
+	ready_from: number;
 }
 
 export interface OpenInfo {
@@ -79,6 +81,17 @@ export interface CellsInfo {
 	max_id: number;
 	cells: CellStat[];
 	error: EditorErrorInfo | null;
+}
+
+/** Payload of the `editor://pyramid` event: the image's pyramid is still being built, coarse levels first. */
+export interface PyramidEvent {
+	handle: number;
+	/** Per channel, the finest level that can be read now. */
+	ready_from: number[];
+	percent: number;
+	complete: boolean;
+	/** The engine stopped building (the image shows the levels it has). */
+	error: string | null;
 }
 
 /** Payload of the `editor://cells` event. */

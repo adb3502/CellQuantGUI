@@ -114,6 +114,11 @@ export function markPress(e: Record<string, number | string | boolean>): void {
 }
 
 /** Every visible tile at the target level has been drawn for the current image. */
+/** A moment of the open (perf mode): `ms` is `performance.now()` then. */
+export function markAt(name: string): void {
+	record()?.marks.push({ name, ms: performance.now() });
+}
+
 export function markTilesComplete(): void {
 	record()?.marks.push({ name: 'tiles-complete', ms: performance.now() });
 }

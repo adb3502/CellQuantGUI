@@ -40,7 +40,7 @@ async def get_mask_stats(session_id: str, condition: str, base_name: str):
 
 
 @router.get("/{session_id}/{condition}/{base_name}/render")
-async def render_mask_overlay(
+def render_mask_overlay(
     session_id: str,
     condition: str,
     base_name: str,
@@ -117,10 +117,11 @@ async def render_mask_overlay(
         pil_img = Image.fromarray(overlay, mode="RGB")
         if max(pil_img.size) > size:
             pil_img.thumbnail((size, size), Image.LANCZOS)
+        from cellquant.tiles.thumbnail import save_atomically
         if style == "outline":
-            pil_img.save(cache_path, "PNG")
+            save_atomically(pil_img, cache_path, "PNG")
         else:
-            pil_img.save(cache_path, "JPEG", quality=90)
+            save_atomically(pil_img, cache_path, "JPEG", quality=90)
 
     media_type = "image/png" if style == "outline" else "image/jpeg"
     return FileResponse(

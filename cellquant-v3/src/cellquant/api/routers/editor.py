@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from cellquant.api.dependencies import get_session
 from cellquant.api.launch_token import launch_gate_active
 from cellquant.api.schemas.editor import CommitRequest, CommitResponse, OpRequest, OpResponse, PrepareResponse
-from cellquant.api.schemas.editor import CellFlagsResponse
+from cellquant.api.schemas.editor import CellFlagsResponse, PyramidDirs, PyramidProgress
 from cellquant.api.schemas.editor import (IMPORT_LIST_MAX, ImportRoisRequest, ImportRoisResponse, RoisetRequest,
                                           RoisetResponse)
 from cellquant.api.schemas.editor import EditsUnknownCleared, StaleResponse
@@ -29,6 +29,7 @@ from cellquant.editor import commit as commit_mod
 from cellquant.editor import ops as ops_mod
 from cellquant.editor import sources
 from cellquant.editor import flags as flags_mod
+from cellquant.editor import pyramid as pyramid_mod
 from cellquant.editor import state as editor_state
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,19 @@ def desktop_only() -> None:
 
 
 router = APIRouter(prefix="/editor", tags=["editor"], dependencies=[Depends(desktop_only)])
+
+
+@router.get("/pyramids/progress", response_model=list[PyramidProgress])
+def pyramid_progress(dirs: list[str] = Query(...)):
+    """How far the background builds of these pyramid folders (from prepare) are."""
+    return pyramid_mod.build_progress(dirs)
+
+
+@router.post("/pyramids/cancel")
+def cancel_pyramids(body: PyramidDirs):
+    """Stop building these pyramid folders (the image was closed) and wait for the builds to end.
+    Whole levels already written stay; the next open writes only what is missing."""
+    return {"cancelled": pyramid_mod.cancel_builds(body.dirs)}
 
 
 @router.get("/{session_id}/prepare", response_model=PrepareResponse)

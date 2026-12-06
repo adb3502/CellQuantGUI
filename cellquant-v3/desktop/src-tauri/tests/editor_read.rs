@@ -862,6 +862,7 @@ fn open_reads_channels_and_missing_mask_is_empty() {
         display_max: 3260.0,
         plane_min: 0.0,
         plane_max: 3396.0,
+        ready_from: 0,
     }];
     let (host, _) = host_with(fake(move |_| Ok(p.clone())), 1 << 30);
     let info = host.open(request("A1", MaskKind::Cell, false)).unwrap();

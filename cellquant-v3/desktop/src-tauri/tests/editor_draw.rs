@@ -425,6 +425,7 @@ impl Dataset {
             display_max: 1000.0,
             plane_min: 0.0,
             plane_max: 1000.0,
+            ready_from: 0,
         });
         self
     }
