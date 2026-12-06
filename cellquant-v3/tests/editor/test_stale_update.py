@@ -197,6 +197,21 @@ def test_a_run_from_before_the_record_kept_settings_is_never_guessed(quantified)
     assert r.status_code == 409 and "Quantification page" in r.json()["detail"]
 
 
+def test_results_from_a_run_the_record_lost_are_never_replaced_with_older_settings(quantified):
+    """The run record is best effort. If the latest run's entry was lost, the results (and the
+    frame manifest) belong to a run the record does not know; an update must not silently
+    recompute everything with the previous run's settings."""
+    client, sid, out = quantified
+    mpath = out / "results" / "per_image" / "manifest.json"
+    m = json.loads(mpath.read_text(encoding="utf-8"))
+    m["params_sha"] = "0" * 64  # written by a run whose record entry was lost
+    mpath.write_text(json.dumps(m), encoding="utf-8")
+    commit_edit(client, sid, out, "c1", "A1", without(make_mask(), 2))
+    assert stale(client, sid)["ctcf_update"] == "unavailable"
+    r = client.post(f"{API}/quantification/update", json={"session_id": sid})
+    assert r.status_code == 409 and "Quantification page" in r.json()["detail"]
+
+
 def test_nothing_stale_is_409(quantified):
     client, sid, _ = quantified
     r = client.post(f"{API}/quantification/update", json={"session_id": sid})

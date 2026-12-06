@@ -708,6 +708,24 @@ def test_jc1_removals_count_in_n_measured(tmp_path, monkeypatch):
     assert was_quantified(out, "jc1 cond", "well A1")["n_measured"] == 2
 
 
+def test_outlier_flags_use_only_the_cells_jc1_keeps(tmp_path, monkeypatch):
+    """The per-condition median/MAD behind the outlier flags must come from the cells that stay
+    in the table, so JC-1 removes its cells first."""
+    from cellquant.core.quantification import outliers
+
+    seen = []
+    real = outliers.flag_outliers_in_dataframe
+    monkeypatch.setattr(outliers, "flag_outliers_in_dataframe",
+                        lambda df, **kw: seen.append(sorted(df.CellID)) or real(df, **kw))
+    conditions, masks = _jc1_experiment(tmp_path / "jc1 data")
+    body = {**syn.LEGACY_QUANT_PAGE_REQUEST, "marker_suffixes": ["red", "green"],
+            "marker_names": ["Red", "Green"], "manual_background_value": 100.0,
+            "jc1": {"red_marker": "Red", "green_marker": "Green", "min_area": 50, "require_positive": True}}
+    df = syn.run_quant(conditions, tmp_path / "out", body, masks)
+    assert seen == [[1, 2]]
+    assert sorted(df.CellID) == [1, 2] and any(c.startswith("is_outlier_") for c in df.columns)
+
+
 @pytest.mark.parametrize("content", ["", "{", '{"runs": [{"kind": "quantif', "[]", '{"runs": 3}',
                                      '{"runs": [{"kind": "quantification", "images": {"a/b": 5}}]}'])
 def test_was_quantified_never_raises_on_a_bad_file(tmp_path, content):

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resetRunState } from '$lib/runState';
 	import '../app.css';
 	import '$lib/ui/fonts';
 	import { page } from '$app/stores';
@@ -108,6 +109,7 @@
 				experimentPath.set(null);
 				conditions.set([]);
 				detection.set(null);
+				resetRunState();
 			},
 			signOut: async () => {
 				const r = await signOut();

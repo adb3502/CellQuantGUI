@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { resetRunState } from '$lib/runState';
 	import { goto } from '$app/navigation';
 	import { ArrowRight, FolderOpen, RefreshCw, X } from 'lucide-svelte';
 	import { scanExperiment, configureChannels, setOutputPath, renderUrl, browseFolder, saveChannelRoles, loadChannelRoles, getImageMetadata } from '$api/client';
@@ -215,6 +216,8 @@
 			const folderName = folderPath.replace(/.*[\\/]/, '');
 			const defaultOutput = folderPath.replace(/[\\/][^\\/]+$/, '') + '/' + folderName + '_output';
 			const result = await scanExperiment(folderPath, defaultOutput);
+			// The previous experiment's runs must not show as this one's.
+			resetRunState();
 			$sessionId = result.session_id;
 			$conditions = result.conditions;
 			$detection = result.detection ?? null;

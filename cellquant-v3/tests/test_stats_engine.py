@@ -219,6 +219,20 @@ def test_dunnett_never_reports_zero_and_stays_within_its_bounds():
         assert single * (1 - 1e-9) <= d["p_adjusted"] <= 3 * single * (1 + 1e-9)
 
 
+def test_dunnett_far_tail_reports_the_bonferroni_bound_not_the_quadrature_floor():
+    """With very large t, 1 - CDF settles at the quadrature's error floor (about 1.2e-12, the
+    same for every comparison). Below 1e-10 the Bonferroni bound from the single P is used."""
+    r = np.random.default_rng(31)
+    gs = [r.normal(0, 1, 2000), r.normal(0.5, 1, 2000), r.normal(0.6, 1, 2000)]
+    rows = dunnett_vs_reference(gs, 0)
+    nu = sum(g.size for g in gs) - len(gs)
+    s2 = sum(((g - g.mean()) ** 2).sum() for g in gs) / nu
+    for d, g in zip(rows, gs[1:]):
+        t = (g.mean() - gs[0].mean()) / math.sqrt(s2 * (1 / g.size + 1 / gs[0].size))
+        assert close(d["p_adjusted"], min(1.0, 2 * 2 * ss.t.sf(abs(t), nu)))
+    assert rows[0]["p_adjusted"] != rows[1]["p_adjusted"]
+
+
 def test_dunnett_published_critical_values():
     # Dunnett (1964) two-sided 5% critical values for equal n and infinite df: 2.21 (2 treatments),
     # 2.35 (3), 2.44 (4); tables give them to 2 decimals.
@@ -336,6 +350,39 @@ def test_compare_conditions_every_level_against_direct_calls(k):
     assert "pseudoreplication" in res["caution"] and not res["has_replicates"]
 
 
+def test_welch_anova_is_followed_by_holm_adjusted_welch_t_tests():
+    """After Welch's ANOVA each condition is compared with the reference by Welch's t test,
+    Holm-adjusted over the k - 1 comparisons: both steps allow unequal variances."""
+    names = ["DMSO", "A", "B", "C"]
+    df = synthetic(names, 4, 12, seed=21)
+    res = run(df, order=names, reference="DMSO")["levels"]["fields"]["parametric"]
+    fields = {c: df[df.Condition == c].groupby("ImageSet", sort=False)["X_CTCF"].median().to_numpy() for c in names}
+    raw = [ss.ttest_ind(fields[c], fields["DMSO"], equal_var=False).pvalue for c in names[1:]]
+    assert res["omnibus"]["test"] == "Welch's ANOVA"
+    assert res["pairwise_test"] == "Welch's t tests against DMSO, Holm-adjusted"
+    assert res["adjustment"] == "Holm"
+    for c, p, pa in zip(res["comparisons"], raw, adjust_pvalues(raw, "holm")):
+        assert c["test"] == "Welch's t test" and c["adjustment"] == "Holm"
+        assert close(c["p"], p) and close(c["p_adjusted"], pa)
+        assert c["effect_name"] == "Hedges' g"
+
+
+def test_welch_comparisons_keep_familywise_error_near_5_percent_with_unequal_variances():
+    """All true means equal; the reference and C have 12 fields with SD 1, B has 3 fields with
+    SD 4. Pooled-variance Dunnett gave a familywise error of about 0.37 here; Welch t tests with
+    Holm must stay near the nominal 5 %."""
+    from cellquant.core.stats.compare import level_result
+
+    r = np.random.default_rng(2026)
+    runs, hits = 3000, 0
+    for _ in range(runs):
+        g = {"R": r.normal(0, 1, 12), "B": r.normal(0, 4, 3), "C": r.normal(0, 1, 12)}
+        res = level_result(g, ["R", "B", "C"], "R", "parametric", "bonferroni", "fields")
+        hits += any(c["p_adjusted"] is not None and c["p_adjusted"] < 0.05 for c in res["comparisons"])
+    fwer = hits / runs
+    assert 0.025 < fwer < 0.07, fwer
+
+
 def test_tiny_field_counts_say_what_cannot_be_done():
     df = synthetic(["DMSO", "A"], 3, 10, seed=3)
     f = run(df, order=["DMSO", "A"], reference="DMSO")["levels"]["fields"]["nonparametric"]
@@ -352,6 +399,39 @@ def test_no_reference_gives_the_omnibus_only():
     res = run(df, order=["DMSO", "A", "B"], reference=None)["levels"]["cells"]["nonparametric"]
     assert res["omnibus"]["p"] is not None and res["comparisons"] == []
     assert any("No reference" in n for n in res["notes"])
+
+
+@pytest.mark.parametrize("k", [3, 4])
+def test_a_reference_with_too_few_fields_is_never_replaced(k):
+    """Ctrl has one field: at the field level nothing is compared, whatever is left, and the
+    note says why. Two conditions left must not become "C vs B"."""
+    names = ["Ctrl", "B", "C", "D"][:k]
+    df = synthetic(names, 3, 10, seed=8)
+    df = df[~((df.Condition == "Ctrl") & (df.ImageSet != "s1"))]
+    res = run(df, order=names, reference="Ctrl")
+    for fam in ("nonparametric", "parametric"):
+        f = res["levels"]["fields"][fam]
+        assert f["comparisons"] == [], (k, fam)
+        assert f["notes"][-1] == "The reference, Ctrl, has fewer than 2 fields, so nothing is compared with it at this level."
+        assert f["available"] == (k > 3)  # with two conditions left there is no omnibus test to run
+    assert [c["reference"] for c in res["levels"]["cells"]["nonparametric"]["comparisons"]] == ["Ctrl"] * (k - 1)
+
+
+def test_two_conditions_without_a_reference_say_which_one_is_used():
+    df = synthetic(["DMSO", "A"], 3, 10, seed=9)
+    f = run(df, order=["DMSO", "A"], reference=None)["levels"]["cells"]["parametric"]
+    assert [(c["condition"], c["reference"]) for c in f["comparisons"]] == [("A", "DMSO")]
+    assert "No reference condition is chosen, so DMSO is used as the reference." in f["notes"]
+
+
+@pytest.mark.parametrize("names", [["DMSO", "A"], ["DMSO", "A", "B"]])
+def test_a_reference_that_is_not_a_condition_is_named_as_such(names):
+    df = synthetic(names, 3, 10, seed=10)
+    res = run(df, order=names, reference="DSMO")
+    for level in ("cells", "fields"):
+        f = res["levels"][level]["nonparametric"]
+        assert f["comparisons"] == []
+        assert f["notes"][-1] == "The reference, DSMO, is not one of the conditions here, so nothing is compared with it."
 
 
 def test_field_means_and_holm():
@@ -386,6 +466,30 @@ def test_tables_for_csv_and_excel():
     assert "pseudoreplication" in " ".join(cells["Notes"].dropna())
     csv = statistics_csv_frame([("X_CTCF", res)])
     assert csv["Table"].tolist().count(SUMMARY_SHEET) == 3 and str(csv["Cells (n)"].dtype) == "Int64"
+
+
+def test_p_values_that_underflow_are_never_exported_as_zero():
+    """3 conditions x 4 fields x 500 cells, means 100/200/300, SD 10: the cell-level P values
+    underflow to 0 in scipy. The tables write the bound instead: numeric 1e-300 (an upper bound,
+    so sorting and -log10 still work) and "< 1e-300" in the "as reported" text column."""
+    r = np.random.default_rng(13)
+    rows = [{"Condition": c, "ImageSet": f"s{f}", "CellID": k, "X_CTCF": r.normal(m, 10)}
+            for c, m in (("A", 100), ("B", 200), ("C", 300)) for f in range(4) for k in range(500)]
+    res = run(pd.DataFrame(rows), order=["A", "B", "C"], reference="A")
+    assert res["levels"]["cells"]["nonparametric"]["omnibus"]["p"] == 0.0  # the engine's own number
+    csv = statistics_csv_frame([("X_CTCF", res)])
+    cells = csv[csv["Table"] == LEVEL_SHEET["cells"]]
+    for col in ("P", "Adjusted P"):
+        vals = pd.to_numeric(cells[col], errors="coerce").dropna()
+        assert len(vals) and (vals > 0).all(), col
+        tiny = cells[pd.to_numeric(cells[col], errors="coerce") == 1e-300]
+        assert len(tiny) and (tiny[f"{col} (as reported)"] == "< 1e-300").all(), col
+    kw = cells[cells["Test"] == "Kruskal-Wallis test"].iloc[0]
+    assert kw["P"] == 1e-300 and kw["P (as reported)"] == "< 1e-300"
+    fields = csv[(csv["Table"] == LEVEL_SHEET["fields"]) & (csv["Test"] == "Welch's t test")].iloc[0]
+    assert fields["P (as reported)"] == f"{fields['P']:.4g}"
+    sheets = statistics_sheets([("X_CTCF", res)])
+    assert (pd.to_numeric(sheets[LEVEL_SHEET["cells"]]["P"], errors="coerce").dropna() > 0).all()
 
 
 # ── The contract with the figure (frontend figure/stats-contract.json) ──

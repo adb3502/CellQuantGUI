@@ -37,7 +37,7 @@
 		segRunning, segProgress, segMessage, segStage, segWsStatus,
 		segElapsed, segResult, segLogs, segCompletedImages,
 		nuclearSegAvailable,
-		conditionOverrides, type ConditionSegOverride, type CompletedImage,
+		conditionOverrides, overridesFor, type ConditionSegOverride, type CompletedImage,
 		nellieSegParams, type NellieSegParams,
 		nellieTaskId, nellieRunning, nellieProgress, nellieMessage, nellieStage, nellieStatus, nellieResult,
 	} from '$stores/segmentation';
@@ -264,6 +264,7 @@
 	let modelLabel = $derived(describeModel($segParams.model_type, customModels));
 	let condChOverrideSummary = $derived(
 		Object.entries($conditionOverrides)
+			.filter(([name]) => $conditions.some((c) => c.name === name))
 			.filter(([, ov]) => ov.segmentation_suffixes && ov.segmentation_suffixes.length > 0)
 			.map(([name, ov]) => `${name}: ${ov.segmentation_suffixes!.map(s => $channelRoles.find(r => r.suffix === s)?.name || s).join(', ')}`)
 	);
@@ -413,13 +414,7 @@
 				.map(r => r.suffix);
 
 			// Build per-condition overrides (filter out empty ones)
-			const overrides: Record<string, Record<string, unknown>> = {};
-			for (const [name, ov] of Object.entries($conditionOverrides)) {
-				const filtered = Object.fromEntries(
-					Object.entries(ov).filter(([, v]) => v !== undefined && v !== null)
-				);
-				if (Object.keys(filtered).length > 0) overrides[name] = filtered;
-			}
+			const overrides = overridesFor($conditionOverrides, $conditions.map((c) => c.name));
 
 			// Batch size had no effect on segmentation (images are segmented one
 			// at a time), so it is no longer offered or sent; old saved settings may hold one.
@@ -465,6 +460,15 @@
 		quantResult = null;
 		$qcFilterResults = [];
 
+		_quantTaskId = '';
+		stopQuantPoll();
+		// Connect before the request: the engine sends a task's end only to sockets open at that
+		// moment, and a run that fails at once must still reach this page.
+		quantSocket?.disconnect();
+		quantSocket = new ProgressSocket($sessionId);
+		quantSocket.onMessage(handleQuantWSMessage);
+		quantSocket.connect();
+
 		try {
 			// The Quantification page's starting QC panel: border cells removed,
 			// every shape filter unticked (what this run always did).
@@ -478,11 +482,8 @@
 			});
 			$quantTaskId = task_id;
 			_quantTaskId = task_id;
-
-			// Connect WS after we have the task_id so filtering works immediately
-			quantSocket = new ProgressSocket($sessionId);
-			quantSocket.onMessage(handleQuantWSMessage);
-			quantSocket.connect();
+			// A terminal event sent before the socket was ready is never replayed: poll as well.
+			startQuantPoll(task_id);
 		} catch (e) {
 			quantRunning = false;
 			quantStatus = 'error';
@@ -492,7 +493,54 @@
 		}
 	}
 
+	let quantPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	function stopQuantPoll() {
+		if (quantPollTimer !== null) {
+			clearInterval(quantPollTimer);
+			quantPollTimer = null;
+		}
+	}
+
+	/** Same fallback as startSegPoll: only terminal states, the socket owns live progress. */
+	function startQuantPoll(taskId: string) {
+		stopQuantPoll();
+		quantPollTimer = setInterval(async () => {
+			if (taskId !== _quantTaskId || !quantRunning) {
+				stopQuantPoll();
+				return;
+			}
+			try {
+				const st = await getSegmentationStatus(taskId);
+				if (taskId !== _quantTaskId || !quantRunning) return;
+				if (st.status === 'error' || st.status === 'cancelled' || st.status === 'complete')
+					finishQuant(st.status, st.error || st.message || (st.status === 'complete' ? '' : 'Quantification failed'), (st.result as Record<string, unknown> | null) ?? null, st.elapsed_seconds ?? quantElapsed);
+			} catch {
+				finishQuant('error', 'Task is no longer known to the server', null, quantElapsed);
+			}
+		}, 3000);
+	}
+
+	function finishQuant(status: string, message: string, data: Record<string, unknown> | null, elapsed: number) {
+		stopQuantPoll();
+		quantStage = '';
+		quantProgress = status === 'complete' ? 100 : quantProgress;
+		quantStatus = status;
+		quantMessage = message;
+		quantElapsed = elapsed;
+		quantResult = data;
+		quantRunning = false;
+		quantSocket?.disconnect();
+		quantSocket = null;
+		// Auto-chain nellie
+		if ($nellieSegParams.enabled && status === 'complete') {
+			startNellie();
+		}
+	}
+
 	function handleQuantWSMessage(msg: ProgressMessage) {
+		// Only this run's messages: before its id is known, none are.
+		if (msg.task_id && msg.task_id !== _quantTaskId) return;
 
 		// Append quantification logs to the shared terminal output
 		if (msg.logs && msg.logs.length > 0) {
@@ -516,19 +564,8 @@
 				$qcFilterResults = [...$qcFilterResults, qc];
 			}
 		} else if (msg.type === 'task_complete') {
-			quantStage = '';
 			quantProgress = 100;
-			quantStatus = msg.status ?? 'complete';
-			quantMessage = msg.message ?? '';
-			quantElapsed = msg.elapsed_seconds ?? 0;
-			quantResult = (msg.data as Record<string, unknown>) ?? null;
-			quantRunning = false;
-			quantSocket?.disconnect();
-			quantSocket = null;
-			// Auto-chain nellie
-			if ($nellieSegParams.enabled && quantStatus === 'complete') {
-				startNellie();
-			}
+			finishQuant(msg.status ?? 'complete', msg.message ?? '', (msg.data as Record<string, unknown>) ?? null, msg.elapsed_seconds ?? 0);
 		}
 	}
 
@@ -692,6 +729,7 @@
 
 	onDestroy(() => {
 		stopSegPoll();
+		stopQuantPoll();
 		disconnectWebSocket();
 		quantSocket?.disconnect();
 		quantSocket = null;

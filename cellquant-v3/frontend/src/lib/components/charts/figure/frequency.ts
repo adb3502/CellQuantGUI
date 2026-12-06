@@ -12,7 +12,7 @@ import { CAP_HEIGHT, textWidth } from './textmetrics';
 import { METRICS, mmToPt, type FigureSize } from './style';
 import { inks, type FigureMode } from './palettes';
 import { summarise, type Cell } from './summary';
-import { kde, type FigureResult } from './column';
+import { kde, nonPositiveNote, type FigureResult } from './column';
 
 export interface FrequencyGroup {
 	name: string;
@@ -32,15 +32,17 @@ export interface FrequencyOptions {
 	background?: boolean;
 }
 
-export function buildFrequencyFigure(groupsIn: FrequencyGroup[], o: FrequencyOptions): FigureResult {
-	const M = METRICS;
-	const ink = inks(o.mode);
-	const noun = o.noun ?? 'cells';
+/**
+ * Each condition's cells, binned on shared bins. `all` is every finite cell (above 0 on a log
+ * axis): the summary table and the percentages are of these. `t` is what is drawn (cells beyond
+ * the 1.5 × IQR fences hidden unless asked), so hidden cells leave the bars short of 100 %.
+ */
+export function frequencySeries(groupsIn: FrequencyGroup[], o: FrequencyOptions) {
 	const tf = (v: number) => (o.log ? Math.log10(v) : v);
-	const fromT = (t: number) => (o.log ? 10 ** t : t);
 	const groups = groupsIn
 		.map((g) => {
-			let all = g.cells.filter((c) => Number.isFinite(c.value) && (!o.log || c.value > 0));
+			const finite = g.cells.filter((c) => Number.isFinite(c.value));
+			const all = finite.filter((c) => !o.log || c.value > 0);
 			let t = all.map((c) => tf(c.value));
 			if (!o.showOutliers && t.length >= 4) {
 				const s = [...t].sort((a, b) => a - b);
@@ -49,11 +51,9 @@ export function buildFrequencyFigure(groupsIn: FrequencyGroup[], o: FrequencyOpt
 				const f = 1.5 * (q3 - q1);
 				t = t.filter((v) => v >= q1 - f && v <= q3 + f);
 			}
-			return { g, all, t };
+			return { g, all, t, nonPositive: finite.length - all.length };
 		})
 		.filter((x) => x.t.length > 0);
-	const summary = summarise(groups.map((x) => ({ name: x.g.name, color: x.g.fill, cells: x.all })), 'median-iqr', noun);
-	const hidden = groupsIn.reduce((a, g) => a + g.cells.filter((c) => Number.isFinite(c.value)).length, 0) - groups.reduce((a, x) => a + x.t.length, 0);
 
 	const allT = groups.flatMap((x) => x.t);
 	const lo = allT.length ? Math.min(...allT) : 0;
@@ -68,17 +68,33 @@ export function buildFrequencyFigure(groupsIn: FrequencyGroup[], o: FrequencyOpt
 	const series = groups.map((x) => {
 		const counts = new Array<number>(nb).fill(0);
 		for (const v of x.t) counts[Math.min(nb - 1, Math.max(0, Math.floor((v - lo) / bw)))]++;
-		const pct = counts.map((c) => (100 * c) / x.t.length);
+		const pct = counts.map((c) => (100 * c) / x.all.length);
 		const dens = o.kind === 'density' ? kde(x.t, 120) : null;
 		let curve: { t: number[]; y: number[] } | null = null;
 		if (dens) {
-			// Density scaled to the same unit as the bars: % of cells per bin width.
+			// Density scaled to the same unit as the bars: % of the condition's cells per bin width,
+			// so its area is the share of cells drawn.
 			const step = dens.y.length > 1 ? dens.y[1] - dens.y[0] : 1;
 			const area = dens.d.reduce((a, b) => a + b, 0) * step || 1;
-			curve = { t: dens.y, y: dens.d.map((d) => (100 * d * bw) / area) };
+			const share = x.t.length / x.all.length;
+			curve = { t: dens.y, y: dens.d.map((d) => (100 * share * d * bw) / area) };
 		}
 		return { ...x, pct, curve };
 	});
+	return Object.assign(series, { lo, hi, bw });
+}
+
+export function buildFrequencyFigure(groupsIn: FrequencyGroup[], o: FrequencyOptions): FigureResult {
+	const M = METRICS;
+	const ink = inks(o.mode);
+	const noun = o.noun ?? 'cells';
+	const tf = (v: number) => (o.log ? Math.log10(v) : v);
+	const fromT = (t: number) => (o.log ? 10 ** t : t);
+	const series = frequencySeries(groupsIn, o);
+	const { lo, hi, bw } = series;
+	const summary = summarise(series.map((x) => ({ name: x.g.name, color: x.g.fill, cells: x.all })), 'median-iqr', noun);
+	const nonPos = groupsIn.reduce((a, g) => a + g.cells.filter((c) => Number.isFinite(c.value) && o.log && c.value <= 0).length, 0);
+	const hidden = series.reduce((a, x) => a + x.all.length - x.t.length, 0);
 	const yMax = Math.max(1, ...series.map((x) => Math.max(...(x.curve ? x.curve.y : x.pct))));
 
 	const yTicks: AxisTicks = linearAxis(0, yMax, 4);
@@ -157,7 +173,8 @@ export function buildFrequencyFigure(groupsIn: FrequencyGroup[], o: FrequencyOpt
 			? `Kernel density of ${noun} per condition, scaled to the percentage of each condition's ${noun} per bin (${binText}).`
 			: `Frequency distribution: percentage of each condition's ${noun} per bin (${binText}, shared by all conditions).`,
 		`n = ${summary.rows.map((r) => `${r.nCells.toLocaleString('en-US')} (${r.name})`).join(', ')} ${noun}.`,
-		hidden > 0 ? `${plural(hidden, noun === 'cells' ? 'cell' : 'value')} beyond 1.5 × IQR${o.log ? ' or at or below 0' : ''} not drawn.` : ''
+		hidden > 0 ? `${plural(hidden, noun === 'cells' ? 'cell' : 'value')} beyond 1.5 × IQR not drawn; percentages are still of every ${noun === 'cells' ? 'cell' : 'value'}${nonPos ? ' above 0' : ''}.` : '',
+		nonPos > 0 ? nonPositiveNote(nonPos, noun) : ''
 	]
 		.filter(Boolean)
 		.join(' ');

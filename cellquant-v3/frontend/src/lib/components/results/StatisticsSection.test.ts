@@ -47,7 +47,20 @@ describe('Statistics section', () => {
 		const heads = [...el.querySelectorAll('th')].map((t) => t.textContent);
 		expect(heads).toEqual(['Comparison', 'Cells P', 'Effect', 'Fields P', 'Effect']);
 		expect(el.textContent).toContain("Kruskal-Wallis test, then Dunn's test against DMSO, Bonferroni-adjusted");
-		expect(el.textContent).toContain("Welch's ANOVA, then Dunnett's test against DMSO");
+		expect(el.textContent).toContain("Welch's ANOVA, then Welch's t tests against DMSO, Holm-adjusted");
+	});
+
+	it('a field comparison against another reference never fills a row labelled with the cell reference', () => {
+		const stats = structuredClone(four);
+		const fieldF = stats.levels.fields.parametric;
+		fieldF.comparisons = [{ ...fieldF.comparisons[1], reference: 'FCCP' }];
+		const { el } = render({ stats });
+		const rows = cellText(el);
+		const olig = rows.find((r) => r[0] === 'Oligomycin vs DMSO')!;
+		expect(olig[3]).toBe(pText(null));
+		const other = rows.find((r) => r[0] === 'Oligomycin vs FCCP')!;
+		expect(other[1]).toBe(pText(null));
+		expect(other[3]).toBe(pText(fieldF.comparisons[0].p_adjusted));
 	});
 
 	it('says the pseudoreplication caution once, and what levels exist', () => {

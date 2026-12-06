@@ -70,7 +70,7 @@ def region_measurements(
         cell_i, cell_a = nuclear_region_stats(marker_f, cell_masks, cell_masks, cell_labels)
         cyto_a = cell_a - nuc_a
         ok = has & (cyto_a > 0)
-        cyto_area = np.where(has, cyto_a, np.nan)
+        cyto_area = np.where(ok, cyto_a, np.nan)  # empty (as {marker}_CytoArea) when there is no cytoplasm
         cyto_ctcf = np.full(n, np.nan)
         cyto_ctcf[ok] = (cell_i[ok] - nuc_i[ok]) - cyto_a[ok] * b[ok]
         cyto_mean = np.full(n, np.nan)

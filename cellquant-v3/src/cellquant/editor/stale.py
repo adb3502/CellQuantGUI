@@ -35,7 +35,9 @@ from cellquant.editor import state
 from cellquant.tasks import frames, run_record
 
 JOURNAL_DIR = ".edits"
-_LOGIN_TAG = re.compile(r"[A-Za-z0-9_%-]+")
+# A login tag (journal.rs ``login_tag``): escaped login, or, when that is
+# longer than 64 characters, an escaped prefix + "~" + 16 lower-case hex digits.
+_LOGIN_TAG = re.compile(r"[A-Za-z0-9_%-]+(?:~[0-9a-f]{16})?")
 CTCF_KINDS = ("cell", "nuclear")
 
 EDITED_KEPT = "edited in the editor — kept"
@@ -337,8 +339,12 @@ def update_mode(session, kind: str = "quantification") -> tuple[str, Optional[di
     recomputed. ``"full"``: the settings are recorded but the frames are not
     (or are not that run's), so every image is recomputed with them.
     ``"unavailable"``: no run of that kind recorded its settings (none ran,
-    or it ran before CellQuant recorded them): nothing is guessed."""
-    run = last_run(session, kind)
+    or it ran before CellQuant recorded them): nothing is guessed. Also
+    ``"unavailable"`` when the stored frames come from a run the record does
+    not know: the record is best effort, so the latest run's entry may be
+    lost, and its results must not be replaced with an older run's settings."""
+    runs = run_record.read_runs(session.directory) or []
+    run = _latest(runs, kind) if runs else None
     params = run.get("params") if run else None
     if not isinstance(params, dict) or not isinstance(run.get("params_sha"), str):
         return "unavailable", None
@@ -346,6 +352,9 @@ def update_mode(session, kind: str = "quantification") -> tuple[str, Optional[di
     manifest = frames.FrameStore(session.directory, sub).read_manifest()
     if manifest is not None and manifest.get("params_sha") == run["params_sha"]:
         return "partial", params
+    if manifest is not None and manifest.get("params_sha") not in {
+            r.get("params_sha") for r in runs if isinstance(r, dict) and r.get("kind") == kind}:
+        return "unavailable", None
     return "full", params
 
 

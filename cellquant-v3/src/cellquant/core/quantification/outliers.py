@@ -149,12 +149,16 @@ def hierarchical_summary(
     """Produce the cells → FOVs → conditions summary.
 
     For each condition and each CTCF marker:
-    - **N_cells**: total cell count
-    - **N_FOVs**: number of image sets
+    - **N_cells**: cells with a value for this marker (a cell without a nucleus has no
+      ``{marker}_Nuc_CTCF``, so it is not counted on that row)
+    - **N_FOVs**: image sets with a value for this marker
     - **mean_of_fov_medians**: mean of per-FOV median CTCF values
     - **sd_of_fov_medians**: standard deviation of per-FOV medians
-    - **cv_percent**: coefficient of variation (SD / Mean × 100)
+    - **cv_percent**: coefficient of variation (SD / |Mean| × 100), as the statistics panel
     - **sem**: standard error (SD / √N_FOVs)
+
+    SD, CV and SEM are empty (NaN) with fewer than 2 FOVs, where they are undefined; CV is
+    also empty when the mean is 0.
 
     This avoids pseudoreplication: the statistical unit is the FOV,
     not the individual cell.
@@ -175,9 +179,9 @@ def hierarchical_summary(
     ctcf_cols = [c for c in df.columns if c.endswith("_CTCF")]
     rows = []
 
+    nan = float("nan")
     for cond, grp in fov_df.groupby("Condition"):
-        n_fovs = len(grp)
-        n_cells = int(grp["n_cells"].sum())
+        cells = df[df["Condition"] == cond]
 
         for ctcf_col in ctcf_cols:
             marker = ctcf_col.replace("_CTCF", "")
@@ -186,10 +190,15 @@ def hierarchical_summary(
                 continue
 
             medians = grp[med_col].values.astype(np.float64)
+            medians = medians[np.isfinite(medians)]
+            n_fovs = int(medians.size)
+            n_cells = int(np.isfinite(pd.to_numeric(cells[ctcf_col], errors="coerce")).sum())
+            if n_fovs == 0:
+                continue
             mean_val = float(np.mean(medians))
-            sd_val = float(np.std(medians, ddof=1)) if n_fovs > 1 else 0.0
-            cv_pct = (sd_val / mean_val * 100) if mean_val > 0 else 0.0
-            sem = sd_val / np.sqrt(n_fovs) if n_fovs > 0 else 0.0
+            sd_val = float(np.std(medians, ddof=1)) if n_fovs > 1 else nan
+            cv_pct = (sd_val / abs(mean_val) * 100) if n_fovs > 1 and mean_val != 0 else nan
+            sem = sd_val / np.sqrt(n_fovs) if n_fovs > 1 else nan
 
             rows.append(
                 {

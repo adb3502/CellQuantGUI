@@ -4,8 +4,13 @@ Two families, each with a two-group test, an omnibus test and comparisons agains
 
 - rank-based: Mann-Whitney (two-sided); Kruskal-Wallis with Dunn's test (Dunn 1964, with the
   tie correction), Bonferroni or Holm adjusted; effect sizes rank-biserial r and epsilon-squared.
-- mean-based: Welch's t test; Welch's ANOVA (Welch 1951) with Dunnett's test against the
-  reference (Dunnett 1955); effect sizes Hedges' g and eta-squared.
+- mean-based: Welch's t test; Welch's ANOVA (Welch 1951) followed by Welch's t tests against
+  the reference, Holm-adjusted (both steps allow unequal variances); effect sizes Hedges' g and
+  eta-squared.
+
+Dunnett's test (Dunnett 1955) is kept below for reference, but nothing follows Welch's ANOVA
+with it: it pools the variances, and with unequal spreads its familywise error is several
+times the nominal 5 %.
 
 Where scipy has the test it is used as is. Dunn's test, Welch's ANOVA and the Dunnett
 probability are written out from their published formulas: scipy has no Dunn's test or Welch's
@@ -294,13 +299,15 @@ def dunnett_vs_reference(groups, ref: int) -> list[dict]:
     for i in others:
         se = math.sqrt(s2 * (1 / n[i] + 1 / n[ref]))
         t = (gs[i].mean() - gs[ref].mean()) / se if se > 0 else float("nan")
-        p = 1.0 - dunnett_cdf(abs(t), lam, nu) if math.isfinite(t) else float("nan")
-        if math.isfinite(p):
+        p = float("nan")
+        if math.isfinite(t):
             # The adjusted P lies between the single comparison's P and k - 1 times it. 1 - CDF
-            # loses its digits below about 1e-12; there the Bonferroni bound (exact to within the
-            # factor k - 1, and conservative) is reported instead of a meaningless 0.
+            # settles at the quadrature's error floor (about 1e-12) in the far tail, so it is
+            # judged on the single P: below 1e-10 the Bonferroni bound (exact to within the
+            # factor k - 1, and conservative) is reported instead of that artefact.
             single = float(2.0 * ss.t.sf(abs(t), nu))
-            p = min(1.0, len(others) * single) if p < 1e-12 else min(max(p, single), 1.0)
+            bound = len(others) * single
+            p = min(1.0, bound) if bound < 1e-10 else min(max(1.0 - dunnett_cdf(abs(t), lam, nu), single), 1.0)
         rows.append({"index": i, "statistic_name": "t", "statistic": float(t), "df": nu,
                      "p": None, "p_adjusted": float(p) if math.isfinite(p) else None})
     return rows

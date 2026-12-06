@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import contract from './stats-contract.json';
-import { cellsByCondition, measurementValue, statisticsCells, type StatsRequest } from './cells';
+import { cellsByCondition, fieldMedianCells, measurementValue, statisticsCells, type StatsRequest } from './cells';
 import { bracketStats, type EngineStats, type StatsLevel, type TestFamily } from './engine-stats';
 import { buildColumnFigure, type ColumnGroup } from './column';
 import { exactP } from './format';
@@ -59,6 +59,16 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 			}
 		});
 
+		if (c.request.field_value === 'median')
+			it(`${c.name}: the Per-field figure draws the field medians the engine tests`, () => {
+				const drawn = fieldMedianCells(figureCells(c), c.request.positive_only);
+				for (const s of c.result.summary) {
+					const meds = (drawn.get(s.condition) ?? []).map((x) => x.value);
+					expect(meds.length).toBe(s.n_fields);
+					expect(mean(meds) / s.fields.mean! - 1).toBeLessThan(1e-12);
+				}
+			});
+
 		for (const level of ['cells', 'fields'] as StatsLevel[])
 			for (const family of ['nonparametric', 'parametric'] as TestFamily[])
 				it(`${c.name}: brackets on ${level} (${family}) show the engine's P values`, () => {
@@ -85,16 +95,29 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 				});
 	}
 
+	it('a log axis changes the field medians: cells at or below 0 are left out before the median', () => {
+		const c = cases.find((x) => x.request.positive_only)!;
+		const kept = fieldMedianCells(figureCells(c), true);
+		const every = fieldMedianCells(figureCells(c), false);
+		expect([...kept.values()].flat().map((x) => x.value)).not.toEqual([...every.values()].flat().map((x) => x.value));
+	});
+
 	it('names the tests and levels in the caption', () => {
 		const four = cases[0].result;
 		expect(bracketStats(four, 'cells', 'nonparametric')!.caption).toMatch(/^Kruskal-Wallis test on cells: H\(3\) = [\d.,]+, P [<=] [\d.]+\. Brackets on cells: Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted\.$/);
-		expect(bracketStats(four, 'fields', 'parametric')!.caption).toMatch(/^Welch's ANOVA on field medians: F\(3, [\d.]+\) = [\d.,]+, P [<=>] [\d.]+\. Brackets on field medians: Dunnett's multiple comparisons test against DMSO\.$/);
+		expect(bracketStats(four, 'fields', 'parametric')!.caption).toMatch(/^Welch's ANOVA on field medians: F\(3, [\d.]+\) = [\d.,]+, P [<=>] [\d.]+\. Brackets on field medians: Welch's t tests against DMSO, Holm-adjusted\.$/);
 		const two = cases[4].result;
 		expect(bracketStats(two, 'cells', 'nonparametric')!.caption).toMatch(/^Brackets on cells: Mann-Whitney test, two-sided, P [<=>] [\d.]+\.$/);
 		expect(bracketStats(two, 'fields', 'parametric')!.caption).toMatch(/^Brackets on field medians: Welch's t test, two-sided, t\([\d.]+\) = −?[\d.]+, P [<=>] [\d.]+\.$/);
 		const none = cases[3].result;
 		expect(bracketStats(none, 'cells', 'nonparametric')!.comparisons).toEqual([]);
 		expect(bracketStats(none, 'cells', 'nonparametric')!.caption).toContain('No reference condition is chosen');
+		const lost = structuredClone(four);
+		const lf = lost.levels.fields.parametric;
+		lf.pairwise_test = null;
+		lf.comparisons = [];
+		lf.notes = [...lf.notes, 'The reference, DMSO, has fewer than 2 fields, so nothing is compared with it at this level.'];
+		expect(bracketStats(lost, 'fields', 'parametric')!.caption).toMatch(/ The reference, DMSO, has fewer than 2 fields, so nothing is compared with it at this level\.$/);
 		expect(bracketStats(null, 'cells', 'nonparametric')).toBeNull();
 	});
 });

@@ -62,8 +62,8 @@ $Wheel = Get-ChildItem $WheelDir -Filter "cellquant-*.whl" | Select-Object -Firs
 if (-not $Wheel) { throw "no cellquant wheel was built" }
 # The AI assistant's data files must be in the wheel (read through importlib.resources).
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$Zip = [IO.Compression.ZipFile]::OpenRead($Wheel.FullName)
-try { $Entries = @($Zip.Entries | ForEach-Object { $_.FullName }) } finally { $Zip.Dispose() }
+$WheelZip = [IO.Compression.ZipFile]::OpenRead($Wheel.FullName)
+try { $Entries = @($WheelZip.Entries | ForEach-Object { $_.FullName }) } finally { $WheelZip.Dispose() }
 foreach ($Needed in @("cellquant/ai/kb/params.toml", "cellquant/ai/kb/concepts.toml", "cellquant/ai/kb/screens.toml",
                       "cellquant/ai/kb/params.generated.json", "cellquant/ai/kb/controls.generated.json",
                       "cellquant/ai/prompts/core.md", "cellquant/ai/providers/cli_probe.json")) {

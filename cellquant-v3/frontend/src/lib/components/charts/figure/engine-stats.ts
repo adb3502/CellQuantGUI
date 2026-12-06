@@ -138,11 +138,26 @@ export function bracketStats(r: EngineStats | null, level: StatsLevel, family: T
 		const o = f.omnibus;
 		const stat = statisticText(o.statistic_name, o.statistic, o.df, o.df2);
 		parts.push(o.p === null ? `${o.test} on ${noun}: not computed.` : `${o.test} on ${noun}: ${stat ? `${stat}, ` : ''}${exactP(o.p)}.`);
-		parts.push(f.pairwise_test ? `Brackets on ${noun}: ${f.pairwise_test}.` : 'No reference condition is chosen, so no pairwise comparisons are drawn.');
+		// Without comparisons, the engine's last note says why (no reference, or one it cannot test).
+		parts.push(f.pairwise_test ? `Brackets on ${noun}: ${f.pairwise_test}.` : (f.notes[f.notes.length - 1] ?? 'No reference condition is chosen, so no pairwise comparisons are drawn.'));
 	} else if (f.comparisons.length) {
 		const c = f.comparisons[0];
 		const stat = c.statistic_name === 'U' ? '' : statisticText(c.statistic_name, c.statistic, c.df);
 		parts.push(`Brackets on ${noun}: ${f.pairwise_test}, ${stat ? `${stat}, ` : ''}${c.p_adjusted === null ? 'not computed' : exactP(c.p_adjusted)}.`);
 	}
 	return { comparisons, caption: parts.join(' ') };
+}
+
+/**
+ * Whether a figure can be exported now, and what its caption must add. When the figure draws
+ * brackets (`wanted`), an export made before the engine answers would silently have none, so it
+ * waits; when the request failed, the export goes ahead and the caption says why there are none.
+ */
+export function statsExport(s: { wanted: boolean; loading: boolean; error: string | null; ready: boolean }): { exportable: boolean; note: string } {
+	if (!s.wanted || s.ready) return { exportable: true, note: '' };
+	if (s.error && !s.loading) {
+		const msg = s.error.trim();
+		return { exportable: true, note: `Statistics unavailable: ${msg}${/[.!?]$/.test(msg) ? '' : '.'}` };
+	}
+	return { exportable: false, note: '' };
 }

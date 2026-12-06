@@ -281,7 +281,9 @@ app's buttons never asked the engine for it.
 **Now.** The ratio is computed. Cells whose red or green CTCF is zero or
 negative are removed first, because a ratio with such a value means nothing;
 so are cells under 50 pixels. When JC-1 is on, those cells are left out of the
-whole results table, and the run reports how many.
+whole results table, and the run reports how many. They are removed before the
+outlier flags are computed, so the flags of the cells that stay depend only on
+cells that are in the table.
 
 **Which past results are affected.** None; such runs never produced results.
 **Re-run?** No.

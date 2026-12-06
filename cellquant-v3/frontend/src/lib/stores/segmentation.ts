@@ -1,16 +1,68 @@
-import { writable } from 'svelte/store';
+import { get, writable, type Writable } from 'svelte/store';
 import type { SegmentationParams, SegmentationStatus } from '$api/types';
+import { persisted } from '$lib/shell/persist';
+import { experimentPath } from '$stores/experiment';
 
-const SEG_PARAMS_KEY = 'cellquant_seg_params';
-const SEG_OVERRIDES_KEY = 'cellquant_seg_overrides';
+/** Keys older builds used. They were shared by every login and every project. */
+const LEGACY_KEYS = ['cellquant_seg_params', 'cellquant_seg_overrides', 'cellquant_nellie_params'];
 
-function loadStored<T>(key: string, defaults: T): T {
-	if (typeof localStorage === 'undefined') return defaults;
+/** Remove the old unscoped settings once; they are not carried over, since nobody can say whose they were. */
+export function migrateLegacySegKeys(): void {
 	try {
-		const raw = localStorage.getItem(key);
-		if (raw) return { ...defaults, ...JSON.parse(raw) };
-	} catch {}
-	return defaults;
+		for (const k of LEGACY_KEYS) localStorage.removeItem(k);
+	} catch {
+		// storage unavailable: nothing to remove
+	}
+}
+migrateLegacySegKeys();
+
+/** Short stable id for a project path (FNV-1a), so a key stays short and free of separators. */
+function projectId(path: string | null): string {
+	if (!path) return 'none';
+	let h = 0x811c9dc5;
+	for (let i = 0; i < path.length; i++) {
+		h ^= path.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+	typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * A setting remembered per login (through `persisted`) and per open project: it follows
+ * `experimentPath`, so opening another folder shows that folder's own settings.
+ */
+function projectPersisted<T extends object>(name: string, defaults: T, merge: boolean): Writable<T> {
+	const stores = new Map<string, Writable<T>>();
+	const fill = (v: T): T => (merge ? { ...defaults, ...v } : v);
+	const storeFor = (path: string | null) => {
+		const key = `seg.${name}.${projectId(path)}`;
+		let s = stores.get(key);
+		if (!s) {
+			s = persisted<T>(key, defaults, { scope: 'login', validate: (v): v is T => isObject(v) });
+			stores.set(key, s);
+		}
+		return s;
+	};
+	const out = writable<T>(defaults, (set) => {
+		let stopInner: (() => void) | null = null;
+		const stopPath = experimentPath.subscribe((path) => {
+			stopInner?.();
+			stopInner = storeFor(path).subscribe((v) => set(fill(v)));
+		});
+		return () => {
+			stopPath();
+			stopInner?.();
+		};
+	});
+	const current = () => storeFor(get(experimentPath));
+	return {
+		subscribe: out.subscribe,
+		set: (v) => current().set(fill(v)),
+		update: (fn) => current().set(fill(fn(get(out))))
+	};
 }
 
 const defaultSegParams: SegmentationParams = {
@@ -52,29 +104,9 @@ const defaultNellieParams: NellieSegParams = {
 	time_interval: '',
 };
 
-const NELLIE_PARAMS_KEY = 'cellquant_nellie_params';
+export const nellieSegParams = projectPersisted<NellieSegParams>('nellie', defaultNellieParams, true);
 
-function persistedNellieParams() {
-	const store = writable<NellieSegParams>(loadStored(NELLIE_PARAMS_KEY, defaultNellieParams));
-	store.subscribe(v => {
-		if (typeof localStorage !== 'undefined')
-			localStorage.setItem(NELLIE_PARAMS_KEY, JSON.stringify(v));
-	});
-	return store;
-}
-
-export const nellieSegParams = persistedNellieParams();
-
-function persistedSegParams() {
-	const store = writable<SegmentationParams>(loadStored(SEG_PARAMS_KEY, defaultSegParams));
-	store.subscribe(v => {
-		if (typeof localStorage !== 'undefined')
-			localStorage.setItem(SEG_PARAMS_KEY, JSON.stringify(v));
-	});
-	return store;
-}
-
-export const segParams = persistedSegParams();
+export const segParams = projectPersisted<SegmentationParams>('params', defaultSegParams, true);
 
 /** Per-condition parameter overrides. Keys are condition names.
  *  Only non-null fields override the global defaults. */
@@ -88,18 +120,25 @@ export interface ConditionSegOverride {
 	pre_smooth_sigma?: number | null;
 }
 
-function persistedOverrides() {
-	const store = writable<Record<string, ConditionSegOverride>>(
-		loadStored(SEG_OVERRIDES_KEY, {})
-	);
-	store.subscribe(v => {
-		if (typeof localStorage !== 'undefined')
-			localStorage.setItem(SEG_OVERRIDES_KEY, JSON.stringify(v));
-	});
-	return store;
-}
+export const conditionOverrides = projectPersisted<Record<string, ConditionSegOverride>>('overrides', {}, false);
 
-export const conditionOverrides = persistedOverrides();
+/**
+ * The overrides a run sends: only conditions of the open experiment, and only the fields that
+ * are set. An override left from a condition the experiment does not have is never sent.
+ */
+export function overridesFor(
+	all: Record<string, ConditionSegOverride>,
+	present: readonly string[]
+): Record<string, Record<string, unknown>> {
+	const keep = new Set(present);
+	const out: Record<string, Record<string, unknown>> = {};
+	for (const [name, ov] of Object.entries(all)) {
+		if (!keep.has(name)) continue;
+		const filtered = Object.fromEntries(Object.entries(ov).filter(([, v]) => v !== undefined && v !== null));
+		if (Object.keys(filtered).length > 0) out[name] = filtered;
+	}
+	return out;
+}
 
 export const segStatus = writable<SegmentationStatus | null>(null);
 export const segTaskId = writable<string | null>(null);

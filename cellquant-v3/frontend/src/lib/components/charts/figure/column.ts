@@ -5,8 +5,8 @@
  *   mean (or median) line and error bars with caps on top;
  * - bar with points: a mean bar, filled or outlined, error bar, points over it;
  * - box and whiskers: Tukey, min to max, or 5-95 percentile whiskers;
- * - violin: a smooth kernel density truncated at the data with rounded ends, the median dashed
- *   and the quartiles dotted;
+ * - violin: a smooth kernel density of the cells drawn, truncated at the data with rounded ends;
+ *   the median dashed and the quartiles dotted, both of every cell;
  * - SuperPlot (Lord et al., J Cell Biol 2020): cells coloured and shaped by field of view, field
  *   medians as large outlined symbols, mean ± SEM of the field medians.
  *
@@ -374,7 +374,9 @@ export function buildColumnFigure(groupsIn: ColumnGroup[], o: ColumnOptions): Fi
 			const yPx = dk.y.map((v) => Y(o.log ? 10 ** v : v));
 			const vp = violinPath(yPx, dk.d, 0.42 * P);
 			els.push({ t: 'group', transform: `translate(${Math.round(cx * 100) / 100} 0)`, children: [{ t: 'path', d: vp.d, fill: g.fill, fillOpacity: 0.82, stroke: ink.ink, w: M.outline * 0.8, join: 'round' }] });
-			const sorted = p.drawn.map((c) => c.value).sort((a, b) => a - b);
+			// The lines describe every cell of the condition (as the table and caption do), not only
+			// the cells drawn; the quartiles of all cells always lie inside the fences.
+			const sorted = p.all.map((c) => c.value).sort((a, b) => a - b);
 			const line = (v: number, dash: string, w: number) => {
 				const y = Y(v);
 				const half = vp.widthAt(y);
@@ -545,21 +547,28 @@ export function buildColumnFigure(groupsIn: ColumnGroup[], o: ColumnOptions): Fi
 		k <= 4
 			? `n = ${summary.rows.map((r) => `${r.nCells.toLocaleString('en-US')} (${r.name})`).join(', ')} ${noun}.`
 			: `n = ${nList.join(', ')} ${noun} per condition, in the order shown.`;
-	const what = describe(o, statistic, summary, noun);
+	const what = describe(o, statistic, summary, noun, prepared.some((p) => p.hiddenOutliers > 0));
 	const notes: string[] = [];
 	const hidden = prepared.reduce((a, p) => a + p.hiddenOutliers, 0);
 	const nonPos = prepared.reduce((a, p) => a + p.hiddenNonPositive, 0);
 	const sampledTotal = sampled.reduce((a, b) => a + b, 0);
 	if (hidden) notes.push(`${plural(hidden, noun === 'cells' ? 'cell' : 'value')} beyond 1.5 × IQR not drawn.`);
-	if (nonPos) notes.push(`${plural(nonPos, noun === 'cells' ? 'cell' : 'value')} at or below 0 cannot sit on a log axis and are not drawn.`);
+	if (nonPos) notes.push(nonPositiveNote(nonPos, noun));
 	if (sampledTotal) notes.push(`Where a condition has more than ${cap.toLocaleString('en-US')} points to draw, every k-th in value order is drawn (${cap.toLocaleString('en-US')} per condition), keeping the distribution's shape.`);
-	if (hidden || nonPos || sampledTotal) notes.push(`Statistics use every ${noun === 'cells' ? 'cell' : 'value'}.`);
+	// Cells that are drawn or not drawn alike count; cells at or below 0 on a log axis do not.
+	if (hidden || sampledTotal) notes.push(`Statistics use every ${noun === 'cells' ? 'cell' : 'value'}${nonPos ? ' above 0' : ''}.`);
 	const sig = o.significance === 'stars' && brackets.length ? STAR_LEGEND + '.' : '';
 	const caption = [what, nSentence, testSentence, sig, ...notes].filter(Boolean).join(' ');
 	return { scene, caption, summary };
 }
 
-function describe(o: ColumnOptions, s: Statistic, summary: SummaryTable, noun: string): string {
+/** On a log axis, cells at or below 0 are left out of the figure and, by the same rule, of the
+ * engine's tests (`positive_only`) and of the summary table. */
+export function nonPositiveNote(n: number, noun: string): string {
+	return `${plural(n, noun === 'cells' ? 'cell' : 'value')} at or below 0 cannot sit on a log axis and ${n === 1 ? 'is' : 'are'} left out of the figure and the statistics.`;
+}
+
+function describe(o: ColumnOptions, s: Statistic, summary: SummaryTable, noun: string, trimmed: boolean): string {
 	const err = errorName(s);
 	const one = noun === 'cells' ? 'one cell' : `one ${noun.replace(/s$/, '')}`;
 	switch (o.graph) {
@@ -574,7 +583,7 @@ function describe(o: ColumnOptions, s: Statistic, summary: SummaryTable, noun: s
 			return `Boxes, 25th to 75th percentile; line, median; ${w}${o.points ? `; symbols, individual ${noun}` : o.whiskers !== 'minmax' && o.showOutliers ? '; values beyond the whiskers drawn individually' : ''}.`;
 		}
 		case 'violin':
-			return `Violins, kernel density of ${noun}, truncated at the data range; dashed line, median; dotted lines, quartiles${o.points ? `; symbols, individual ${noun}` : ''}.`;
+			return `Violins, kernel density of ${noun}, truncated at ${trimmed ? `the most extreme ${noun} drawn` : 'the data range'}; dashed line, median; dotted lines, quartiles${trimmed ? ` (of every ${noun === 'cells' ? 'cell' : 'value'}, drawn or not)` : ''}${o.points ? `; symbols, individual ${noun}` : ''}.`;
 		case 'superplot': {
 			const nf = summary.rows.map((r) => r.fields.length);
 			const fields = new Set(nf).size === 1 ? `${nf[0]} fields of view per condition` : `${nf.join(', ')} fields of view`;

@@ -6,7 +6,7 @@ scipy or with published closed-form formulas; nothing is approximated without sa
 
 - ``descriptive``: per-condition summaries (mean, SD, SEM, median, IQR, 95% CI, CV).
 - ``inference``: the tests (Mann-Whitney, Welch's t, Kruskal-Wallis with Dunn's test, Welch's
-  ANOVA with Dunnett's test) and their effect sizes.
+  ANOVA with Holm-adjusted Welch's t tests) and their effect sizes.
 - ``selection``: which cells a figure draws, so the statistics use exactly those cells.
 - ``compare``: the comparison of conditions at the cell, field and (when the data has one)
   replicate level, side by side.

@@ -18,8 +18,7 @@ import pandas as pd
 
 from cellquant.core.stats.descriptive import describe, num
 from cellquant.core.stats.inference import (
-    ADJUSTMENTS, dunn_vs_reference, dunnett_vs_reference, hedges_g, kruskal_wallis, mann_whitney, welch_anova,
-    welch_t,
+    ADJUSTMENTS, adjust_pvalues, dunn_vs_reference, kruskal_wallis, mann_whitney, welch_anova, welch_t,
 )
 
 FAMILIES = ("nonparametric", "parametric")
@@ -65,13 +64,25 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
     if len(present) < 2:
         notes.append(f"Tests at this level need at least 2 conditions with 2 or more {many} each.")
         return out
-    out["available"] = True
+    # A chosen reference that cannot be tested at this level is never replaced by another
+    # condition: the comparisons would carry the wrong reference.
+    lost_ref = None
+    if reference and reference not in groups:
+        lost_ref = f"The reference, {reference}, is not one of the conditions here, so nothing is compared with it."
+    elif reference and reference not in present:
+        lost_ref = f"The reference, {reference}, has fewer than 2 {many}, so nothing is compared with it at this level."
     vals = [groups[c] for c in present]
     k = len(present)
 
     if k == 2:
+        if lost_ref:
+            notes.append(lost_ref)
+            return out
+        out["available"] = True
         ref = reference if reference in present else present[0]
         other = present[1] if ref == present[0] else present[0]
+        if not reference:
+            notes.append(f"No reference condition is chosen, so {ref} is used as the reference.")
         res = (mann_whitney if family == "nonparametric" else welch_t)(groups[other], groups[ref])
         test = "Mann-Whitney test" if family == "nonparametric" else "Welch's t test"
         out["pairwise_test"] = f"{test}, two-sided"
@@ -82,6 +93,7 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append(f"The {test} could not be computed: the values do not vary.")
         return out
 
+    out["available"] = True
     if family == "nonparametric":
         omni = kruskal_wallis(vals)
         out["omnibus"] = {"test": "Kruskal-Wallis test", **omni}
@@ -97,8 +109,7 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append("Welch's ANOVA could not be computed: a condition's values do not vary.")
 
     if reference not in present:
-        notes.append("No reference condition is chosen, so no condition is compared with a reference."
-                     if not reference else f"The reference, {reference}, has too few {many} to compare with.")
+        notes.append(lost_ref or "No reference condition is chosen, so no condition is compared with a reference.")
         return out
     ri = present.index(reference)
     if family == "nonparametric":
@@ -116,15 +127,20 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append(f"Dunn's test rests on a normal approximation, which is rough with fewer than 5 {many} "
                          "in a condition; treat its P values as approximate.")
     else:
-        rows = dunnett_vs_reference(vals, ri)
-        test = "Dunnett's test"
-        out["pairwise_test"] = f"Dunnett's multiple comparisons test against {reference}"
-        out["adjustment"] = "Dunnett"
-        for r in rows:
-            c = present[r["index"]]
-            r.update(effect_name="Hedges' g", effect=hedges_g(groups[c], groups[reference]),
-                     method="pooled variance, exact multivariate t probability", smallest_p=None)
-            out["comparisons"].append(_comparison(c, reference, groups, r, test, r["p_adjusted"], "Dunnett"))
+        # Welch's ANOVA allows unequal variances, so the comparisons with the reference must too:
+        # Welch's t test for each, Holm-adjusted over the k - 1 comparisons. (Dunnett's test pools
+        # the variances; with unequal spreads its familywise error is several times 5 %.)
+        test = "Welch's t test"
+        out["pairwise_test"] = f"Welch's t tests against {reference}, Holm-adjusted"
+        out["adjustment"] = "Holm"
+        others = [c for c in present if c != reference]
+        res = [welch_t(groups[c], groups[reference]) for c in others]
+        ok = [i for i, r in enumerate(res) if r["p"] is not None]
+        adj = dict(zip(ok, adjust_pvalues([res[i]["p"] for i in ok], "holm")))
+        for i, (c, r) in enumerate(zip(others, res)):
+            out["comparisons"].append(_comparison(c, reference, groups, r, test, adj.get(i), "Holm"))
+        if len(ok) < len(others):
+            notes.append("Welch's t test could not be computed where neither condition's values vary.")
     return out
 
 

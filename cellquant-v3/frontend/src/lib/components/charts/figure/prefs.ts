@@ -137,5 +137,5 @@ export function levelKey(graph: FigureGraph, perField: boolean): 'cells' | 'fiel
 
 export const FAMILY_OPTIONS: { value: TestFamily; label: string; title: string }[] = [
 	{ value: 'nonparametric', label: 'Nonparametric', title: 'Mann-Whitney; Kruskal-Wallis with Dunn’s test' },
-	{ value: 'parametric', label: 'Parametric', title: 'Welch’s t test; Welch’s ANOVA with Dunnett’s test' }
+	{ value: 'parametric', label: 'Parametric', title: 'Welch’s t test; Welch’s ANOVA with Holm-adjusted Welch’s t tests' }
 ];
