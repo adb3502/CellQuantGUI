@@ -4,8 +4,13 @@ The desktop app starts the engine with a random token in
 ``CELLQUANT_LAUNCH_TOKEN`` and attaches it to every request, so another
 Windows session on the same machine cannot call someone else's engine.
 With the variable unset (development, tests) the gate is off.
+
+Before the app sends the token anywhere it asks ``GET /api/launch-check?nonce=<hex>``
+and expects HMAC-SHA256(token, nonce) back: proof that whatever listens on the
+port holds the token, without the token crossing the wire to an unverified listener.
 """
 
+import hashlib
 import hmac
 import json
 import logging
@@ -21,6 +26,8 @@ QUERY_PARAM = "lt"
 COOKIE_NAME = "cq_lt"
 WS_CLOSE_CODE = 4401
 HEALTH_PATH = "/api/health"
+CHECK_PATH = "/api/launch-check"
+_NONCE = re.compile(r"[0-9a-f]{64}")
 
 _REJECTION = json.dumps({"detail": "launch token required"}).encode()
 
@@ -101,7 +108,36 @@ class LaunchTokenMiddleware:
             hmac.compare_digest(self._token, t.encode()) for t in _presented_tokens(scope)
         )
 
+    def _proof(self, scope) -> bytes | None:
+        """The answer to a launch check, or None when its nonce is not 64 lower-case hex."""
+        query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+        nonces = query.get("nonce", [])
+        if len(nonces) != 1 or not _NONCE.fullmatch(nonces[0]):
+            return None
+        proof = hmac.new(self._token, nonces[0].encode(), hashlib.sha256).hexdigest()
+        return json.dumps({"proof": proof}).encode()
+
     async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and scope["path"] == CHECK_PATH
+        ):
+            body = self._proof(scope)
+            status = 200 if body is not None else 400
+            body = body if body is not None else b'{"detail": "nonce must be 64 hex characters"}'
+            await send({
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"cache-control", b"no-store"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
         if scope["type"] not in ("http", "websocket") or self._allowed(scope):
             await self.app(scope, receive, send)
             return

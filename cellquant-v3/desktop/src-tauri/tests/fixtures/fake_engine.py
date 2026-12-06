@@ -8,14 +8,18 @@ Behaviour is steered by environment variables:
 - ``FAKE_DELAY``: seconds to wait before listening (a slow engine start).
 - ``FAKE_EXIT_CODE``: print "boom" and exit immediately with this code.
 - ``FAKE_DIE_AFTER``: once listening, exit with code 1 after this many seconds.
-- ``FAKE_FOREIGN``: act as another session's engine: health answers, every other path is 401
-  (the supervisor's token check must refuse it).
+- ``FAKE_FOREIGN``: act as another session's engine: health answers and the launch check is
+  answered with another token's proof (the supervisor must refuse it). A launch token seen in a
+  request header is reported on stdout as "token leaked", which must never happen.
+- ``FAKE_FOREIGN=any``: as above, but the launch check answers 200 with no proof at all.
 
 ``GET /api/health?echo=1`` adds this process's pid, its parent's pid and the
 environment variables the supervisor is expected to set.
 """
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -37,7 +41,21 @@ ECHOED_ENV = (
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path != "/api/health" and os.environ.get("FAKE_FOREIGN"):
+        foreign = os.environ.get("FAKE_FOREIGN")
+        if self.headers.get("x-cellquant-launch"):
+            print("fake engine: token leaked", flush=True)
+        if url.path == "/api/launch-check":
+            nonce = (parse_qs(url.query).get("nonce") or [""])[0]
+            token = "someone else's token" if foreign else os.environ.get("CELLQUANT_LAUNCH_TOKEN", "")
+            proof = hmac.new(token.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+            payload = json.dumps({} if foreign == "any" else {"proof": proof}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if url.path != "/api/health" and foreign:
             self.send_error(401)
             return
         if url.path != "/api/health":

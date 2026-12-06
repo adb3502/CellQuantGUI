@@ -416,24 +416,39 @@ fn slow_start_fails_after_ready_timeout() {
     sup.shutdown();
 }
 
-#[test]
-fn an_engine_that_refuses_our_token_is_never_ready() {
-    // Another session's engine on the port answers health but not our token.
+/// A listener that answers health but cannot prove it holds our token is never Ready, and is
+/// never sent the token.
+fn a_listener_without_our_token_is_never_ready(foreign: &str) {
     let data = spaced_temp_dir("cq engine data ");
     let recorder = Arc::new(Recorder::default());
     let timeouts = Timeouts { ready: Duration::from_secs(1), ..Timeouts::default() };
     let sup = Supervisor::start_with_timeouts(
-        spec_for(&fake_engine(), &[("FAKE_FOREIGN", "1")], data.path()),
+        spec_for(&fake_engine(), &[("FAKE_FOREIGN", foreign)], data.path()),
         data.path().to_path_buf(),
         timeouts,
         recorder.callback(),
     );
 
     let (_, failed) = recorder.wait_for(0, "Failed after the ready timeout", is_failed);
-    assert!(failed.error.unwrap_or_default().contains("did not answer /api/health within 1 s"));
+    let error = failed.error.clone().unwrap_or_default();
+    assert!(error.contains("did not answer /api/health within 1 s"), "{error}");
     assert!(!recorder.states().contains(&EngineState::Ready));
+    let log = std::fs::read_to_string(&failed.log_path).unwrap_or_default();
+    assert!(log.contains("/api/launch-check"), "the check was asked: {log}");
+    assert!(!log.contains("token leaked"), "{log}");
 
     sup.shutdown();
+}
+
+#[test]
+fn an_engine_that_proves_another_token_is_never_ready() {
+    // Another session's engine on the port answers health and the check, with its own token.
+    a_listener_without_our_token_is_never_ready("1");
+}
+
+#[test]
+fn a_listener_that_answers_200_without_proof_is_never_ready() {
+    a_listener_without_our_token_is_never_ready("any");
 }
 
 #[test]

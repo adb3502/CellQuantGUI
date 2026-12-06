@@ -313,3 +313,20 @@ def test_an_app_made_later_with_another_token_has_that_token_redacted(tmp_path, 
         for f in logging.getLogger(name).filters:
             f.filter(record)
         assert TOKEN not in record.getMessage()
+
+
+def test_launch_check_proves_the_token_without_receiving_it(gated):
+    import hashlib
+    import hmac
+
+    nonce = "ab" * 32
+    r = gated.get(f"/api/launch-check?nonce={nonce}")
+    assert r.status_code == 200
+    expected = hmac.new(TOKEN.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    assert r.json() == {"proof": expected}
+    assert TOKEN not in r.text
+
+
+@pytest.mark.parametrize("query", ["", "?nonce=abc", "?nonce=" + "AB" * 32, "?nonce=" + "zz" * 32])
+def test_launch_check_refuses_a_malformed_nonce(gated, query):
+    assert gated.get("/api/launch-check" + query).status_code == 400

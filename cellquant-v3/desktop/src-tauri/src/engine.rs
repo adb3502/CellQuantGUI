@@ -46,10 +46,10 @@ const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// Log lines reported as the error of a failed engine.
 const LOG_TAIL_LINES: usize = 20;
-/// The header that carries the launch token (`cellquant/api/launch_token.py`).
-const LAUNCH_HEADER: &str = "x-cellquant-launch";
-/// A gated path the readiness check asks with our token: any answer but 401 means the engine on
-/// the port holds our token (it is not another session's engine that won the port race).
+/// The readiness check's challenge: the engine answers a fresh nonce with
+/// HMAC-SHA256(token, nonce). Only the engine we started can, so the token itself is never sent
+/// to a listener that has not proven it holds it (another session's engine, or any other
+/// program, may have won the port race).
 const LAUNCH_CHECK_PATH: &str = "/api/launch-check";
 
 /// How to launch the engine; the supervisor appends host, port and
@@ -561,13 +561,9 @@ impl Worker {
                 return Err(End::ExitedEarly(engine.log.fail(&message)));
             }
             // Health is not gated, so a 200 alone may come from another session's engine that
-            // took the port first; it must also accept our token.
+            // took the port first; the listener must also prove it holds our token.
             if http.get(&health).send().is_ok_and(|r| r.status() == reqwest::StatusCode::OK)
-                && http
-                    .get(&check)
-                    .header(LAUNCH_HEADER, &self.token)
-                    .send()
-                    .is_ok_and(|r| r.status() != reqwest::StatusCode::UNAUTHORIZED)
+                && holds_token(http, &check, &self.token)
             {
                 return Ok(());
             }
@@ -669,6 +665,57 @@ impl EngineLog {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n")
     }
+}
+
+/// True when the listener at `check` answers a fresh nonce with HMAC-SHA256(token, nonce).
+/// Fails closed: any error, any status but 200, a missing or wrong proof all mean no.
+fn holds_token(http: &reqwest::blocking::Client, check: &str, token: &str) -> bool {
+    let nonce = new_token();
+    let Ok(response) = http.get(format!("{check}?nonce={nonce}")).send() else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(body) = response.text() else {
+        return false;
+    };
+    let proof = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("proof").and_then(|p| p.as_str()).map(str::to_owned));
+    let expected = hex(&hmac_sha256(token.as_bytes(), nonce.as_bytes()));
+    proof.is_some_and(|p| same_bytes(p.as_bytes(), expected.as_bytes()))
+}
+
+/// HMAC-SHA256 (RFC 2104).
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Comparison whose time does not depend on where the inputs differ.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// 32 random bytes as lowercase hex.
@@ -920,6 +967,25 @@ mod tests {
         for _ in 0..20 {
             assert_ne!(free_port_except(Some(previous)).unwrap(), previous);
         }
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231() {
+        // Test case 2, and test case 6 (a key longer than one block).
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+        assert!(same_bytes(b"ab", b"ab"));
+        assert!(!same_bytes(b"ab", b"ac"));
+        assert!(!same_bytes(b"ab", b"abc"));
     }
 
     #[test]
