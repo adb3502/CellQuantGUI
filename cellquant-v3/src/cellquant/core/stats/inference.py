@@ -4,8 +4,13 @@ Two families, each with a two-group test, an omnibus test and comparisons agains
 
 - rank-based: Mann-Whitney (two-sided); Kruskal-Wallis with Dunn's test (Dunn 1964, with the
   tie correction), Bonferroni or Holm adjusted; effect sizes rank-biserial r and epsilon-squared.
-- mean-based: Welch's t test; Welch's ANOVA (Welch 1951) with Dunnett's test against the
-  reference (Dunnett 1955); effect sizes Hedges' g and eta-squared.
+- mean-based: Welch's t test; Welch's ANOVA (Welch 1951) followed by Welch's t tests against
+  the reference, Holm-adjusted (both steps allow unequal variances); effect sizes Hedges' g and
+  eta-squared.
+
+Dunnett's test (Dunnett 1955) is kept below for reference, but nothing follows Welch's ANOVA
+with it: it pools the variances, and with unequal spreads its familywise error is several
+times the nominal 5 %.
 
 Where scipy has the test it is used as is. Dunn's test, Welch's ANOVA and the Dunnett
 probability are written out from their published formulas: scipy has no Dunn's test or Welch's

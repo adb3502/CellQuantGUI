@@ -336,6 +336,39 @@ def test_compare_conditions_every_level_against_direct_calls(k):
     assert "pseudoreplication" in res["caution"] and not res["has_replicates"]
 
 
+def test_welch_anova_is_followed_by_holm_adjusted_welch_t_tests():
+    """After Welch's ANOVA each condition is compared with the reference by Welch's t test,
+    Holm-adjusted over the k - 1 comparisons: both steps allow unequal variances."""
+    names = ["DMSO", "A", "B", "C"]
+    df = synthetic(names, 4, 12, seed=21)
+    res = run(df, order=names, reference="DMSO")["levels"]["fields"]["parametric"]
+    fields = {c: df[df.Condition == c].groupby("ImageSet", sort=False)["X_CTCF"].median().to_numpy() for c in names}
+    raw = [ss.ttest_ind(fields[c], fields["DMSO"], equal_var=False).pvalue for c in names[1:]]
+    assert res["omnibus"]["test"] == "Welch's ANOVA"
+    assert res["pairwise_test"] == "Welch's t tests against DMSO, Holm-adjusted"
+    assert res["adjustment"] == "Holm"
+    for c, p, pa in zip(res["comparisons"], raw, adjust_pvalues(raw, "holm")):
+        assert c["test"] == "Welch's t test" and c["adjustment"] == "Holm"
+        assert close(c["p"], p) and close(c["p_adjusted"], pa)
+        assert c["effect_name"] == "Hedges' g"
+
+
+def test_welch_comparisons_keep_familywise_error_near_5_percent_with_unequal_variances():
+    """All true means equal; the reference and C have 12 fields with SD 1, B has 3 fields with
+    SD 4. Pooled-variance Dunnett gave a familywise error of about 0.37 here; Welch t tests with
+    Holm must stay near the nominal 5 %."""
+    from cellquant.core.stats.compare import level_result
+
+    r = np.random.default_rng(2026)
+    runs, hits = 3000, 0
+    for _ in range(runs):
+        g = {"R": r.normal(0, 1, 12), "B": r.normal(0, 4, 3), "C": r.normal(0, 1, 12)}
+        res = level_result(g, ["R", "B", "C"], "R", "parametric", "bonferroni", "fields")
+        hits += any(c["p_adjusted"] is not None and c["p_adjusted"] < 0.05 for c in res["comparisons"])
+    fwer = hits / runs
+    assert 0.025 < fwer < 0.07, fwer
+
+
 def test_tiny_field_counts_say_what_cannot_be_done():
     df = synthetic(["DMSO", "A"], 3, 10, seed=3)
     f = run(df, order=["DMSO", "A"], reference="DMSO")["levels"]["fields"]["nonparametric"]

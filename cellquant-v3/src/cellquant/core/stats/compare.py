@@ -18,8 +18,7 @@ import pandas as pd
 
 from cellquant.core.stats.descriptive import describe, num
 from cellquant.core.stats.inference import (
-    ADJUSTMENTS, dunn_vs_reference, dunnett_vs_reference, hedges_g, kruskal_wallis, mann_whitney, welch_anova,
-    welch_t,
+    ADJUSTMENTS, adjust_pvalues, dunn_vs_reference, kruskal_wallis, mann_whitney, welch_anova, welch_t,
 )
 
 FAMILIES = ("nonparametric", "parametric")
@@ -116,15 +115,20 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append(f"Dunn's test rests on a normal approximation, which is rough with fewer than 5 {many} "
                          "in a condition; treat its P values as approximate.")
     else:
-        rows = dunnett_vs_reference(vals, ri)
-        test = "Dunnett's test"
-        out["pairwise_test"] = f"Dunnett's multiple comparisons test against {reference}"
-        out["adjustment"] = "Dunnett"
-        for r in rows:
-            c = present[r["index"]]
-            r.update(effect_name="Hedges' g", effect=hedges_g(groups[c], groups[reference]),
-                     method="pooled variance, exact multivariate t probability", smallest_p=None)
-            out["comparisons"].append(_comparison(c, reference, groups, r, test, r["p_adjusted"], "Dunnett"))
+        # Welch's ANOVA allows unequal variances, so the comparisons with the reference must too:
+        # Welch's t test for each, Holm-adjusted over the k - 1 comparisons. (Dunnett's test pools
+        # the variances; with unequal spreads its familywise error is several times 5 %.)
+        test = "Welch's t test"
+        out["pairwise_test"] = f"Welch's t tests against {reference}, Holm-adjusted"
+        out["adjustment"] = "Holm"
+        others = [c for c in present if c != reference]
+        res = [welch_t(groups[c], groups[reference]) for c in others]
+        ok = [i for i, r in enumerate(res) if r["p"] is not None]
+        adj = dict(zip(ok, adjust_pvalues([res[i]["p"] for i in ok], "holm")))
+        for i, (c, r) in enumerate(zip(others, res)):
+            out["comparisons"].append(_comparison(c, reference, groups, r, test, adj.get(i), "Holm"))
+        if len(ok) < len(others):
+            notes.append("Welch's t test could not be computed where neither condition's values vary.")
     return out
 
 

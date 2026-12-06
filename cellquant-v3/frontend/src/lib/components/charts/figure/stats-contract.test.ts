@@ -105,7 +105,7 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 	it('names the tests and levels in the caption', () => {
 		const four = cases[0].result;
 		expect(bracketStats(four, 'cells', 'nonparametric')!.caption).toMatch(/^Kruskal-Wallis test on cells: H\(3\) = [\d.,]+, P [<=] [\d.]+\. Brackets on cells: Dunn's multiple comparisons test against DMSO, Bonferroni-adjusted\.$/);
-		expect(bracketStats(four, 'fields', 'parametric')!.caption).toMatch(/^Welch's ANOVA on field medians: F\(3, [\d.]+\) = [\d.,]+, P [<=>] [\d.]+\. Brackets on field medians: Dunnett's multiple comparisons test against DMSO\.$/);
+		expect(bracketStats(four, 'fields', 'parametric')!.caption).toMatch(/^Welch's ANOVA on field medians: F\(3, [\d.]+\) = [\d.,]+, P [<=>] [\d.]+\. Brackets on field medians: Welch's t tests against DMSO, Holm-adjusted\.$/);
 		const two = cases[4].result;
 		expect(bracketStats(two, 'cells', 'nonparametric')!.caption).toMatch(/^Brackets on cells: Mann-Whitney test, two-sided, P [<=>] [\d.]+\.$/);
 		expect(bracketStats(two, 'fields', 'parametric')!.caption).toMatch(/^Brackets on field medians: Welch's t test, two-sided, t\([\d.]+\) = −?[\d.]+, P [<=>] [\d.]+\.$/);

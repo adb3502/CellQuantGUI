@@ -57,7 +57,7 @@ def test_statistics_csv_export(quantified):
     df = pd.read_csv(io.StringIO(r.content.decode("utf-8")))
     assert set(df["Table"]) == {"Summary by condition", "Statistics (cells)", "Statistics (fields)"}
     tests = set(df["Test"].dropna())
-    assert {"Kruskal-Wallis test", "Dunn's test", "Welch's ANOVA", "Dunnett's test"} <= tests
+    assert {"Kruskal-Wallis test", "Dunn's test", "Welch's ANOVA", "Welch's t test"} <= tests
     for col in ("P", "Adjusted P", "Effect size", "Effect size value", "df", "n", "n reference"):
         assert col in df.columns
 

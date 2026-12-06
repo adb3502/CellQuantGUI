@@ -73,7 +73,7 @@
 		if (!f) return '';
 		if (!f.available) return 'not tested';
 		const o = f.omnibus ? `${f.omnibus.test}${f.pairwise_test ? ', then ' : ''}` : '';
-		const p = f.pairwise_test ? f.pairwise_test.replace(/^Dunn's multiple comparisons test/, "Dunn's test").replace(/^Dunnett's multiple comparisons test/, "Dunnett's test") : '';
+		const p = f.pairwise_test ? f.pairwise_test.replace(/^Dunn's multiple comparisons test/, "Dunn's test") : '';
 		return `${o}${p}`;
 	}
 	const counts = $derived.by(() => {

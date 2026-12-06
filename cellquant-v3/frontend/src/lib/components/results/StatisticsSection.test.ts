@@ -47,7 +47,7 @@ describe('Statistics section', () => {
 		const heads = [...el.querySelectorAll('th')].map((t) => t.textContent);
 		expect(heads).toEqual(['Comparison', 'Cells P', 'Effect', 'Fields P', 'Effect']);
 		expect(el.textContent).toContain("Kruskal-Wallis test, then Dunn's test against DMSO, Bonferroni-adjusted");
-		expect(el.textContent).toContain("Welch's ANOVA, then Dunnett's test against DMSO");
+		expect(el.textContent).toContain("Welch's ANOVA, then Welch's t tests against DMSO, Holm-adjusted");
 	});
 
 	it('says the pseudoreplication caution once, and what levels exist', () => {
