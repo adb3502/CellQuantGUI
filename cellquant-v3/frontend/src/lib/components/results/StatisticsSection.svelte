@@ -55,16 +55,16 @@
 	const fieldNoun = $derived(unitNoun('fields', prefs.fieldValue));
 	const rows = $derived.by(() => {
 		if (!stats || !cellF || !fieldF) return [];
-		const ref = stats.reference;
-		const names = stats.order.filter((c) => c !== ref || stats.order.length === 2);
-		const out: { label: string; cell: EngineFamily['comparisons'][number] | undefined; field: EngineFamily['comparisons'][number] | undefined }[] = [];
-		for (const c of names) {
-			const cell = cellF.comparisons.find((x) => x.condition === c);
-			const field = fieldF.comparisons.find((x) => x.condition === c);
-			if (!cell && !field) continue;
-			out.push({ label: `${c} vs ${(cell ?? field)!.reference}`, cell, field });
+		// One row per (condition, reference): a level never shows its P under another level's reference.
+		type Cmp = EngineFamily['comparisons'][number];
+		const pairs: { condition: string; reference: string }[] = [];
+		for (const x of [...cellF.comparisons, ...fieldF.comparisons]) {
+			if (!pairs.some((p) => p.condition === x.condition && p.reference === x.reference)) pairs.push({ condition: x.condition, reference: x.reference });
 		}
-		return out;
+		const at = (c: string) => stats.order.indexOf(c);
+		pairs.sort((a, b) => at(a.condition) - at(b.condition) || at(a.reference) - at(b.reference));
+		const find = (list: Cmp[], p: { condition: string; reference: string }) => list.find((x) => x.condition === p.condition && x.reference === p.reference);
+		return pairs.map((p) => ({ label: `${p.condition} vs ${p.reference}`, cell: find(cellF.comparisons, p), field: find(fieldF.comparisons, p) }));
 	});
 	const omnibus = $derived(cellF?.omnibus || fieldF?.omnibus ? { cell: cellF?.omnibus ?? null, field: fieldF?.omnibus ?? null } : null);
 	const nUsesAdjust = $derived(stats ? stats.order.length > 2 && (prefs.cellTests === 'nonparametric' || prefs.fieldTests === 'nonparametric') : false);

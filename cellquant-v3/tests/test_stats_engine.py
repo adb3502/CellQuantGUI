@@ -387,6 +387,22 @@ def test_no_reference_gives_the_omnibus_only():
     assert any("No reference" in n for n in res["notes"])
 
 
+@pytest.mark.parametrize("k", [3, 4])
+def test_a_reference_with_too_few_fields_is_never_replaced(k):
+    """Ctrl has one field: at the field level nothing is compared, whatever is left, and the
+    note says why. Two conditions left must not become "C vs B"."""
+    names = ["Ctrl", "B", "C", "D"][:k]
+    df = synthetic(names, 3, 10, seed=8)
+    df = df[~((df.Condition == "Ctrl") & (df.ImageSet != "s1"))]
+    res = run(df, order=names, reference="Ctrl")
+    for fam in ("nonparametric", "parametric"):
+        f = res["levels"]["fields"][fam]
+        assert f["comparisons"] == [], (k, fam)
+        assert f["notes"][-1] == "The reference, Ctrl, has fewer than 2 fields, so nothing is compared with it at this level."
+        assert f["available"] == (k > 3)  # with two conditions left there is no omnibus test to run
+    assert [c["reference"] for c in res["levels"]["cells"]["nonparametric"]["comparisons"]] == ["Ctrl"] * (k - 1)
+
+
 def test_field_means_and_holm():
     df = synthetic(["DMSO", "A", "B", "C"], 5, 8, seed=5)
     res = run(df, order=["DMSO", "A", "B", "C"], reference="DMSO", field_value="mean", adjust="holm")

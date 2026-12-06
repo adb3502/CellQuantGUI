@@ -112,6 +112,12 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 		const none = cases[3].result;
 		expect(bracketStats(none, 'cells', 'nonparametric')!.comparisons).toEqual([]);
 		expect(bracketStats(none, 'cells', 'nonparametric')!.caption).toContain('No reference condition is chosen');
+		const lost = structuredClone(four);
+		const lf = lost.levels.fields.parametric;
+		lf.pairwise_test = null;
+		lf.comparisons = [];
+		lf.notes = [...lf.notes, 'The reference, DMSO, has fewer than 2 fields, so nothing is compared with it at this level.'];
+		expect(bracketStats(lost, 'fields', 'parametric')!.caption).toMatch(/ The reference, DMSO, has fewer than 2 fields, so nothing is compared with it at this level\.$/);
 		expect(bracketStats(null, 'cells', 'nonparametric')).toBeNull();
 	});
 });

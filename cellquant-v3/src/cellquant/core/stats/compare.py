@@ -64,11 +64,18 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
     if len(present) < 2:
         notes.append(f"Tests at this level need at least 2 conditions with 2 or more {many} each.")
         return out
-    out["available"] = True
+    # A chosen reference that cannot be tested at this level is never replaced by another
+    # condition: the comparisons would carry the wrong reference.
+    lost_ref = (f"The reference, {reference}, has fewer than 2 {many}, so nothing is compared with it at this level."
+                if reference and reference not in present else None)
     vals = [groups[c] for c in present]
     k = len(present)
 
     if k == 2:
+        if lost_ref:
+            notes.append(lost_ref)
+            return out
+        out["available"] = True
         ref = reference if reference in present else present[0]
         other = present[1] if ref == present[0] else present[0]
         res = (mann_whitney if family == "nonparametric" else welch_t)(groups[other], groups[ref])
@@ -81,6 +88,7 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append(f"The {test} could not be computed: the values do not vary.")
         return out
 
+    out["available"] = True
     if family == "nonparametric":
         omni = kruskal_wallis(vals)
         out["omnibus"] = {"test": "Kruskal-Wallis test", **omni}
@@ -96,8 +104,7 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
             notes.append("Welch's ANOVA could not be computed: a condition's values do not vary.")
 
     if reference not in present:
-        notes.append("No reference condition is chosen, so no condition is compared with a reference."
-                     if not reference else f"The reference, {reference}, has too few {many} to compare with.")
+        notes.append(lost_ref or "No reference condition is chosen, so no condition is compared with a reference.")
         return out
     ri = present.index(reference)
     if family == "nonparametric":

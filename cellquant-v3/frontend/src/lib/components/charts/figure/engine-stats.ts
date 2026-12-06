@@ -138,7 +138,8 @@ export function bracketStats(r: EngineStats | null, level: StatsLevel, family: T
 		const o = f.omnibus;
 		const stat = statisticText(o.statistic_name, o.statistic, o.df, o.df2);
 		parts.push(o.p === null ? `${o.test} on ${noun}: not computed.` : `${o.test} on ${noun}: ${stat ? `${stat}, ` : ''}${exactP(o.p)}.`);
-		parts.push(f.pairwise_test ? `Brackets on ${noun}: ${f.pairwise_test}.` : 'No reference condition is chosen, so no pairwise comparisons are drawn.');
+		// Without comparisons, the engine's last note says why (no reference, or one it cannot test).
+		parts.push(f.pairwise_test ? `Brackets on ${noun}: ${f.pairwise_test}.` : (f.notes[f.notes.length - 1] ?? 'No reference condition is chosen, so no pairwise comparisons are drawn.'));
 	} else if (f.comparisons.length) {
 		const c = f.comparisons[0];
 		const stat = c.statistic_name === 'U' ? '' : statisticText(c.statistic_name, c.statistic, c.df);
