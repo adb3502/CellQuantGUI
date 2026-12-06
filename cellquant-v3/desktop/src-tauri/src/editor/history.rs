@@ -312,6 +312,11 @@ impl History {
         SavePoint { depth: self.floor.depth + self.undo.len(), serial: self.undo.last().map_or(self.floor.serial, |e| e.serial) }
     }
 
+    /// Some state of the history is known to be the file on disk.
+    pub fn knows_saved_state(&self) -> bool {
+        self.saved.is_some()
+    }
+
     /// The store differs from the file on disk.
     pub fn is_dirty(&self) -> bool {
         self.saved != Some(self.save_point())

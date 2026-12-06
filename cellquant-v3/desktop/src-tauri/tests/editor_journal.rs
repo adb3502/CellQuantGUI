@@ -1704,6 +1704,28 @@ fn undo_recovered_edits_takes_the_whole_recovery_back_in_one_step() {
 }
 
 #[test]
+fn undo_recovered_edits_before_any_save_leaves_the_image_clean() {
+    // Final review M-ED1: taken back onto the unchanged mask, the labels are the file again; a commit
+    // then would mark the image hand-edited and its results stale for nothing.
+    let (ds, _) = crashed_with_twenty("cq journal undo recovery clean ");
+    let modified = || std::fs::metadata(&ds.mask).unwrap().modified().unwrap();
+    let before = modified();
+    let app = ds.launch(false);
+    assert_eq!(app.info.recovered_edits, 20);
+    assert!(app.dirty());
+    assert_eq!(app.host.undo_recovery(app.handle).unwrap(), 20);
+    assert_eq!(app.labels(), many_cells());
+    assert!(!app.dirty(), "the labels are the file");
+    app.tick_at(Duration::from_secs(30));
+    assert_eq!((modified(), on_disk(&ds.mask)), (before, many_cells()), "nothing was committed");
+    assert_eq!(app.undo_redo(), (21, 0), "the step stays in the history");
+    // A crash now recovers nothing: the journal started afresh.
+    drop(app);
+    let app = ds.launch(false);
+    assert_eq!((app.info.recovered_edits, app.labels()), (0, many_cells()));
+}
+
+#[test]
 fn undo_recovered_edits_ends_with_the_next_edit() {
     let (ds, _) = crashed_with_twenty("cq journal undo recovery ends ");
     let app = ds.launch(false);

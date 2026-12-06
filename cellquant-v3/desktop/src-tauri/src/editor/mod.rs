@@ -1512,14 +1512,14 @@ impl EditorHost {
         let nothing = || EditorError::Invalid(journal::NOTHING_RECOVERED.into());
         let journal = store.journal().ok_or_else(nothing)?;
         let batch = store.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let (count, records) = journal.take_recovered().ok_or_else(nothing)?;
+        let (count, records, onto_mask) = journal.take_recovered().ok_or_else(nothing)?;
         let tiles: std::collections::BTreeSet<(u32, u32)> = records.iter().flat_map(|(_, d)| d.iter().map(|d| (d.tx, d.ty))).collect();
         let mut before = Vec::with_capacity(tiles.len());
         for &(tx, ty) in &tiles {
             match store.labels.tile(0, tx, ty) {
                 Ok(tile) => before.push(((tx, ty), journal::interior(&tile), tile.w as u32)),
                 Err(e) => {
-                    journal.set_recovered(Some((count, records)));
+                    journal.set_recovered(Some((count, records, onto_mask)));
                     return Err(e);
                 }
             }
@@ -1531,7 +1531,7 @@ impl EditorHost {
                 for (kind, diffs) in &records[i + 1..] {
                     let _ = ops::replay_entry(&store, &entry(diffs), *kind == EditKind::Undo);
                 }
-                journal.set_recovered(Some((count, records)));
+                journal.set_recovered(Some((count, records, onto_mask)));
                 return Err(e);
             }
         }
@@ -1541,10 +1541,26 @@ impl EditorHost {
             diffs.extend(journal::tile_change(tx, ty, w, &old, &now));
         }
         store.end_stroke();
+        // The labels are the mask file again only if nothing was saved since
+        // the recovery (a save would have put the recovered edits in the file)
+        // and no save is under way.
+        let back_to_file = onto_mask && !history.knows_saved_state() && store.in_flight.load(Ordering::SeqCst) == 0;
         if !diffs.is_empty() {
             history.push(history::HistoryEntry::new("Undo recovered edits".into(), diffs));
             let edit_id = self.0.next_edit.fetch_add(1, Ordering::SeqCst);
             self.journal_edit(&store, &history, EditKind::Apply, edit_id, None);
+        }
+        if back_to_file {
+            // Every recovered action is taken back and they were replayed onto
+            // the mask file itself: the labels are that file again. Nothing to
+            // save (a save would mark the image hand-edited and its results
+            // stale for no change), and the journal starts afresh, as after a
+            // discard; the history keeps the step, so the person can redo it.
+            let point = history.save_point();
+            history.mark_saved_at(point, store.labels.fingerprint());
+            if let Err(e) = journal.reset(store.labels.fingerprint()) {
+                self.journal_failed(&store, &journal, &e);
+            }
         }
         drop(batch);
         self.after_edit(&store, history.is_dirty());

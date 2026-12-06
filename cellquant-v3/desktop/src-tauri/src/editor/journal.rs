@@ -617,9 +617,11 @@ struct Inner {
     limits: Option<Bounds>,
 }
 
-/// User actions replayed when the image was opened: how many, and each
-/// record replayed (in order), for "Undo recovered edits".
-pub(crate) type RecoveredActions = (u32, Vec<(EditKind, Vec<TileDiff>)>);
+/// User actions replayed when the image was opened: how many, each record
+/// replayed (in order), for "Undo recovered edits", and whether they were
+/// replayed onto the mask file the store opened (not a kept copy of an
+/// earlier one): taking them all back then leaves the labels equal to it.
+pub(crate) type RecoveredActions = (u32, Vec<(EditKind, Vec<TileDiff>)>, bool);
 
 /// One store's journal.
 pub struct Journal {
@@ -1915,7 +1917,7 @@ pub(crate) fn recover(store: &Store, history: &mut History) -> Recovered {
     if let Err(e) = journal.adopt(journal_base, header.created.clone(), frames, copies) {
         notices.push(format!("Edits to this image are not protected against a crash: {}.", super::save::message_of(&e)));
     }
-    journal.set_recovered(Some((out.replayed, replayed)));
+    journal.set_recovered(Some((out.replayed, replayed, matches!(onto, Onto::Mask { .. }))));
     delete_recorded(&unused);
     if let Onto::Copy(copy) = onto {
         // The store reads it: its base copy, under the copy's own fingerprint.
