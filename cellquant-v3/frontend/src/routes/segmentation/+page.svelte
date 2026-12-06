@@ -37,7 +37,7 @@
 		segRunning, segProgress, segMessage, segStage, segWsStatus,
 		segElapsed, segResult, segLogs, segCompletedImages,
 		nuclearSegAvailable,
-		conditionOverrides, type ConditionSegOverride, type CompletedImage,
+		conditionOverrides, overridesFor, type ConditionSegOverride, type CompletedImage,
 		nellieSegParams, type NellieSegParams,
 		nellieTaskId, nellieRunning, nellieProgress, nellieMessage, nellieStage, nellieStatus, nellieResult,
 	} from '$stores/segmentation';
@@ -264,6 +264,7 @@
 	let modelLabel = $derived(describeModel($segParams.model_type, customModels));
 	let condChOverrideSummary = $derived(
 		Object.entries($conditionOverrides)
+			.filter(([name]) => $conditions.some((c) => c.name === name))
 			.filter(([, ov]) => ov.segmentation_suffixes && ov.segmentation_suffixes.length > 0)
 			.map(([name, ov]) => `${name}: ${ov.segmentation_suffixes!.map(s => $channelRoles.find(r => r.suffix === s)?.name || s).join(', ')}`)
 	);
@@ -413,13 +414,7 @@
 				.map(r => r.suffix);
 
 			// Build per-condition overrides (filter out empty ones)
-			const overrides: Record<string, Record<string, unknown>> = {};
-			for (const [name, ov] of Object.entries($conditionOverrides)) {
-				const filtered = Object.fromEntries(
-					Object.entries(ov).filter(([, v]) => v !== undefined && v !== null)
-				);
-				if (Object.keys(filtered).length > 0) overrides[name] = filtered;
-			}
+			const overrides = overridesFor($conditionOverrides, $conditions.map((c) => c.name));
 
 			// Batch size had no effect on segmentation (images are segmented one
 			// at a time), so it is no longer offered or sent; old saved settings may hold one.
