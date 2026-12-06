@@ -66,8 +66,11 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
         return out
     # A chosen reference that cannot be tested at this level is never replaced by another
     # condition: the comparisons would carry the wrong reference.
-    lost_ref = (f"The reference, {reference}, has fewer than 2 {many}, so nothing is compared with it at this level."
-                if reference and reference not in present else None)
+    lost_ref = None
+    if reference and reference not in groups:
+        lost_ref = f"The reference, {reference}, is not one of the conditions here, so nothing is compared with it."
+    elif reference and reference not in present:
+        lost_ref = f"The reference, {reference}, has fewer than 2 {many}, so nothing is compared with it at this level."
     vals = [groups[c] for c in present]
     k = len(present)
 
@@ -78,6 +81,8 @@ def level_result(groups: dict[str, np.ndarray], order: list[str], reference: str
         out["available"] = True
         ref = reference if reference in present else present[0]
         other = present[1] if ref == present[0] else present[0]
+        if not reference:
+            notes.append(f"No reference condition is chosen, so {ref} is used as the reference.")
         res = (mann_whitney if family == "nonparametric" else welch_t)(groups[other], groups[ref])
         test = "Mann-Whitney test" if family == "nonparametric" else "Welch's t test"
         out["pairwise_test"] = f"{test}, two-sided"

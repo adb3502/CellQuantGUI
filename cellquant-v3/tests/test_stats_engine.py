@@ -403,6 +403,23 @@ def test_a_reference_with_too_few_fields_is_never_replaced(k):
     assert [c["reference"] for c in res["levels"]["cells"]["nonparametric"]["comparisons"]] == ["Ctrl"] * (k - 1)
 
 
+def test_two_conditions_without_a_reference_say_which_one_is_used():
+    df = synthetic(["DMSO", "A"], 3, 10, seed=9)
+    f = run(df, order=["DMSO", "A"], reference=None)["levels"]["cells"]["parametric"]
+    assert [(c["condition"], c["reference"]) for c in f["comparisons"]] == [("A", "DMSO")]
+    assert "No reference condition is chosen, so DMSO is used as the reference." in f["notes"]
+
+
+@pytest.mark.parametrize("names", [["DMSO", "A"], ["DMSO", "A", "B"]])
+def test_a_reference_that_is_not_a_condition_is_named_as_such(names):
+    df = synthetic(names, 3, 10, seed=10)
+    res = run(df, order=names, reference="DSMO")
+    for level in ("cells", "fields"):
+        f = res["levels"][level]["nonparametric"]
+        assert f["comparisons"] == []
+        assert f["notes"][-1] == "The reference, DSMO, is not one of the conditions here, so nothing is compared with it."
+
+
 def test_field_means_and_holm():
     df = synthetic(["DMSO", "A", "B", "C"], 5, 8, seed=5)
     res = run(df, order=["DMSO", "A", "B", "C"], reference="DMSO", field_value="mean", adjust="holm")
