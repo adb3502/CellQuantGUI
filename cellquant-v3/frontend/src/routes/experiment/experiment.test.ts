@@ -24,6 +24,8 @@ vi.mock('$api/client', async (orig) => ({
 import { get } from 'svelte/store';
 import { pendingScanFolder, setProjectAccess, experimentPath, channelRoles } from '$stores/experiment';
 import { sessionId } from '$stores/session';
+import { segTaskId, segCompletedImages } from '$stores/segmentation';
+import { quantTaskId } from '$stores/quantification';
 import Page from './+page.svelte';
 import WithContextBar from '$lib/components/studio/__fixtures__/WithContextBar.svelte';
 import { conditions, detection } from '$stores/experiment';
@@ -194,6 +196,16 @@ describe('experiment page re-scan', () => {
 		await tick();
 		expect(configureMock).toHaveBeenCalledTimes(1);
 		expect(configureMock.mock.calls[0][1].marker_names).toEqual(['TMRM']);
+	});
+
+	it('opening another folder forgets the segmentation and quantification runs', async () => {
+		segTaskId.set('old-seg');
+		segCompletedImages.set([{ condition: 'Old', baseName: 'img' }]);
+		quantTaskId.set('old-quant');
+		await rescan(false);
+		expect(get(segTaskId)).toBeNull();
+		expect(get(segCompletedImages)).toEqual([]);
+		expect(get(quantTaskId)).toBeNull();
 	});
 
 	it('a successful scan adds the folder to the recent experiments', async () => {

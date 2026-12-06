@@ -23,9 +23,7 @@ import {
 	setProjectAccess
 } from '$stores/experiment';
 import { showToast } from '$stores/toast';
-import { resetSegState } from '$stores/segmentation';
-import { resetNellieState } from '$stores/nellie';
-import { quantRunning, quantTaskId } from '$stores/quantification';
+import { resetRunState } from '$lib/runState';
 import { trackTaskId } from '$stores/tracking';
 import { videoTaskId } from '$stores/video';
 import { sabetagalTaskId } from '$stores/sabetagal';
@@ -45,10 +43,8 @@ function forgetOpenFolder(): void {
 	excludedReasons.set(new Map());
 	setProjectAccess({});
 	// Jobs that were running died with the engine: unstick their pages.
-	resetSegState();
-	resetNellieState();
-	quantRunning.set(false);
-	for (const id of [quantTaskId, trackTaskId, videoTaskId, sabetagalTaskId, activeTaskId]) id.set(null);
+	resetRunState();
+	for (const id of [trackTaskId, videoTaskId, sabetagalTaskId, activeTaskId]) id.set(null);
 }
 
 /** Start watching; returns a function that stops. */
