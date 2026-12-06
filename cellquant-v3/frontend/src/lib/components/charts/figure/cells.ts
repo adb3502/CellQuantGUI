@@ -8,6 +8,7 @@
  * pins the two to the same cells.
  */
 import type { Cell } from './summary';
+import { fieldMedians } from './stats';
 
 export type Measurement = { column: string } | { numerator: string; denominator: string };
 
@@ -54,4 +55,18 @@ export function statisticsCells(byCond: Map<string, Cell[]>, positiveOnly: boole
 	const out: { condition: string; field: string; value: number; row: number }[] = [];
 	for (const [condition, cells] of byCond) for (const c of cells) if (!positiveOnly || c.value > 0) out.push({ condition, field: c.field, value: c.value, row: c.row ?? -1 });
 	return out.sort((a, b) => a.row - b.row);
+}
+
+/**
+ * One point per field of view: the median of its cells (the Per-field view). On a log axis the
+ * cells at or below 0 are left out first, as the engine does (`positive_only`), so the drawn
+ * medians are the ones tested.
+ */
+export function fieldMedianCells(byCond: Map<string, Cell[]>, positiveOnly: boolean): Map<string, Cell[]> {
+	const out = new Map<string, Cell[]>();
+	for (const [name, cells] of byCond) {
+		const use = positiveOnly ? cells.filter((c) => c.value > 0) : cells;
+		out.set(name, fieldMedians(use).map((f) => ({ value: f.median, field: f.field, id: `field ${f.field} (${f.n} cells)` })));
+	}
+	return out;
 }

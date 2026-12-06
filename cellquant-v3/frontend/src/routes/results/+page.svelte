@@ -40,8 +40,7 @@
 	import { summarise, type Cell, type SummaryTable } from '$lib/components/charts/figure/summary';
 	import { buildScatter, buildSpatial } from '$lib/components/charts/figure/maps';
 	import { metricName, metricTitle } from '$lib/components/charts/figure/format';
-	import { fieldMedians } from '$lib/components/charts/figure/stats';
-	import { cellsByCondition, measurementValue, type Measurement, type StatsRequest } from '$lib/components/charts/figure/cells';
+	import { cellsByCondition, fieldMedianCells, measurementValue, type Measurement, type StatsRequest } from '$lib/components/charts/figure/cells';
 	import { bracketStats, type BracketStats, type EngineStats, type StatsLevel } from '$lib/components/charts/figure/engine-stats';
 	import { colourConditions, PALETTES, resolvePalette, type FigureMode } from '$lib/components/charts/figure/palettes';
 	import { sizeById, type FigureSize } from '$lib/components/charts/figure/style';
@@ -169,12 +168,6 @@
 		return cellsByCondition(chartRows, condCol, measurementValue(m), excludeZeros);
 	}
 
-	/** One point per field of view: its median (the Per-FOV view). */
-	function fieldMedianCells(byCond: Map<string, Cell[]>): Map<string, Cell[]> {
-		const out = new Map<string, Cell[]>();
-		for (const [name, cells] of byCond) out.set(name, fieldMedians(cells).map((f) => ({ value: f.median, field: f.field, id: `field ${f.field} (${f.n} cells)` })));
-		return out;
-	}
 
 	const num = (v: unknown) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
@@ -309,7 +302,7 @@
 		if (activeTab === 'perfov') {
 			const vt = metricTitle(metric);
 			const g: FigureGraph = graph === 'histogram' || graph === 'density' || graph === 'superplot' ? 'scatter' : graph;
-			return { kind: 'scene', make: sceneMaker(fieldMedianCells(cellsFor({ column: metric })), vt, g, 'field medians', brackets), valueTitle: vt, title: `${metricName(metric)}, field medians by condition`, empty: '' };
+			return { kind: 'scene', make: sceneMaker(fieldMedianCells(cellsFor({ column: metric }), logScale), vt, g, 'field medians', brackets), valueTitle: vt, title: `${metricName(metric)}, field medians by condition`, empty: '' };
 		}
 		if (activeTab === 'jc1') {
 			const red = jc1RedActive;

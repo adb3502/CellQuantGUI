@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import contract from './stats-contract.json';
-import { cellsByCondition, measurementValue, statisticsCells, type StatsRequest } from './cells';
+import { cellsByCondition, fieldMedianCells, measurementValue, statisticsCells, type StatsRequest } from './cells';
 import { bracketStats, type EngineStats, type StatsLevel, type TestFamily } from './engine-stats';
 import { buildColumnFigure, type ColumnGroup } from './column';
 import { exactP } from './format';
@@ -59,6 +59,16 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 			}
 		});
 
+		if (c.request.field_value === 'median')
+			it(`${c.name}: the Per-field figure draws the field medians the engine tests`, () => {
+				const drawn = fieldMedianCells(figureCells(c), c.request.positive_only);
+				for (const s of c.result.summary) {
+					const meds = (drawn.get(s.condition) ?? []).map((x) => x.value);
+					expect(meds.length).toBe(s.n_fields);
+					expect(mean(meds) / s.fields.mean! - 1).toBeLessThan(1e-12);
+				}
+			});
+
 		for (const level of ['cells', 'fields'] as StatsLevel[])
 			for (const family of ['nonparametric', 'parametric'] as TestFamily[])
 				it(`${c.name}: brackets on ${level} (${family}) show the engine's P values`, () => {
@@ -84,6 +94,13 @@ describe('figure and engine: one set of cells, one set of P values', () => {
 					expect(sceneToSvg(fig.scene)).not.toContain('NaN');
 				});
 	}
+
+	it('a log axis changes the field medians: cells at or below 0 are left out before the median', () => {
+		const c = cases.find((x) => x.request.positive_only)!;
+		const kept = fieldMedianCells(figureCells(c), true);
+		const every = fieldMedianCells(figureCells(c), false);
+		expect([...kept.values()].flat().map((x) => x.value)).not.toEqual([...every.values()].flat().map((x) => x.value));
+	});
 
 	it('names the tests and levels in the caption', () => {
 		const four = cases[0].result;
