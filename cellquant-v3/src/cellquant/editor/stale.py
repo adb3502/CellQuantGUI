@@ -35,7 +35,9 @@ from cellquant.editor import state
 from cellquant.tasks import frames, run_record
 
 JOURNAL_DIR = ".edits"
-_LOGIN_TAG = re.compile(r"[A-Za-z0-9_%-]+")
+# A login tag (journal.rs ``login_tag``): escaped login, or, when that is
+# longer than 64 characters, an escaped prefix + "~" + 16 lower-case hex digits.
+_LOGIN_TAG = re.compile(r"[A-Za-z0-9_%-]+(?:~[0-9a-f]{16})?")
 CTCF_KINDS = ("cell", "nuclear")
 
 EDITED_KEPT = "edited in the editor — kept"
