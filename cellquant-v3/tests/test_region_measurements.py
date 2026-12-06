@@ -86,7 +86,8 @@ def test_nucleus_covering_whole_cell_has_empty_cyto_and_ratio():
     with np.errstate(all="raise"):
         m = region_measurements(img, cells, cells.copy(), LABELS, 100.0, nuclear=True, cyto=True)
     assert m["has_nucleus"].tolist() == [True]
-    assert m["Nuc_Area"][0] == 400 and m["Cyto_Area"][0] == 0
+    # Empty, like the mito column {marker}_CytoArea: there is no cytoplasm to measure.
+    assert m["Nuc_Area"][0] == 400 and np.isnan(m["Cyto_Area"][0])
     assert np.isnan(m["Cyto_CTCF"][0]) and np.isnan(m["Cyto_Mean"][0]) and np.isnan(m["NucCyto_Ratio"][0])
     assert not np.isnan(m["Nuc_Mean"][0])
 
