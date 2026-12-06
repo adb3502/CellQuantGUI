@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
-const { sockets, cancelTaskMock, getMaskStatusMock, runSegMock, runQuantMock } = vi.hoisted(() => ({
+const { sockets, cancelTaskMock, getMaskStatusMock, runSegMock, runQuantMock, statusMock } = vi.hoisted(() => ({
+	statusMock: vi.fn(),
 	sockets: [] as Array<{ handler: ((m: unknown) => void) | null }>,
 	cancelTaskMock: vi.fn(),
 	getMaskStatusMock: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock('$api/client', async (orig) => ({
 	listCustomModels: vi.fn().mockResolvedValue({
 		models: [{ name: 'senescent_v2', path: 'C:\\Saini Lab\\models\\senescent_v2\\model', n_training_images: 12 }]
 	}),
-	getSegmentationStatus: vi.fn().mockResolvedValue({ status: 'running' })
+	getSegmentationStatus: statusMock
 }));
 
 import { sessionId } from '$stores/session';
@@ -73,6 +74,8 @@ describe('segmentation page', () => {
 		cancelTaskMock.mockReset();
 		getMaskStatusMock.mockReset();
 		getMaskStatusMock.mockRejectedValue(new Error('none'));
+		statusMock.mockReset();
+		statusMock.mockResolvedValue({ status: 'running' });
 		resetSegState();
 		setProjectAccess({});
 		sessionId.set('s1');
@@ -186,6 +189,44 @@ describe('segmentation page', () => {
 		expect(target.textContent).not.toMatch(/batch \d/);
 		expect(body).not.toHaveProperty('batch_size');
 		segParams.update((p) => ({ ...p, batch_size: 4 }));
+	});
+
+	it('a quantification that fails at once never strands the page: socket first, other tasks ignored, status polled', async () => {
+		runQuantMock.mockReset();
+		let socketsAtPost = -1;
+		runQuantMock.mockImplementation(async () => {
+			socketsAtPost = sockets.length;
+			return { task_id: 'q-1' };
+		});
+		statusMock.mockImplementation(async (id: string) =>
+			id === 'q-1' ? { status: 'error', error: 'No masks to quantify.' } : { status: 'running' }
+		);
+		getMaskStatusMock.mockResolvedValue({ total_masks: 2, expected_total: 2, is_complete: true, has_results: false, results_n_cells: 0, conditions: [] });
+		render();
+		await tick();
+		await tick();
+		flushSync();
+		vi.useFakeTimers();
+		try {
+			const before = sockets.length;
+			buttonByText('Quantify existing masks')!.click();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			// The progress socket was open before the request went out.
+			expect(socketsAtPost).toBe(before + 1);
+			expect(buttonByText('Quantify existing masks')).toBeUndefined();
+			// Another task's end is not this run's end.
+			sockets[sockets.length - 1].handler!({ type: 'task_complete', task_id: 'someone-else', status: 'complete' });
+			flushSync();
+			expect(buttonByText('Quantify existing masks')).toBeUndefined();
+			// The terminal event was missed; the status poll ends the run.
+			await vi.advanceTimersByTimeAsync(3100);
+			flushSync();
+			expect(buttonByText('Quantify existing masks')).toBeDefined();
+			expect(target.textContent).toContain('No masks to quantify.');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('the combined run sends the same markers and mitochondrial markers as the Quantification page', async () => {
