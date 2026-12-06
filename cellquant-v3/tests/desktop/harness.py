@@ -34,6 +34,8 @@ PROJECT = Path(__file__).resolve().parents[2]
 DEBUG_EXE = PROJECT / "desktop" / "src-tauri" / "target" / "debug" / "CellQuant.exe"
 EXE = Path(os.environ["CELLQUANT_APP_EXE"]) if os.environ.get("CELLQUANT_APP_EXE") else DEBUG_EXE
 MODELS = PROJECT / "dist" / "models"
+_MAIN_WINDOW = json.loads((PROJECT / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))["app"]["windows"][0]
+WINDOW_SIZE = (_MAIN_WINDOW["width"], _MAIN_WINDOW["height"])
 BUILD = (r"cd desktop && npm run tauri build -- --debug --no-bundle  (builds the frontend and src-tauri\target\debug\CellQuant.exe;"
          r" without --debug: target\release, then set CELLQUANT_APP_EXE to it)")
 
@@ -292,6 +294,7 @@ class App:
         try:
             self.root_proc = psutil.Process(self.proc.pid)
             self.page = Page(self._page_url())
+            self._lay_out_at_the_window_size()
         except BaseException:
             # The fixture never receives an App whose constructor failed, so nothing else would
             # kill the shell and its engine and webview processes (and the next run would skip).
@@ -312,6 +315,16 @@ class App:
                 return pages[0]["webSocketDebuggerUrl"]
             time.sleep(0.3)
         raise AssertionError("the webview never offered a debugging page")
+
+    def _lay_out_at_the_window_size(self):
+        """Lay the page out at the window size tauri.conf.json asks for (1440x900) when the screen is too
+        small for it. Windows shrinks the window to the screen (a disconnected session's virtual display is
+        1024x768), and below 1100 px the docks collapse by design (spec §8.1), hiding the panels the tests
+        read, such as Setup's Detection. Mouse input goes through CDP, so it follows the emulated layout."""
+        width = self.page.eval("window.innerWidth")
+        if isinstance(width, (int, float)) and width < WINDOW_SIZE[0]:
+            self.page.call("Emulation.setDeviceMetricsOverride", width=WINDOW_SIZE[0], height=WINDOW_SIZE[1],
+                           deviceScaleFactor=0, mobile=False)
 
     def engine_processes(self) -> list:
         """Everything the app started other than itself (the engine, and its own children)."""

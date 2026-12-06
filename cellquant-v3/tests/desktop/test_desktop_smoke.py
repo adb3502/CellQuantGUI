@@ -1254,7 +1254,10 @@ def _mouse_on_canvas(page, kind: str, dx: float = 0.0):
     """A real mouse event (CDP input) at the canvas centre, `dx` CSS pixels to the right."""
     x, y = page.eval("(() => { const r = document.querySelector('.editor-canvas canvas').getBoundingClientRect();"
                      " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
-    page.call("Input.dispatchMouseEvent", type=kind, x=x + dx, y=y, button="left", clickCount=1)
+    # `buttons` says the left button is held from the press to the release: a move without it reads as a
+    # lost press (the editor ends the stroke, as after Alt+Tab).
+    page.call("Input.dispatchMouseEvent", type=kind, x=x + dx, y=y, button="left", clickCount=1,
+              buttons=0 if kind == "mouseReleased" else 1)
 
 
 def test_editor_refuses_to_leave_mid_stroke_and_leaves_a_failing_save_to_its_journal(app, dataset):
@@ -1307,13 +1310,23 @@ def test_editor_refuses_to_leave_mid_stroke_and_leaves_a_failing_save_to_its_jou
     # Mid-stroke: refused (while brushing, PgDn is the next-image key; ] sizes the brush).
     _press(page, "b", "KeyB")
     _mouse_on_canvas(page, "mousePressed")
-    _mouse_on_canvas(page, "mouseMoved", 15)
-    _key(page, "PageDown", "PageDown")
-    page.wait_for(f"document.body.innerText.includes({json.dumps('Finish the stroke or shape first')})",
-                  "the refusal toast", timeout=10)
-    time.sleep(0.5)
-    assert page.eval(selected) == "field1" and page.eval("window.__cqEditor.info().handle") == handle
-    _mouse_on_canvas(page, "mouseReleased", 15)
+    try:
+        _mouse_on_canvas(page, "mouseMoved", 15)
+        _key(page, "PageDown", "PageDown")
+        try:
+            page.wait_for(f"document.body.innerText.includes({json.dumps('Finish the stroke or shape first')})",
+                          "the refusal toast", timeout=10)
+        except AssertionError as e:
+            # Say what the editor saw: its presses (down / up / cancel, and the gesture then) and whether
+            # the window had the focus (a blur ends a stroke).
+            raise AssertionError(f"{e}; focus {page.eval('document.hasFocus()')}; image"
+                                 f" {page.eval(selected)!r}; presses"
+                                 f" {page.eval('JSON.stringify((window.__cqPerf?.presses ?? []).slice(-6))')}") from None
+        time.sleep(0.5)
+        assert page.eval(selected) == "field1" and page.eval("window.__cqEditor.info().handle") == handle
+    finally:
+        # Released whatever happened: a press left down would turn every later test's click into a drag.
+        _mouse_on_canvas(page, "mouseReleased", 15)
     page.wait_for(f"{SAVE_STATE} === 'saved'", "the stroke saved", timeout=30)
 
     # A failing save: the mask is held open, so the engine cannot replace it.
