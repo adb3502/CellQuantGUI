@@ -194,7 +194,7 @@ class _Turn:
             if failure is not None:
                 if failure.code == "cancelled":
                     return await self.stopped()
-                logger.warning("AI provider error %s", failure.code)
+                logger.warning("AI provider error %s", failure)  # the code and the reason
                 await self.emit(error_event(failure.code, provider_error_message(failure)))
                 return f"error:{failure.code}"
             if result.stop == "refusal":

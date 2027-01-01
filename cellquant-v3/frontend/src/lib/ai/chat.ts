@@ -159,7 +159,12 @@ export function createChatStore(deps: ChatDeps): ChatStore {
 		};
 		try {
 			const result = await deps.stream(body, onEvent, controller.signal);
-			if (result.ended === 'disconnected' && get(store).phase !== 'cancelling') {
+			// The engine ends a failed turn with an `error` event and no `done`:
+			// that error is the answer, and the conversation is still there.
+			const failed = get(store).messages.at(-1)?.error != null;
+			if (failed) {
+				// nothing to add
+			} else if (result.ended === 'disconnected' && get(store).phase !== 'cancelling') {
 				updateLast((m) => (m.error = { code: 'restarted', message: MSG_RESTARTED }));
 				store.update((st) => ({ ...st, conversationId: null }));
 			} else if (result.ended === 'disconnected') {

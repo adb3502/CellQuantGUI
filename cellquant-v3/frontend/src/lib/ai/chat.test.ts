@@ -88,6 +88,16 @@ describe('chat store', () => {
 		expect(get(chat).messages[1].error).toEqual({ code: 'restarted', message: MSG_RESTARTED });
 	});
 
+	it('a turn the engine ends with an error keeps that error and the conversation', async () => {
+		const failure = { type: 'error' as const, code: 'bad_request', message: 'The assistant could not handle this request.' };
+		const { d } = deps([{ type: 'start', conversation_id: 'c1' }, failure], 'disconnected');
+		const chat = createChatStore(d);
+		await chat.send('q', 'chat', CTX);
+		expect(get(chat).messages[1].error).toEqual({ code: 'bad_request', message: failure.message });
+		expect(get(chat).conversationId).toBe('c1');
+		expect(get(chat).phase).toBe('idle');
+	});
+
 	it('HTTP refusals and an unreachable engine become messages, and the store returns to idle', async () => {
 		const busy = createChatStore(deps([], 'done', {
 			stream: vi.fn(async () => {

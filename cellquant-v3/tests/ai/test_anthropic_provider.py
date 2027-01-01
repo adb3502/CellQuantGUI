@@ -25,6 +25,7 @@ from cellquant.ai.providers.anthropic_api import (
     AnthropicApiProvider,
     echo_content,
     message_usage,
+    _ANY_VALUE,
     strict_schema,
 )
 from cellquant.ai.providers.base import AssistantTurn, ProviderError, StepRequest, ToolCall, ToolResult, UserTurn
@@ -98,6 +99,63 @@ def test_tool_schemas_fit_strict_mode():
             if node.get("type") == "object":
                 assert node["additionalProperties"] is False, spec.name
         assert s != {}
+
+
+def test_a_tool_without_inputs_keeps_an_empty_properties_map():
+    """``properties`` maps names to schemas: an empty map is "no inputs", not an untyped value."""
+    s = strict_schema({"type": "object", "properties": {}, "title": "_NoInput", "additionalProperties": False})
+    assert s == {"type": "object", "properties": {}, "additionalProperties": False, "required": []}
+
+
+def test_property_names_are_not_mistaken_for_schema_keywords():
+    s = strict_schema({"type": "object", "required": ["title"], "properties": {
+        "title": {"type": "string", "maxLength": 80, "title": "Title"},
+        "pattern": {},
+        "default": {"$ref": "#/$defs/maximum"},
+    }, "$defs": {"maximum": {"type": "integer", "minimum": 0}}})
+    assert s["properties"] == {
+        "title": {"type": "string"},
+        "pattern": _ANY_VALUE,
+        "default": {"$ref": "#/$defs/maximum"},
+    }
+    assert s["$defs"] == {"maximum": {"type": "integer"}}
+
+
+def _schemas(schema):
+    """Every sub-schema, stepping through name maps without taking them for schemas."""
+    if isinstance(schema, list):
+        for s in schema:
+            yield from _schemas(s)
+    elif isinstance(schema, dict):
+        yield schema
+        for k, v in schema.items():
+            if k in ("properties", "$defs", "definitions") and isinstance(v, dict):
+                for sub in v.values():
+                    yield from _schemas(sub)
+            elif k not in ("enum", "const", "required"):
+                yield from _schemas(v)
+
+
+def test_an_untyped_value_is_never_sent_as_an_empty_schema():
+    """The API rejects ``{}``; a pydantic ``Any`` field is ``{"title", "default"}``, empty once annotations go."""
+    assert strict_schema({"title": "Value", "default": None}) == _ANY_VALUE
+    for spec in tool_specs():
+        for node in _schemas(strict_schema(spec.input_schema)):
+            assert node != {}, spec.name
+
+
+def test_every_tool_schema_is_valid_json_schema():
+    """The API answers 400 to the whole request if one tool's schema is not valid draft 2020-12."""
+    jsonschema = pytest.importorskip("jsonschema")
+    for spec in tool_specs():
+        jsonschema.Draft202012Validator.check_schema(strict_schema(spec.input_schema))
+
+
+def test_tools_without_inputs_are_sent_with_no_properties():
+    no_input = [s for s in tool_specs() if not s.input_schema.get("properties")]
+    assert no_input, "expected at least one tool without inputs"
+    for spec in no_input:
+        assert strict_schema(spec.input_schema)["properties"] == {}, spec.name
 
 
 def test_explicit_key_and_no_other_credential(api, monkeypatch):

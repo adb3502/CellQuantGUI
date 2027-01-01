@@ -83,6 +83,8 @@ _SDK_LOGGERS = ("anthropic", "httpx2", "httpcore2")
 # JSON-schema keywords strict tool use does not accept (claude-api skill, JSON Schema Limitations).
 _UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
                 "maxLength", "minItems", "maxItems", "uniqueItems", "pattern", "title", "default"}
+# Keywords whose value maps names to schemas.
+_SCHEMA_MAPS = {"properties", "$defs", "definitions"}
 # An untyped value ("any JSON") stated as the types the engine accepts.
 _ANY_VALUE = {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "boolean"}, {"type": "null"},
                         {"type": "array", "items": {"type": "string"}}]}
@@ -97,7 +99,18 @@ def strict_schema(schema: Any) -> Any:
         return schema
     if schema == {}:
         return copy.deepcopy(_ANY_VALUE)
-    out = {k: strict_schema(v) for k, v in schema.items() if k not in _UNSUPPORTED}
+    out = {}
+    for k, v in schema.items():
+        if k in _UNSUPPORTED:
+            continue
+        if k in _SCHEMA_MAPS and isinstance(v, dict):
+            # A map of names to schemas, not a schema: its keys are the tool's own
+            # names (never keywords), and an empty map means "none", not "any value".
+            out[k] = {name: strict_schema(sub) for name, sub in v.items()}
+        else:
+            out[k] = strict_schema(v)
+    if not out:  # only annotations (a pydantic ``Any`` field is {"title": ..., "default": ...})
+        return copy.deepcopy(_ANY_VALUE)
     if out.get("type") == "object" or "properties" in out:
         out["additionalProperties"] = False
         out.setdefault("properties", {})
@@ -244,7 +257,7 @@ def _error_for(exc: Exception, usage: Usage | None) -> ProviderError:
             pass
         return ProviderError("rate_limited", "rate limited", retry_after=retry, usage=usage)
     if isinstance(exc, anthropic.BadRequestError):
-        return ProviderError("bad_request", "the API rejected the request", usage=usage)
+        return ProviderError("bad_request", f"the API rejected the request: {_api_reason(exc)}", usage=usage)
     if isinstance(exc, anthropic.APIStatusError):
         if exc.status_code < 300:  # an error event inside a stream that had started
             kind = _error_kind(exc)
@@ -269,6 +282,17 @@ def _error_for(exc: Exception, usage: Usage | None) -> ProviderError:
         return ProviderError("unavailable", f"the connection broke ({type(exc).__name__})", usage=usage)
     logger.error("unexpected failure while reading the API stream", exc_info=exc)
     return ProviderError("unavailable", f"unexpected {type(exc).__name__}", usage=usage)
+
+
+def _api_reason(exc) -> str:
+    """The API's own words for a rejected request, for the engine log: which
+    field it objected to. Cut short; the request id lets Anthropic find it."""
+    body = getattr(exc, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    said = err.get("message") if isinstance(err, dict) else None
+    said = " ".join(str(said).split())[:300] if said else "no reason given"
+    request_id = getattr(exc, "request_id", None)
+    return f"{said} (request {request_id})" if request_id else said
 
 
 def _error_kind(exc) -> str | None:
